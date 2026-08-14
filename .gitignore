@@ -1,11 +1,13 @@
 # Secrets / local config
-#/data/*
+data/
 
-# Local data
+# Legacy config, if you still have it lying around
+config.py
 trademe_cars.db
 *.log
-
+ 
 # Virtual envs / caches
 venv/
 .venv/
 __pycache__/
+ 
