@@ -1,0 +1,19 @@
+.git
+.gitignore
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Secrets & local data — these get bind-mounted at runtime instead,
+# see docker-compose.yml. We don't want stale/secret copies baked into the image.
+data/
+trademe_cars.db
+trademe_cars.db-*
+*.log
+.env
+
+# Docker-related files themselves
+Dockerfile
+docker-compose.yml
+.dockerignore

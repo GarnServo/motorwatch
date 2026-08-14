@@ -1,7 +1,9 @@
 {% extends "base.html" %}
-{% block content %}
 
-<h4 class="mb-4">Filters</h4>
+{% block page_title %}Filters{% endblock %}
+{% block page_subtitle %}Control what the scraper searches for and which listings get emailed to you.{% endblock %}
+
+{% block content %}
 
 <ul class="nav nav-tabs mb-4" id="filterTabs">
   <li class="nav-item">
@@ -24,11 +26,16 @@
       <span class="text-muted small">Each page has ~20 listings</span>
     </div>
   </div>
-  <div id="scraper-list"></div>
-  <div class="d-flex gap-2 mt-2">
+  <div id="scraper-list" class="d-flex flex-column gap-3"></div>
+  <div class="d-flex align-items-center gap-2 mt-3">
     <button class="btn btn-outline-secondary btn-sm" onclick="addFilter('scraper')">+ Add filter set</button>
     <button class="btn btn-primary btn-sm" onclick="saveFilters('scraper')">Save scraper filters</button>
-    <span class="text-success small align-self-center" id="scraper-saved" style="display:none;">Saved!</span>
+    <span id="scraper-saved" style="display:none;">
+      <span class="info-pill">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10.5l4 4L16 6"/></svg>
+        Saved
+      </span>
+    </span>
   </div>
 </div>
 
@@ -37,11 +44,16 @@
   <p class="text-muted small mb-3">
     Each filter set generates one email. Listings are matched case-insensitively against scraped make/model values.
   </p>
-  <div id="mailer-list"></div>
-  <div class="d-flex gap-2 mt-2">
+  <div id="mailer-list" class="d-flex flex-column gap-3"></div>
+  <div class="d-flex align-items-center gap-2 mt-3">
     <button class="btn btn-outline-secondary btn-sm" onclick="addFilter('mailer')">+ Add filter set</button>
     <button class="btn btn-primary btn-sm" onclick="saveFilters('mailer')">Save mailer filters</button>
-    <span class="text-success small align-self-center" id="mailer-saved" style="display:none;">Saved!</span>
+    <span id="mailer-saved" style="display:none;">
+      <span class="info-pill">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10.5l4 4L16 6"/></svg>
+        Saved
+      </span>
+    </span>
   </div>
 </div>
 
@@ -74,7 +86,7 @@ function classifiedsOpts(val) {
 function filterCardHtml(fset, isMailer) {
   const modelVal = Array.isArray(fset.model) ? fset.model.join(', ') : (fset.model ?? '');
   return `
-  <div class="card mb-3 filter-card">
+  <div class="card filter-card">
     <div class="card-body">
       <div class="d-flex justify-content-between align-items-center mb-3">
         <span class="fw-semibold">${esc(fset.name) || 'Unnamed filter'}</span>

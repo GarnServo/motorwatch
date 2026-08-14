@@ -1,11 +1,14 @@
 # Run this to view the database
 
+import os
 import sqlite3
 from pathlib import Path
 from textwrap import shorten
 
 
-DB_PATH = Path(__file__).parent / "trademe_cars.db"
+# Same DATA_DIR convention as app.py/scraper.py/mailer.py
+DATA_DIR = Path(os.environ.get("DATA_DIR", Path(__file__).parent))
+DB_PATH = DATA_DIR / "trademe_cars.db"
 
 
 def main(limit: int = 10):

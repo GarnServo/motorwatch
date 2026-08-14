@@ -1,5 +1,5 @@
 # Secrets / local config
-config.py
+#/data/*
 
 # Local data
 trademe_cars.db

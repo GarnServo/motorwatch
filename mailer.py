@@ -1,19 +1,47 @@
 """
 TradeMe Car Deal Mailer
 Reads listings from the DB, scores them for deal value, and emails you the best ones.
-Configure your email settings in config.py before running.
+Configure email settings on the Settings page (stored in data/email_config.json),
+with the SMTP password kept separately in data/.env.
 """
 
 import json
+import os
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from datetime import datetime, timedelta
 from pathlib import Path
 from scraper import init_db
-import config
 
-FILTERS_PATH = Path(__file__).parent / "mailer_filters.json"
+# Same DATA_DIR convention as app.py/scraper.py
+DATA_DIR = Path(os.environ.get("DATA_DIR", Path(__file__).parent))
+FILTERS_PATH = DATA_DIR / "mailer_filters.json"
+EMAIL_CONFIG_PATH = DATA_DIR / "email_config.json"
+ENV_PATH = DATA_DIR / ".env"
+
+
+def load_env_file(path: Path):
+    """Minimal .env loader — sets os.environ from KEY=VALUE lines. mailer.py runs
+    as a fresh subprocess each time, so this always picks up the latest password
+    saved from the Settings page without needing the main app container restarted."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip())
+
+
+load_env_file(ENV_PATH)
+
+
+def load_email_config() -> dict:
+    if EMAIL_CONFIG_PATH.exists():
+        return json.loads(EMAIL_CONFIG_PATH.read_text())
+    return {}
 
 
 def load_mail_filter_sets() -> list[dict]:
@@ -137,19 +165,29 @@ def build_html_email(deals: list[dict], fset: dict) -> str:
 
 
 def send_email(html_body: str, num_deals: int, filter_name: str = ""):
+    cfg = load_email_config()
+    smtp_pass = os.environ.get("SMTP_PASS")
+
+    if not cfg or not cfg.get("smtp_host") or not cfg.get("email_to"):
+        print("Email isn't configured yet — set it up on the Settings page.")
+        return
+    if not smtp_pass:
+        print("SMTP_PASS isn't set (check data/.env) — configure it on the Settings page.")
+        return
+
     label = f" — {filter_name}" if filter_name else ""
     subject = f"TradeMe: {num_deals} new car deals{label} — {datetime.now().strftime('%d %b')}"
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
-    msg["From"]    = config.EMAIL_FROM
-    msg["To"]      = config.EMAIL_TO
+    msg["From"]    = cfg["email_from"]
+    msg["To"]      = cfg["email_to"]
     msg.attach(MIMEText(html_body, "html"))
 
-    print(f"Sending email to {config.EMAIL_TO}...")
-    with smtplib.SMTP_SSL(config.SMTP_HOST, config.SMTP_PORT) as server:
-        server.login(config.SMTP_USER, config.SMTP_PASS)
-        server.sendmail(config.EMAIL_FROM, config.EMAIL_TO, msg.as_string())
+    print(f"Sending email to {cfg['email_to']} via {cfg['smtp_host']}...")
+    with smtplib.SMTP_SSL(cfg["smtp_host"], int(cfg["smtp_port"])) as server:
+        server.login(cfg["smtp_user"], smtp_pass)
+        server.sendmail(cfg["email_from"], cfg["email_to"], msg.as_string())
     print("Email sent!")
 
 

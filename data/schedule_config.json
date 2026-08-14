@@ -2,18 +2,17 @@
   "mailer": {
     "enabled": true,
     "filter_names": [
-      "Cars newer than 2005",
-      "Mercedes Mimi"
+      "Example - BMW i8"
     ],
-    "hour": 20,
-    "minute": 15
+    "hour": 18,
+    "minute": 5
   },
   "scraper": {
     "enabled": true,
-    "hour": 20,
+    "hour": 18,
     "minute": 0,
     "filter_names": [
-      "Everything above 2005"
+      "Example - BMW i8"
     ]
   }
 }

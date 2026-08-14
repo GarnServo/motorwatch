@@ -1,0 +1,197 @@
+{% extends "base.html" %}
+
+{% block page_title %}Settings{% endblock %}
+{% block page_subtitle %}Configure how TradeMe Scraper sends email and other app-wide options.{% endblock %}
+
+{% block content %}
+
+<ul class="nav nav-tabs mb-4" id="settingsTabs">
+  <li class="nav-item">
+    <button class="nav-link active" onclick="showSettingsTab('email', this)">Email</button>
+  </li>
+  <!-- Future settings sections (e.g. General, Backups) get their own tab here,
+       following the same pattern as this one. -->
+</ul>
+
+<div id="settings-tab-email">
+
+  <div class="d-inline-flex gap-1 mb-3" id="providerTabs" style="background: var(--bg-surface-2); padding: 3px; border-radius: var(--r-lg);">
+    <button type="button" class="provider-tab-btn active" data-provider="gmail" onclick="selectProvider('gmail')">Gmail</button>
+    <button type="button" class="provider-tab-btn" data-provider="outlook" onclick="selectProvider('outlook')">Outlook</button>
+    <button type="button" class="provider-tab-btn" data-provider="yahoo" onclick="selectProvider('yahoo')">Yahoo</button>
+    <button type="button" class="provider-tab-btn" data-provider="custom" onclick="selectProvider('custom')">Custom SMTP</button>
+  </div>
+
+  <div class="card">
+    <div class="card-body">
+
+      <!-- Provider-specific help text -->
+      <div id="provider-info-gmail" class="provider-info">
+        <div class="d-flex gap-2 align-items-start p-3 mb-4" style="background: var(--info-soft); border-radius: var(--r-md);">
+          <svg viewBox="0 0 24 24" fill="none" stroke="var(--info-text)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;flex-shrink:0;margin-top:1px;"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg>
+          <div class="small" style="color: var(--info-text);">
+            Gmail requires an <strong>App Password</strong> — your normal Gmail password won't work. Enable
+            2-Step Verification on your Google Account, then go to Security → App passwords to generate one
+            for "TradeMe Scraper", and paste it below as the password.
+          </div>
+        </div>
+      </div>
+      <div id="provider-info-outlook" class="provider-info" style="display:none;">
+        <div class="d-flex gap-2 align-items-start p-3 mb-4" style="background: var(--warning-soft); border-radius: var(--r-md);">
+          <svg viewBox="0 0 24 24" fill="none" stroke="var(--warning-text)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;flex-shrink:0;margin-top:1px;"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+          <div class="small" style="color: var(--warning-text);">
+            Outlook / Office 365 support isn't fully wired up yet. In the meantime, switch to the
+            <strong>Custom SMTP</strong> tab and enter Outlook's SMTP details manually
+            (host: <code>smtp.office365.com</code>, port <code>587</code>).
+          </div>
+        </div>
+      </div>
+      <div id="provider-info-yahoo" class="provider-info" style="display:none;">
+        <div class="d-flex gap-2 align-items-start p-3 mb-4" style="background: var(--warning-soft); border-radius: var(--r-md);">
+          <svg viewBox="0 0 24 24" fill="none" stroke="var(--warning-text)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;flex-shrink:0;margin-top:1px;"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+          <div class="small" style="color: var(--warning-text);">
+            Yahoo Mail support isn't fully wired up yet. In the meantime, switch to the
+            <strong>Custom SMTP</strong> tab and enter Yahoo's SMTP details manually
+            (host: <code>smtp.mail.yahoo.com</code>, port <code>465</code>), along with a Yahoo App Password.
+          </div>
+        </div>
+      </div>
+      <div id="provider-info-custom" class="provider-info" style="display:none;">
+        <div class="d-flex gap-2 align-items-start p-3 mb-4" style="background: var(--bg-surface-2); border-radius: var(--r-md);">
+          <svg viewBox="0 0 24 24" fill="none" stroke="var(--text-secondary)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;flex-shrink:0;margin-top:1px;"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg>
+          <div class="small text-secondary">
+            Enter your email provider's SMTP host and port directly — check their documentation if you're
+            not sure. Most providers use port <code>465</code> (SSL) or <code>587</code> (STARTTLS not
+            currently supported by this app — use 465 if given the choice).
+          </div>
+        </div>
+      </div>
+
+      <form id="email-settings-form">
+        <input type="hidden" id="provider-field" value="gmail">
+        <div class="row g-3">
+          <div class="col-md-6">
+            <label class="form-label">SMTP host</label>
+            <input type="text" id="smtp-host" class="form-control" placeholder="smtp.gmail.com">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">SMTP port</label>
+            <input type="number" id="smtp-port" class="form-control" placeholder="465">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">SMTP username</label>
+            <input type="text" id="smtp-user" class="form-control" placeholder="you@gmail.com">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">SMTP password</label>
+            <input type="password" id="smtp-pass" class="form-control" placeholder="{{ '•••••••• (already set — leave blank to keep it)' if smtp_pass_set else 'Not set' }}">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">From address</label>
+            <input type="email" id="email-from" class="form-control" placeholder="you@gmail.com">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">Send alerts to</label>
+            <input type="email" id="email-to" class="form-control" placeholder="you@gmail.com">
+          </div>
+        </div>
+
+        <div class="d-flex align-items-center gap-2 mt-4">
+          <button type="button" class="btn btn-primary" id="save-email-btn" onclick="saveEmailSettings()">Save email settings</button>
+          <span id="email-saved" style="display:none;">
+            <span class="info-pill">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10.5l4 4L16 6"/></svg>
+              Saved
+            </span>
+          </span>
+        </div>
+      </form>
+
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<style>
+  .provider-tab-btn {
+    border: none; background: transparent; border-radius: var(--r-md);
+    color: var(--text-secondary); font-weight: 600; font-size: 13px;
+    padding: 7px 16px;
+  }
+  .provider-tab-btn:hover { color: var(--text-primary); }
+  .provider-tab-btn.active { background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm); }
+</style>
+<script>
+const emailConfig = {{ email_config | tojson }};
+const smtpPassSet = {{ smtp_pass_set | tojson }};
+
+const providerDefaults = {
+  gmail:   { host: 'smtp.gmail.com',     port: 465 },
+  outlook: { host: 'smtp.office365.com', port: 587 },
+  yahoo:   { host: 'smtp.mail.yahoo.com',port: 465 },
+  custom:  null,
+};
+const implementedProviders = ['gmail', 'custom'];
+
+function showSettingsTab(name, btn) {
+  document.querySelectorAll('[id^="settings-tab-"]').forEach(el => el.style.display = 'none');
+  document.getElementById('settings-tab-' + name).style.display = '';
+  document.querySelectorAll('#settingsTabs .nav-link').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+}
+
+function selectProvider(provider, applyDefaults = true) {
+  document.querySelectorAll('.provider-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.provider === provider));
+  document.querySelectorAll('.provider-info').forEach(el => el.style.display = 'none');
+  document.getElementById('provider-info-' + provider).style.display = '';
+  document.getElementById('provider-field').value = provider;
+
+  if (applyDefaults) {
+    const defaults = providerDefaults[provider];
+    if (defaults) {
+      document.getElementById('smtp-host').value = defaults.host;
+      document.getElementById('smtp-port').value = defaults.port;
+    }
+  }
+
+  const isImplemented = implementedProviders.includes(provider);
+  document.getElementById('email-settings-form').querySelectorAll('input').forEach(el => el.disabled = !isImplemented);
+  document.getElementById('save-email-btn').disabled = !isImplemented;
+}
+
+function saveEmailSettings() {
+  const payload = {
+    provider:   document.getElementById('provider-field').value,
+    smtp_host:  document.getElementById('smtp-host').value.trim(),
+    smtp_port:  Number(document.getElementById('smtp-port').value) || 465,
+    smtp_user:  document.getElementById('smtp-user').value.trim(),
+    email_from: document.getElementById('email-from').value.trim(),
+    email_to:   document.getElementById('email-to').value.trim(),
+  };
+  const pass = document.getElementById('smtp-pass').value;
+  if (pass) payload.smtp_pass = pass;
+
+  fetch('/settings/email', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).then(r => r.json()).then(() => {
+    document.getElementById('smtp-pass').value = '';
+    document.getElementById('smtp-pass').placeholder = '•••••••• (already set — leave blank to keep it)';
+    const el = document.getElementById('email-saved');
+    el.style.display = '';
+    setTimeout(() => el.style.display = 'none', 2000);
+  });
+}
+
+// Init — populate from saved config without letting provider defaults clobber real values
+selectProvider(emailConfig.provider || 'gmail', false);
+document.getElementById('smtp-host').value = emailConfig.smtp_host || '';
+document.getElementById('smtp-port').value = emailConfig.smtp_port || '';
+document.getElementById('smtp-user').value = emailConfig.smtp_user || '';
+document.getElementById('email-from').value = emailConfig.email_from || '';
+document.getElementById('email-to').value = emailConfig.email_to || '';
+</script>
+{% endblock %}

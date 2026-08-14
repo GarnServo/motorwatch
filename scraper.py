@@ -6,6 +6,7 @@ Run mailer.py separately to score deals and send the email report.
 
 import asyncio
 import json
+import os
 import random
 import re
 import sqlite3
@@ -14,8 +15,11 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 BASE_DIR = Path(__file__).parent
-DB_PATH  = BASE_DIR / "trademe_cars.db"
-FILTERS_PATH = BASE_DIR / "scraper_filters.json"
+# See app.py for why this is separate from BASE_DIR — lets the db + JSON filters
+# be bind-mounted as one directory in Docker instead of individual files.
+DATA_DIR = Path(os.environ.get("DATA_DIR", BASE_DIR))
+DB_PATH  = DATA_DIR / "trademe_cars.db"
+FILTERS_PATH = DATA_DIR / "scraper_filters.json"
 
 
 def load_scraper_config() -> dict:
