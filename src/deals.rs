@@ -372,6 +372,41 @@ fn no_routes_still_validates_rules() -> Result<()> {
 }
 
 #[test]
+fn retry_skips_accepted_batch() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    init(&c)?;
+    c.execute(
+        "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<1500)
+ INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped)
+ SELECT i,'Car','BMW','i8',2018,CASE WHEN i<=501 THEN 60 ELSE 100 END,'link',? FROM ids",
+        [Local::now().naive_local().to_string()],
+    )?;
+    let build = || {
+        queue(
+            &c,
+            vec![Filter::default()],
+            &[],
+            &schedule::Plan::default(),
+            &json!({"email":{"enabled":true}}),
+        )
+    };
+    let mut calls = vec![];
+    assert!(
+        deliver(&c, &build()?, |_, batch| {
+            calls.push(batch.len());
+            ensure!(batch.len() == 500, "failure");
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(calls, [500, 1]);
+    let retry = build()?;
+    assert_eq!(retry.len(), 1);
+    deliver(&c, &retry, |_, _| Ok(()))?;
+    assert!(build()?.is_empty());
+    Ok(())
+}
+#[test]
 fn cohort_matches_pairwise_reference() -> Result<()> {
     let c = Connection::open_in_memory()?;
     init(&c)?;
@@ -482,7 +517,7 @@ pub fn preview(c: &Connection) -> Result<V> {
     let items = queue(c, rules, &searches, &plan, &cfg)?;
     Ok(V::Array(items.into_iter().map(|i|{
  let d=i.deal;
- json!({"filter":i.rules.join(", "),"channels":i.channels,"listing_id":d.id,"price":d.alert.price,"discount":d.alert.discount(),"message":d.alert.plain()})
+ json!({"title":d.alert.title,"filter":i.rules.join(", "),"channels":i.channels,"listing_id":d.id,"price":d.alert.price,"discount":d.alert.discount(),"message":d.alert.plain()})
  }).collect()))
 }
 #[test]

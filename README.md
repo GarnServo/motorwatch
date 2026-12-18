@@ -9,7 +9,7 @@ Motorwatch tracks vehicles on Trade Me Motors and sends a digest when asking pri
 - Track active, expired, and relisted vehicles. Bookmark listings for later.
 - Filter by model, location, price, and vehicle specifications such as transmission and body style.
 - Compare asking prices in NZD against the active market for each model.
-- Schedule each search and alert rule separately. Receive one digest per channel by email, Discord, or an HTTPS webhook.
+- Schedule each search and alert rule separately. Receive digests of up to 500 vehicles per channel by email, Discord, or an HTTPS webhook.
 
 ## Quick start
 

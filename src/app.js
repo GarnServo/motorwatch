@@ -20,43 +20,20 @@ const pages={listings:'Listings',alerts:'Deal alerts',searches:'Searches',activi
 const btn=(id,text,i='',cls='')=>`<button type="button" class="${cls}" data-act="${id}">${i?icon(i):''}${text}</button>`
 const content=$('#content'),dialog=$('dialog')
 let channels,follow
-const byId=new Map(),relatedById=new Map()
-let filterChoices
-const dealIds=new Set()
-function indexListings(){
- byId.clear()
- relatedById.clear()
- filterChoices=null
- for(const c of cars)byId.set(c.listing_id,c)
- for(const c of cars){
-  const target=byId.get(c.relisted_as)
-  if(!target)continue
-  if(!relatedById.has(target))relatedById.set(target,new Set())
-  relatedById.get(target).add(c)
-  if(!relatedById.has(c))relatedById.set(c,new Set())
-  relatedById.get(c).add(target)
- }
-}
-// Build the option lists only if a dialog needs them.
-function choicesForListings(){
+let filterChoices,request,listingTotal=0,reviewStart=0,detailToken=0
+let dealIds=new Set()
+async function loadOptions(){
  if(filterChoices)return filterChoices
- const models=new Map(),locations=new Set(),attributes=new Map(config.attribute_fields.map(k=>[k,new Set()]))
- let top=10000
- for(const c of cars){
-  const key=modelKey(c)
-  if(!models.has(key))models.set(key,modelLabel(c))
-  if(c.location)locations.add(c.location)
-  top=Math.max(top,c.price||0)
-  for(const [k,v] of Object.entries(c.attributes||{}))if(v)attributes.get(k)?.add(v)
- }
- filterChoices={models,locations:[...locations].sort(),attributes,top}
- return filterChoices
+ const data=await api('options')
+ data.locations.sort()
+ data.models=data.models.map(key=>[key,modelLabel({marketKey:key})])
+ return filterChoices=data
 }
-let cars=[],runs=[],deals=[],config,view,tab=location.hash==='#saved'?'Saved':'Active',q='',sort='delta',dir=1,page=0,low='',high='',busy=false
+let runs=[],deals,config,view,tab=location.hash==='#saved'?'Saved':'Active',q='',sort='delta',dir=1,page=0,low='',high='',busy=false
 const saved=new Set(JSON.parse(localStorage.getItem('motorwatch.saved')||'[]'))
 const mark=id=>`<button class="icon ${saved.has(id)?'on':''}" aria-label="Save listing ${esc(id)}" aria-pressed="${saved.has(id)}" data-act="save:${esc(id)}">${icon('saved')}</button>`
 async function api(route,data,signal){
- const res=await fetch('/api/'+route,data===undefined?{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(15000)]):AbortSignal.timeout(15000)}:{method:'POST',headers:{'X-Local-Run':'1','Content-Type':'application/json'},body:JSON.stringify(data)})
+ const res=await fetch('/api/'+route,data===undefined?{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(15000)]):AbortSignal.timeout(15000)}:{signal,method:'POST',headers:{'X-Local-Run':'1','Content-Type':'application/json'},body:JSON.stringify(data)})
  const value=await res.json()
  if(!res.ok)throw Error(value.error)
  return value
@@ -65,20 +42,6 @@ function error(e){
  if(dialog.open){$('.error').textContent=e.message;$('.error').scrollIntoView({block:'nearest'});return}
  $('#notice').innerHTML='<span>'+esc(e.message==='Failed to fetch'?'Cannot reach Motorwatch. Check the local service.':e.message)+'</span>'+btn('retry','Reload data')
  if(!config){content.textContent='';$('#health').textContent='Disconnected'}
-}
-// Fetch one page first so small histories never issue speculative reads.
-async function loadListings(signal){
- const limit=1000
- const get=offset=>api('listings?offset='+offset+'&limit='+limit,undefined,signal)
- const rows=await get(0)
- if(rows.length<limit)return rows
- for(;;){
-  const pages=await Promise.all([0,1,2].map(i=>get(rows.length+i*limit)))
-  for(const page of pages){
-   rows.push(...page)
-   if(page.length<limit)return rows
-  }
- }
 }
 let loading
 function refresh(){
@@ -91,25 +54,18 @@ function refresh(){
  }).finally(()=>{if(loading===controller)loading=null})
  return controller.promise
 }
-async function loadDashboard(signal,retry=true){
+async function loadDashboard(signal){
  const start=performance.now()
  // Read the run marker before pagination, so a scrape finishing during the
  // load cannot appear completed alongside an older set of vehicles.
  const recent=await api('runs',undefined,signal)
- const [rows,settings,pending,destinations]=await Promise.all([loadListings(signal),...['settings','deals','channels'].map(k=>api(k,undefined,signal))])
+ const [settings,pending,destinations]=await Promise.all(['settings','deals','channels'].map(k=>api(k,undefined,signal)))
  signal.throwIfAborted()
- if(retry&&rows.length>=1000){
-  const state=await api('health',undefined,signal)
-  if(state.last!==(recent[0]?.id||0)||state.busy!==recent.some(r=>r.result==='running')){
-   return loadDashboard(signal,false)
-  }
- }
  ;[config,deals,runs,channels]=[settings,pending,recent,destinations]
- cars=rows
- indexListings()
- calculateMarkets()
+ filterChoices=null
+ reviewStart=0
  $('#notice').textContent=''
- render()
+ await render()
  performance.clearMeasures('dashboard')
  performance.measure('dashboard',{start})
  await progress()
@@ -124,7 +80,7 @@ async function refreshJobs(){
  if(index<0||(!previous&&latest.length===20)||changed.some(r=>r.job==='scraper'&&r.result!=='running'))return refresh()
  if(changed.some(r=>r.job==='mailer'))deals=await api('deals')
  runs=latest
- render()
+ await render()
  await progress()
 }
 function status(){
@@ -155,11 +111,13 @@ document.addEventListener('visibilitychange',()=>{
 const clock=s=>[s?.hour??18,s?.minute??0].map(n=>String(n).padStart(2,'0')).join(':')
 function render(){
  if(!config)return
- dealIds.clear()
- for(const d of deals)dealIds.add(d.listing_id)
+ request?.abort()
+ detailToken++
+ dealIds=new Set(deals.ids)
+ if(!reviewStart||deals.start!==reviewStart)reviewStart=0
  view=Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'listings'
  document.title=pages[view]+' · Motorwatch'
- const navLink=k=>`<a href="#${k}" ${k===view?'class="active" aria-current="page"':''}>${icon(k==='channels'?'mail':k)}${pages[k]}${k==='alerts'&&deals.length?'<b>'+deals.length+'</b>':''}</a>`
+ const navLink=k=>`<a href="#${k}" ${k===view?'class="active" aria-current="page"':''}>${icon(k==='channels'?'mail':k)}${pages[k]}${k==='alerts'&&deals.ids.length?'<b>'+deals.ids.length+'</b>':''}</a>`
 
  $('nav').innerHTML=['listings','alerts','searches','activity'].map(navLink).join('')+`<details><summary>${icon('settings')}Settings</summary>${navLink('settings')}${navLink('channels')}</details>`
  document.body.dataset.view=view
@@ -174,14 +132,15 @@ function render(){
  $('#actions').innerHTML={
  listings:btn('scraper',busy?'Running…':'Run search','run','primary'),
  searches:btn('edit:new','New search','plus','primary'),
- alerts:btn('edit:new','New rule','plus')+(deals.length&&deliveryNames().length?btn('mailer','Send alerts','mail','primary'):'')
+ alerts:btn('edit:new','New rule','plus')+(deals.ids.length&&deliveryNames().length?btn('mailer','Send alerts','mail','primary'):'')
  }[view]||''
- if(view==='listings')list()
+ const ready=view==='listings'?list():null
  if(['alerts','searches'].includes(view))rules()
  if(view==='settings')settings()
  if(view==='channels')channelPage()
  status()
  if(view==='activity')content.innerHTML='<div class="panel">'+(runs.map(r=>`<div class="block"><div class="line"><h3>${r.job==='scraper'?'Vehicle search':r.job==='mailer'?'Deal notifications':esc(r.job)}</h3><small>${date(r.started,true)}</small></div><p>${esc(r.result)}</p></div>`).join('')||empty('No jobs yet.'))+'</div>'
+ return ready
 }
 const empty=t=>'<div class="empty">'+t+'</div>'
 let specFilter={},includeOutside=false
@@ -200,7 +159,7 @@ function describe(attrs={}){
 function vehicleFields(attrs={},local=false){
  return config.attribute_fields.map((key,i)=>{
   const current=attrs[key]||''
-  const choices=new Set([...choicesForListings().attributes.get(key),...(suggestions[key]||[]),current].filter(Boolean))
+  const choices=new Set([...(filterChoices.attributes[key]||[]),...(suggestions[key]||[]),current].filter(Boolean))
   const options=[...choices].sort((a,b)=>a.localeCompare(b,'en',{numeric:true})).map(v=>`<option value="${esc(v)}" ${v===current?'selected':''}>${esc(pretty(v))}</option>`).join('')
   const name='spec-'+key
   const control=local||key==='Transmission'||key==='Import history'?
@@ -243,31 +202,7 @@ function list(){
  $('#statusFilter').onchange=e=>{tab=e.target.value;page=0;results()}
  $('.search input').oninput=e=>{q=e.target.value;page=0;results()}
  $('#sort').onchange=e=>{const [k,d]=e.target.value.split(':');sort=k;dir=+d;page=0;results()}
- results()
-}
-// The comparison cohort stays fixed when the user narrows a search.
-let markets=new Map(),lastResults
-function calculateMarkets(){
- markets=new Map()
- lastResults=null
- const specs=Object.entries(specFilter)
- for(const c of cars){
-  c.inScope=(includeOutside||c.tracked!==false)&&specs.every(([k,v])=>c.attributes?.[k]===v)
-  if(c.expired_at||c.relisted_as||!inMarket(c))continue
-  const key=modelKey(c)
-  if(!markets.has(key))markets.set(key,{label:modelLabel(c),prices:[],count:0})
-  const group=markets.get(key)
-  group.count++
-  if(c.price>0&&c.listed_as!=='auctions')group.prices.push(c.price)
- }
- for(const group of markets.values()){
-  const p=group.prices.sort((a,b)=>a-b)
-  if(p.length>=2)group.median=(p[Math.floor(p.length/2)]+p[Math.floor((p.length-1)/2)])/2
- }
- for(const c of cars){
-  const median=markets.get(modelKey(c))?.median
-  c.delta=c.inScope&&median&&c.price>0&&!c.expired_at&&c.listed_as!=='auctions'?c.price-median:null
- }
+ return results()
 }
 function difference(c){return c.delta}
 function comparison(c){
@@ -279,21 +214,16 @@ function comparison(c){
  if(delta===0)return '<small>At median</small>'
  return '<small class="'+(delta<0?'saving':'')+'">'+money(Math.abs(delta))+(delta<0?' below':' above')+'<span class="sr"> model median</span></small>'
 }
-function market(rows){
- const keys=new Set()
- for(const c of rows)if(!c.expired_at&&markets.has(modelKey(c)))keys.add(modelKey(c))
- const summary=$('#summary'),order=JSON.stringify([...keys])
- if(summary.markets===markets&&summary.order===order)return
- summary.markets=markets
+function market(markets){
+ const summary=$('#summary'),order=JSON.stringify(markets)
+ if(summary.order===order)return
  summary.order=order
- summary.innerHTML=[...keys].map(key=>{
-  const {label,prices:p,count,median}=markets.get(key)
-  const min=p[0],max=p.at(-1)
+ summary.innerHTML=markets.map(({key,bins,count,priced,median,min,max})=>{
+  const label=modelLabel({marketKey:key})
   const position=price=>max===min?50:100*(price-min)/(max-min)
-  // One vector path per chart. Round caps preserve each exact price at any width.
-  const dots=[...new Set(p)].map(price=>'M'+position(price)+' 5h0').join('')
+  const dots=bins.map(bin=>'M'+(bin*100/1024)+' 5h0').join('')
   return `<article class="market">
-   <div><small>Active market</small><h2>${esc(label)}</h2><p>${count} active${count===p.length?'':' · '+p.length+' priced, excluding auctions'}</p></div>
+   <div><small>Active market</small><h2>${esc(label)}</h2><p>${count} active${count===priced?'':' · '+priced+' priced, excluding auctions'}</p></div>
    <div class="median"><small>Model median</small><strong>${money(median)}</strong></div>
    <div class="range">${median?`<div class="scale"><span>Low <b>${money(min)}</b></span><span>High <b>${money(max)}</b></span></div>
    <div class="track" aria-hidden="true"><svg viewBox="0 0 100 10" preserveAspectRatio="none"><path d="${dots}" vector-effect="non-scaling-stroke"/></svg><i class="pin" style="left:${position(median)}%"></i></div>`:'<p>At least two priced listings needed for a median.</p>'}</div>
@@ -313,42 +243,28 @@ function row(c){
  <td class="seen"><span class="mobile">First seen</span>${date(c.date_scraped)}</td>
  <td class="bookmark">${mark(c.listing_id)}</td></tr>`
 }
-function filteredCars(){
- const term=q.trim().toLowerCase()
- return cars.filter(c=>inMarket(c)&&(!selectedLocation||c.location===selectedLocation)&&(!selectedModel||modelKey(c)===selectedModel)&&(!term||(c.searchText??=[c.title,c.location,c.listing_id,c.make,c.model,c.specs?.Transmission,c.specs?.["Number plate"],c.specs?.["Body style"]].join(' ').toLowerCase()).includes(term))&&(!low||c.price>=+low)&&(!high||c.price&&c.price<=+high))
-}
-function sortedResults(){
- const key=JSON.stringify([selectedLocation,selectedModel,q,low,high,tab,sort,dir])
- if(lastResults?.key===key)return lastResults
- const base=filteredCars()
- const groups={Active:0,Expired:0,All:base.length,Saved:0}
- const rows=[]
- for(const c of base){
-  const state=c.expired_at?'Expired':'Active',marked=saved.has(c.listing_id)
-  groups[state]++
-  if(marked)groups.Saved++
-  if(tab==='All'||tab===state||(tab==='Saved'&&marked))rows.push(c)
- }
- rows.sort((a,b)=>{
-  const x=a[sort],y=b[sort]
-  if(x==null||y==null)return Number(x==null)-Number(y==null)
-  return dir*(x>y?1:x<y?-1:0)
- })
- return lastResults={key,groups,rows}
-}
-function results(keepRows=false){
- const {rows,groups}=sortedResults()
- $('#statusFilter').innerHTML=Object.entries(groups).map(([k,a])=>`<option value="${k}" ${tab===k?'selected':''}>${k} · ${a}</option>`).join('')
+const scope=()=>({specs:specFilter,outside:includeOutside})
+async function results(){
+ request?.abort()
+ const controller=request=new AbortController()
+ let data
+ try{
+  data=await api('browse',{scope:scope(),saved:[...saved],q:q.trim().toLowerCase(),location:selectedLocation,model:selectedModel,low:+low,high:+high,tab,sort,dir,page,size},controller.signal)
+ }catch(e){if(!controller.signal.aborted)error(e);return}
+ if(controller.signal.aborted||!$('#results'))return
+ const {rows,groups,total,markets}=data
+ listingTotal=total
+ $('#statusFilter').innerHTML=['Active','Expired','All','Saved'].map(k=>[k,groups[k]]).map(([k,a])=>`<option value="${k}" ${tab===k?'selected':''}>${k} · ${a}</option>`).join('')
  $('#sort').value=sort+':'+dir
- market(rows)
- const count=Math.ceil(rows.length/size)
+ market(markets)
+ const count=Math.ceil(total/size)
  page=Math.max(0,Math.min(page,count-1))
  const start=page*size
  const numbers=[...new Set([0,page-1,page,page+1,count-1])].filter(i=>i>=0&&i<count)
- $('#count').textContent=rows.length+' '+tab.toLowerCase()+' listings'+(count?', page '+(page+1)+' of '+count:'')
+ $('#count').textContent=total+' '+tab.toLowerCase()+' listings'+(count?', page '+(page+1)+' of '+count:'')
  const output=$('#results')
  if(!rows.length){
-  const fresh=!cars.length,unmarked=tab==='Saved'&&!saved.size
+  const fresh=data.empty,unmarked=tab==='Saved'&&!saved.size
   output.innerHTML='<div class="empty">'+(unmarked?'<h2>No saved vehicles</h2><p>Use the bookmark beside a vehicle to save it here.</p><button data-act="tab:Active">Browse listings</button>':fresh?'<h2>No listings yet</h2><p>Set up a search, then run it to see vehicles here.</p><a class="btn" href="#searches">Manage searches</a>':'<h2>No matching listings</h2><p>Try another model, price range or listing status.</p>'+btn('reset','Show all listings'))+'</div>'
   return
  }
@@ -359,20 +275,12 @@ function results(keepRows=false){
  }
  const table=`<table><caption class="sr">Vehicle prices in NZ dollars compared to each active model median</caption>
  <thead><tr>${heading('','year','Vehicle · Year')}${heading('cost','price','Price · NZD','delta','vs median')}${heading('distance','kilometres','Odometer')}<th scope="col" class="place">Location</th>${heading('seen','date_scraped','First seen')}<th scope="col" class="bookmark"><span class="sr">Save</span></th></tr></thead>
- <tbody>${rows.slice(start,start+size).map(row).join('')}</tbody></table>
- <div class="pager"><span>${start+1}–${Math.min(rows.length,start+size)} of ${rows.length} vehicles</span>
+ <tbody>${rows.map(row).join('')}</tbody></table>
+ <div class="pager"><span>${start+1}–${Math.min(total,start+size)} of ${total} vehicles</span>
  <select id="size" aria-label="Listings per page">${[10,20,50,100].map(n=>`<option value="${n}" ${size===n?'selected':''}>${n} per page</option>`).join('')}</select>
  ${count>1?numbers.map((n,i)=>(i&&n>numbers[i-1]+1?'…':'')+`<button aria-label="Page ${n+1}" ${page===n?'aria-current="page"':''} data-act="page:${n}">${n+1}</button>`).join(''):''}</div>`
- if(keepRows&&output.querySelector('tbody')){
-  const visible=rows.slice(start,start+size)
-  const body=output.querySelector('tbody')
-  for(const tr of Array.from(body.rows)){
-   if(!visible.some(c=>c.listing_id===tr.dataset.id))tr.remove()
-  }
-  for(const c of visible.slice(body.rows.length))body.insertAdjacentHTML('beforeend',row(c))
-  output.querySelector('.pager').outerHTML=table.slice(table.indexOf('<div class="pager">'))
- }else output.innerHTML=table
- $('#size').onchange=e=>{size=+e.target.value;localStorage.setItem('rowCount',size);page=0;results();$('#size').focus()}
+ output.innerHTML=table
+ $('#size').onchange=async e=>{size=+e.target.value;localStorage.setItem('rowCount',size);page=0;await results();$('#size')?.focus()}
 }
 function openSheet(title,body,actions='',submit){
  $('#sheet').innerHTML=`<div class="block line"><h2 id="dialog-title">${esc(title)}</h2><button class="icon" aria-label="Close" data-act="close">${icon('close')}</button></div>
@@ -389,9 +297,12 @@ function openSheet(title,body,actions='',submit){
  dialog.scrollTop=0
  $('#sheet .icon').focus()
 }
-function listingFilters(){
+async function listingFilters(){
+ const token=++detailToken
+ const data=await loadOptions().catch(error)
+ if(!data||token!==detailToken)return
  // Leave the final tick for an open upper bound, even for a very expensive listing.
- const options=choicesForListings()
+ const options=data
  const top=Math.max(options.top,+low,+high)
  const step=top<=50000?100:top<=250000?500:1000
  const last=Math.ceil(top/(step*10))*step*10+step
@@ -417,7 +328,6 @@ function listingFilters(){
  selectedLocation=fd.get('location')
  specFilter=readAttributes(fd)
  includeOutside=fd.has('outside')
- calculateMarkets()
  low=+floor.value||''
  high=+ceiling.value===last?'':+ceiling.value
  page=0;list()
@@ -471,12 +381,13 @@ function vehicleDetails(c){
  return `<h3>Vehicle details</h3><dl class="specifications">${cells(fields)}</dl>
  <h3>Listing history</h3><dl class="specifications">${cells(listing)}</dl>`
 }
-function vehicle(id){
- const c=byId.get(id)
- if(!c)return
+async function vehicle(id){
+ const token=++detailToken
+ const c=await api('vehicle',{id,scope:scope()}).catch(error)
+ if(!c||token!==detailToken)return
  const link=/^https:\/\/www\.trademe\.co\.nz\//.test(c.url)?c.url:'https://www.trademe.co.nz/a/motors/cars/listing/'+encodeURIComponent(id)
  openSheet(c.title,`${photo(c,true)}<div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
- <p>${comparison(c)} ${difference(c)!==null?' · Active '+esc(modelLabel(c))+' median '+money(markets.get(modelKey(c)).median):''}</p><p>Trade Me #${esc(id)}</p><hr style="border:0;border-bottom:1px solid var(--line);margin:20px 0">
+ <p>${comparison(c)} ${difference(c)!==null?' · Active '+esc(modelLabel(c))+' median '+money(c.median):''}</p><p>Trade Me #${esc(id)}</p><hr style="border:0;border-bottom:1px solid var(--line);margin:20px 0">
  ${vehicleDetails(c)}${historyLinks(c)}`,
  `<a class="btn primary" target="_blank" rel="noopener noreferrer" href="${esc(link)}">View on Trade Me ${icon('open')}</a>`)
 }
@@ -485,19 +396,22 @@ function field(label,key,value='',type='number',attr=''){
  return `<label>${label}<input type="${type}" name="${key}" value="${esc(value)}" ${type==='number'?'min="0"':''} ${attr}></label>`
 }
 function deliveryNames(){
- return Object.keys(channelNames).filter(k=>channels[k]?.enabled&&(!deals.length||deals.some(d=>d.channels.includes(k)))).map(k=>channelNames[k])
+ return Object.keys(channelNames).filter(k=>channels[k]?.enabled&&(!deals.ids.length||deals.channels.includes(k))).map(k=>channelNames[k])
 }
 function review(d){
- const c=byId.get(d.listing_id)
  return `<div class="block line review"><div><small>${esc([d.filter,d.channels.map(k=>channelNames[k]).join(" + "),describe(config.alerts.find(f=>f.name===d.filter)?.attributes)].filter(Boolean).join(' · '))}</small>
- <h3>${esc(c?.title||d.listing_id)} · ${money(d.price)}</h3>
+ <h3>${esc(d.title||d.listing_id)} · ${money(d.price)}</h3>
  <p>${esc(d.message.split('\n')[1]?.replace(/NZ\$(\d+)/g,(_,n)=>'NZ'+money(Number(n))))}</p></div>
  ${btn('car:'+esc(d.listing_id),'Review')}</div>`
+}
+function reviewPager(){
+ const nav=(n,label)=>btn('review:'+n,label)
+ return '<div class="pager">'+(reviewStart?nav(reviewStart-50,'Previous'):'')+(reviewStart+1)+'–'+(reviewStart+deals.items.length)+' of '+deals.ids.length+(reviewStart+50<deals.ids.length?nav(reviewStart+50,'Next'):'')+'</div>'
 }
 function rules(){
  const alerts=view==='alerts'
  const items=alerts?config.alerts:config.searches.filter_sets
- content.innerHTML=(alerts?`<div class="panel"><div class="block"><h2>Ready to send · ${deals.length}</h2><p>Alert rules compare each vehicle with similar cars, excluding the vehicle itself.</p>${deliveryNames().length?'<p>One digest per channel · '+deliveryNames().join(', ')+'</p>':'<p><a class="btn" href="#channels">Set up notifications</a></p>'}</div>${deals.map(review).join('')||empty('No pending deals for the enabled channels.')}</div>`:'')+
+ content.innerHTML=(alerts?`<div class="panel"><div class="block"><h2>Ready to send · ${deals.ids.length}</h2><p>Alert rules compare each vehicle with similar cars, excluding the vehicle itself.</p>${deliveryNames().length?'<p>Up to 500 vehicles per digest · '+deliveryNames().join(', ')+'</p>':'<p><a class="btn" href="#channels">Set up notifications</a></p>'}</div>${deals.items.map(review).join('')||empty('No pending deals for the enabled channels.')}${deals.ids.length>50?reviewPager():''}</div>`:'')+
  `<div class="panel"><div class="block line"><h2>${alerts?'Alert rules':'Vehicle searches'}</h2>${alerts?'':btn('pages',config.searches.max_pages+' pages per search','settings')}</div>
  ${items.map((f,i)=>`<div class="line block"><div><h3>${esc(f.name)}</h3><p>${esc([f.make,f.model,describe(f.attributes),f.year_min&&f.year_min+'+',f.max_price&&'Up to '+money(f.max_price),f.max_kms&&num(f.max_kms)+' km max',alerts&&'Last '+(f.days_back??3)+' days'].filter(Boolean).join(' · ')||'All vehicles')}</p></div>${btn('edit:'+i,'Edit<span class="sr"> '+esc(f.name)+'</span>')}</div>`).join('')||empty('Create your first rule to get started.')}</div>`
 }
@@ -505,9 +419,11 @@ async function update(key,value,previous){
  config=await api('settings',{key,value,previous})
  if(key==='searches'){includeOutside=false;loading?.abort();loading=null;await refresh();return}
  deals=await api('deals')
- render()
+ await render()
 }
-function edit(index){
+async function edit(index){
+ const token=++detailToken
+ if(!await loadOptions().catch(error)||token!==detailToken)return
  const alerts=view==='alerts',key=view,prev=config[key],data=structuredClone(prev)
  const items=alerts?data:data.filter_sets,adding=index==='new'
  const f=adding?{}:items[index]
@@ -610,7 +526,7 @@ async function run(job){
  await refreshJobs()
  checkSoon(1400)
 }
-document.addEventListener('click',e=>{
+document.addEventListener('click',async e=>{
  if(e.target.closest('.skip')){e.preventDefault();$('#main').focus();return}
  if(e.target.closest('a[href^="#"]:not([data-act])'))closeMenu()
  if(!e.target.closest('nav details')&&$('nav details'))$('nav details').open=false
@@ -623,15 +539,22 @@ document.addEventListener('click',e=>{
  e.preventDefault()
  const [k,v]=action.split(':')
  switch(k){
+ case 'review':{
+ const token=++detailToken
+ const next=await api('deals',{start:+v}).catch(error)
+ if(next&&token===detailToken){
+  deals=next;reviewStart=next.start;render();$('h1').focus()
+ }
+ break
+ }
  case 'sort':
- dir=sort===v?-dir:1;sort=v;page=0;results()
- $('[data-act="sort:'+v+'"]').focus({preventScroll:true});break
- case 'reset':specFilter={};includeOutside=true;calculateMarkets();selectedLocation=selectedModel=q=low=high='';tab='All';page=0;list();$('.search input').focus();break
+ dir=sort===v?-dir:1;sort=v;page=0;await results()
+ $('[data-act="sort:'+v+'"]')?.focus({preventScroll:true});break
+ case 'reset':specFilter={};includeOutside=true;selectedLocation=selectedModel=q=low=high='';tab='All';page=0;list();$('.search input').focus();break
  case 'retry':refresh().catch(error);break
  case 'close':dialog.close();break
  case 'car':vehicle(v);break
  case 'save':
- lastResults=null
  saved.has(v)?saved.delete(v):saved.add(v)
  localStorage.setItem('motorwatch.saved',JSON.stringify([...saved]))
  for(const b of document.querySelectorAll('[data-act^="save:"]')){
@@ -639,27 +562,24 @@ document.addEventListener('click',e=>{
   b.classList.toggle('on',saved.has(v))
   b.setAttribute('aria-pressed',String(saved.has(v)))
  }
- if($('#results')){
-  if(tab==='Saved')results(true)
-  else $('#statusFilter option[value="Saved"]').textContent='Saved · '+filteredCars().filter(c=>saved.has(c.listing_id)).length
- }
+ if($('#results'))await results()
  const focusTarget=[...(dialog.open?dialog:content).querySelectorAll('[data-act^="save:"]')].find(b=>b.dataset.act===action)
  ;(focusTarget||$('.search input'))?.focus({preventScroll:true})
  break
  case 'tab':tab=v;page=0;results();$('#statusFilter').focus({preventScroll:true});break
- case 'page':page=+v;results();$('.title')?.focus();break
+ case 'page':page=+v;await results();$('.title')?.focus();break
  case 'channel':channelEdit(v);break
  case 'test':openSheet('Send a test?',`Use the saved ${esc(v)} connection to send a simulated 2014 BMW i8 deal. This will not mark any real alerts as sent.`,btn('close','Cancel')+submit('Send test'),()=>run('test-'+v));break
 
  case 'scraper':run(k).catch(error);break
- case 'mailer':openSheet('Send deal notifications?', 'Send '+deals.length+' matching vehicle'+(deals.length===1?'':'s')+' in one digest per channel via '+deliveryNames().join(', ')+'?',btn('close','Cancel')+submit('Send alerts'),()=>run(k));break
+ case 'mailer':openSheet('Send deal notifications?', 'Send '+deals.ids.length+' matching vehicle'+(deals.ids.length===1?'':'s')+' in batches of up to 500 per channel via '+deliveryNames().join(', ')+'?',btn('close','Cancel')+submit('Send alerts'),()=>run(k));break
  case 'edit':edit(v);break
  case 'pages':{
  const prev=config.searches
  openSheet('Search depth',field('Pages per search','pages',prev.max_pages,'number','required max="100"'),submit('Save'),fd=>update('searches',{...prev,max_pages:+fd.get('pages')},prev))
  break}
  case 'filter':listingFilters();break
- case 'clear':selectedLocation=selectedModel=low=high='';specFilter={};includeOutside=false;page=0;calculateMarkets();dialog.close();list();break
+ case 'clear':selectedLocation=selectedModel=low=high='';specFilter={};includeOutside=false;page=0;dialog.close();list();break
  }
 })
 window.onhashchange=()=>{dialog.close();selectedLocation=selectedModel=q=low=high='';page=0;tab=location.hash==='#saved'?'Saved':'Active';render();$('h1').focus();window.scrollTo(0,0)}
@@ -679,7 +599,7 @@ document.addEventListener('error',e=>{
 },true)
 refresh().catch(error).finally(()=>checkSoon(3000))
 function historyLinks(c){
- const related=[...(relatedById.get(c)||[])]
+ const related=c.related
  if(!related.length)return ''
  return '<div class="history"><h3>Likely relistings</h3><p>Matched by photo or similar mileage and price. Identity is estimated.</p>'+related.map(r=>btn('car:'+esc(r.listing_id),esc('#'+r.listing_id)+' · '+money(r.price)+' · '+date(r.date_scraped))).join('')+'</div>'
 }
@@ -748,7 +668,7 @@ function channelEdit(k){
  if(email){value.smtp_port=+value.smtp_port;value.starttls=value.transport==='start';delete value.transport}
  channels=await api('channels',{channel:k,value})
  deals=await api('deals')
- render()
+ await render()
  })
  if(email){
  const form=$('dialog form').elements

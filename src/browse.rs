@@ -1,0 +1,418 @@
+use super::*;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::Instant;
+
+#[derive(Default)]
+pub struct Cache {
+    version: (i64, i64),
+    index: Option<Index>,
+    preview: Option<(Instant, V)>,
+}
+pub static EPOCH: AtomicI64 = AtomicI64::new(0);
+impl Cache {
+    pub fn read(&mut self, c: &Connection, route: &str, mut args: V) -> Result<String> {
+        let version = (
+            c.query_row("PRAGMA data_version", [], |r| r.get(0))?,
+            EPOCH.load(Ordering::Acquire),
+        );
+        if version != self.version {
+            *self = Self {
+                version,
+                ..Self::default()
+            }
+        }
+        if route == "/api/deals" {
+            if self
+                .preview
+                .as_ref()
+                .is_none_or(|(t, _)| t.elapsed().as_secs() >= 30)
+            {
+                self.preview = Some((Instant::now(), deals::preview(c)?));
+            }
+            let items = self.preview.as_ref().unwrap().1.as_array().unwrap();
+            let start = args["start"].as_u64().unwrap_or(0) as usize;
+            let start = start.min(items.len().saturating_sub(1) / 50 * 50);
+            let mut channels = BTreeSet::new();
+            let ids: Vec<_> = items
+                .iter()
+                .map(|i| {
+                    channels.extend(
+                        i["channels"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter_map(V::as_str),
+                    );
+                    &i["listing_id"]
+                })
+                .collect();
+            return Ok(json!({"start":start,"items":items.iter().skip(start).take(50).collect::<Vec<_>>(),"ids":ids,"channels":channels}).to_string());
+        }
+        if self.index.is_none() {
+            self.index = Some(Index::load(c)?)
+        }
+        let index = self.index.as_mut().unwrap();
+        if route == "/api/options" {
+            return Ok(index.options.to_string());
+        }
+        let scope = args["scope"].take();
+        ensure!(scope.is_object(), "Missing scope");
+        if !index.scope.is_object() || scope != index.scope {
+            index.reprice(scope)
+        }
+        if route == "/api/vehicle" {
+            let id = args["id"].as_str().context("Missing listing")?;
+            let car = index
+                .rows
+                .iter()
+                .find(|v| v.id == id)
+                .context("Listing unavailable")?;
+            let mut out = index.vehicle(c, car)?;
+            let mut st=c.prepare_cached("SELECT listing_id,price,date_scraped FROM listings WHERE relisted_as=?1 OR listing_id=?2 ORDER BY date_scraped DESC,listing_id")?;
+            let related=st.query_map(params![id,out["relisted_as"].as_str()],|r|Ok(json!({"listing_id":r.get::<_,String>(0)?,"price":r.get::<_,Option<i64>>(1)?,"date_scraped":r.get::<_,Option<String>>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            out["related"] = json!(related);
+            return Ok(out.to_string());
+        }
+        let size = args["size"].take().as_u64().unwrap_or(10).clamp(1, 100) as usize;
+        let page = args["page"].take().as_u64().unwrap_or(0) as usize;
+        if !args.is_object() {
+            anyhow::bail!("Expected query")
+        }
+        if args != index.query {
+            index.select(args)
+        }
+        let total = index.matches.len();
+        let start = page.min(total.saturating_sub(1) / size) * size;
+        let rows = index
+            .matches
+            .iter()
+            .skip(start)
+            .take(size)
+            .map(|&i| index.vehicle(c, &index.rows[i]))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({"total":total,"rows":rows,"groups":index.groups,"markets":index.markets.iter().map(|&i|&index.models[i].summary).collect::<Vec<_>>(),"empty":index.rows.is_empty()}).to_string())
+    }
+}
+struct Car {
+    id: String,
+    text: String,
+    model: usize,
+    place: usize,
+    attrs: usize,
+    date: usize,
+    price: Option<i64>,
+    km: Option<i64>,
+    year: Option<i64>,
+    delta: Option<f64>,
+    expired: bool,
+    relisted: bool,
+    auction: bool,
+    tracked: bool,
+    included: bool,
+}
+#[derive(Default)]
+struct Market {
+    key: String,
+    count: usize,
+    prices: Vec<i64>,
+    median: Option<f64>,
+    summary: V,
+}
+#[derive(Default)]
+struct Index {
+    rows: Vec<Car>,
+    models: Vec<Market>,
+    places: Vec<String>,
+    specs: Vec<filters::Attributes>,
+    options: V,
+    scope: V,
+    query: V,
+    order: Vec<usize>,
+    matches: Vec<usize>,
+    groups: V,
+    markets: Vec<usize>,
+}
+impl Index {
+    fn load(c: &Connection) -> Result<Self> {
+        let searches = filters::searches()?;
+        let mut index = Self {
+            scope: json!(false),
+            ..Self::default()
+        };
+        let mut models = HashMap::new();
+        let mut places = HashMap::new();
+        let mut specs = HashMap::new();
+        let mut choices = std::collections::BTreeMap::<String, BTreeSet<String>>::new();
+        let mut top = 10000;
+        let mut date = String::new();
+        let mut rank = 0;
+        let mut st=c.prepare("SELECT listing_id,title,make,model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped FROM listings ORDER BY date_scraped DESC,listing_id")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let s = |i: usize| {
+                r.get_ref(i)
+                    .ok()
+                    .and_then(|v| v.as_str().ok())
+                    .unwrap_or("")
+            };
+            let (id, make, model, place) = (s(0), s(2), s(3), s(4));
+            let key = format!("{make} {model}").trim().to_uppercase();
+            let key = if key.is_empty() {
+                "Unknown model".into()
+            } else {
+                key
+            };
+            let mid = *models.entry(key.clone()).or_insert_with(|| {
+                index.models.push(Market {
+                    key,
+                    ..Market::default()
+                });
+                index.models.len() - 1
+            });
+            let loc = *places.entry(place.to_owned()).or_insert_with(|| {
+                index.places.push(place.into());
+                index.places.len() - 1
+            });
+            let raw: V = serde_json::from_str(s(8)).unwrap_or_default();
+            let attrs = filters::attributes(&raw, Some(s(9)), Some(s(10)));
+            let tracked = filters::tracked(&searches, make, model, &attrs);
+            let a = *specs.entry(attrs).or_insert_with_key(|attrs| {
+                for (k, v) in attrs {
+                    choices.entry(k.clone()).or_default().insert(v.clone());
+                }
+                index.specs.push(attrs.clone());
+                index.specs.len() - 1
+            });
+            let field = |k: &str| raw[k].as_str().unwrap_or("");
+            let text = [
+                s(1),
+                place,
+                id,
+                make,
+                model,
+                field("Transmission"),
+                field("Number plate"),
+                field("Body style"),
+            ]
+            .join(" ")
+            .to_lowercase();
+            if date != s(14) {
+                date = s(14).into();
+                rank += 1
+            }
+            let price: Option<i64> = r.get(5)?;
+            top = top.max(price.unwrap_or_default());
+            index.rows.push(Car {
+                id: id.into(),
+                text,
+                model: mid,
+                place: loc,
+                attrs: a,
+                date: rank,
+                price,
+                year: r.get(6)?,
+                km: r.get(7)?,
+                expired: !s(11).is_empty(),
+                relisted: !s(12).is_empty(),
+                auction: s(13) == "auctions",
+                tracked,
+                included: false,
+                delta: None,
+            });
+        }
+        index.options = json!({"models":index.models.iter().map(|m|&m.key).collect::<Vec<_>>(),"locations":index.places.iter().filter(|p|!p.is_empty()).collect::<Vec<_>>(),"attributes":choices,"top":top});
+        Ok(index)
+    }
+    fn reprice(&mut self, scope: V) {
+        let outside = scope["outside"] == true;
+        let valid: Vec<_> = self
+            .specs
+            .iter()
+            .map(|a| {
+                scope["specs"]
+                    .as_object()
+                    .is_none_or(|f| f.iter().all(|(k, v)| a.get(k).is_some_and(|s| v == s)))
+            })
+            .collect();
+        for m in &mut self.models {
+            m.count = 0;
+            m.prices.clear()
+        }
+        for v in &mut self.rows {
+            v.included = (outside || v.tracked) && valid[v.attrs];
+            if !v.included || v.expired || v.relisted {
+                continue;
+            }
+            let m = &mut self.models[v.model];
+            m.count += 1;
+            if let Some(p) = v.price.filter(|&p| p > 0 && !v.auction) {
+                m.prices.push(p)
+            }
+        }
+        for m in &mut self.models {
+            let p = &mut m.prices;
+            p.sort_unstable();
+            let n = p.len();
+            m.median = (n >= 2).then(|| (p[n / 2] as f64 + p[(n - 1) / 2] as f64) / 2.);
+            let mut bins = Vec::new();
+            for &price in p.iter() {
+                let bin = if p[0] == p[n - 1] {
+                    512
+                } else {
+                    ((price - p[0]) as f64 * 1024. / (p[n - 1] - p[0]) as f64).round() as usize
+                };
+                if bins.last() != Some(&bin) {
+                    bins.push(bin)
+                }
+            }
+            m.summary = json!({"key":m.key,"median":m.median,"min":p.first(),"max":p.last(),"count":m.count,"priced":n,"bins":bins});
+        }
+        for v in &mut self.rows {
+            v.delta = v
+                .price
+                .filter(|&p| p > 0 && v.included && !v.expired && !v.auction)
+                .and_then(|p| self.models[v.model].median.map(|m| p as f64 - m))
+        }
+        self.scope = scope;
+        self.order.clear();
+        self.query = V::Null;
+    }
+
+    fn select(&mut self, args: V) {
+        let string = |k: &str| args[k].as_str().unwrap_or("");
+        let (q, place, model, tab, sort) = (
+            string("q"),
+            string("location"),
+            string("model"),
+            string("tab"),
+            string("sort"),
+        );
+        let saved: HashSet<_> = args["saved"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(V::as_str)
+            .collect();
+        let (low, high) = (
+            args["low"].as_i64().unwrap_or(0),
+            args["high"].as_i64().unwrap_or(0),
+        );
+        let (mut active, mut expired, mut marked) = (0, 0, 0);
+        let finder = memchr::memmem::Finder::new(q.as_bytes());
+        let mut mask = vec![false; self.rows.len()];
+        self.matches.clear();
+        for (i, v) in self.rows.iter().enumerate() {
+            let p = v.price.unwrap_or_default();
+            if !v.included
+                || p < low
+                || (high > 0 && (p == 0 || p > high))
+                || (!place.is_empty() && self.places[v.place] != place)
+                || (!model.is_empty() && self.models[v.model].key != model)
+                || (!q.is_empty() && finder.find(v.text.as_bytes()).is_none())
+            {
+                continue;
+            }
+            let state = if v.expired {
+                expired += 1;
+                "Expired"
+            } else {
+                active += 1;
+                "Active"
+            };
+            let is_saved = !saved.is_empty() && saved.contains(v.id.as_str());
+            marked += usize::from(is_saved);
+            if tab == state || tab == "All" || (tab == "Saved" && is_saved) {
+                mask[i] = true
+            }
+        }
+        self.groups =
+            json!({"Active":active,"Expired":expired,"Saved":marked,"All":active+expired});
+        if self.order.is_empty()
+            || self.query["sort"] != args["sort"]
+            || self.query["dir"] != args["dir"]
+        {
+            self.order.clear();
+            self.order.extend(0..self.rows.len());
+            let desc = args["dir"] == -1;
+            let key = |i: usize| {
+                let v = &self.rows[i];
+                match sort {
+                    "year" => v.year.map(|n| n as f64),
+                    "price" => v.price.map(|n| n as f64),
+                    "kilometres" => v.km.map(|n| n as f64),
+                    "date_scraped" => Some(-(v.date as f64)),
+                    _ => v.delta,
+                }
+                .map(|n| if desc { -n } else { n })
+                .unwrap_or(f64::INFINITY)
+            };
+            // Sort compact keys once. Ties retain the database's first-seen and ID order.
+            self.order.sort_by_cached_key(|&i| {
+                let bits = key(i).to_bits() as i64;
+                bits ^ (((bits >> 63) as u64 >> 1) as i64)
+            });
+        }
+        self.matches
+            .extend(self.order.iter().copied().filter(|&i| mask[i]));
+        let mut seen = vec![false; self.models.len()];
+        self.markets.clear();
+        for &i in &self.matches {
+            let v = &self.rows[i];
+            if !v.expired && !seen[v.model] && self.models[v.model].count > 0 {
+                seen[v.model] = true;
+                self.markets.push(v.model)
+            }
+        }
+        self.query = args;
+    }
+    fn vehicle(&self, c: &Connection, car: &Car) -> Result<V> {
+        let mut st = c.prepare_cached("SELECT * FROM listings WHERE listing_id=?")?;
+        let mut out = st.query_row([&car.id], |r| Ok(super::listing(r)))??;
+        out["delta"] = json!(car.delta);
+        out["inScope"] = json!(car.included);
+        out["median"] = json!(self.models[car.model].median);
+        Ok(out)
+    }
+}
+
+#[test]
+fn scope_counts_order_and_history() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    init(&c)?;
+    c.execute_batch("INSERT INTO listings(listing_id,make,model,price,date_scraped,listed_as,expired_at,relisted_as,specs) VALUES
+ ('1','BMW','i8',100,'2026','classifieds',NULL,NULL,'{\"Transmission\":\"Manual\"}'),
+ ('2','bmw','I8',201,'2026','classifieds',NULL,NULL,NULL),
+ ('3','BMW','i8',500,'2025','auctions',NULL,NULL,NULL),
+ ('4','BMW','i8',200,'2024','classifieds','2025','1',NULL);")?;
+    let mut cache = Cache::default();
+    let mut args = json!({"scope":{},"tab":"All","sort":"delta","dir":-1,"saved":["4"],"size":2});
+    let mut query = |a: &V| -> Result<V> {
+        Ok(serde_json::from_str(&cache.read(
+            &c,
+            "/api/browse",
+            a.clone(),
+        )?)?)
+    };
+    let data = query(&args)?;
+    assert_eq!(
+        data["groups"],
+        json!({"Active":3,"Expired":1,"All":4,"Saved":1})
+    );
+    assert_eq!(data["markets"][0]["median"], 150.5);
+    assert_eq!(data["rows"][0]["listing_id"], "2");
+    args["page"] = json!(1);
+    let next = query(&args)?;
+    assert_eq!(next["rows"][0]["listing_id"], "3");
+    assert!(next["rows"][0]["delta"].is_null());
+    args["tab"] = json!("Saved");
+    assert_eq!(query(&args)?["rows"][0]["listing_id"], "4");
+    args["tab"] = json!("All");
+    args["scope"] = json!({"specs":{"Transmission":"manual"}});
+    let filtered = query(&args)?;
+    assert_eq!(filtered["total"], 1);
+    assert!(filtered["markets"][0]["median"].is_null());
+    let detail: V =
+        serde_json::from_str(&cache.read(&c, "/api/vehicle", json!({"id":"1","scope":{}}))?)?;
+    assert_eq!(detail["related"][0]["listing_id"], "4");
+    Ok(())
+}
