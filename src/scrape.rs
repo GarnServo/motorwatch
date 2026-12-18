@@ -126,16 +126,13 @@ impl Browser {
         );
         self.post(&format!("{}/url", self.session), json!({"url":url}))?;
         let mut previous = V::Null;
-        for (attempt, ms) in [200, 250, 350, 800, 800, 800, 800, 800]
-            .into_iter()
-            .enumerate()
-        {
+        for (attempt, ms) in [600, 600, 400, 500, 700, 900, 1100].into_iter().enumerate() {
             thread::sleep(Duration::from_millis(ms));
             let value = self.post(
                 &format!("{}/execute/sync", self.session),
                 json!({"script":include_str!("details.js"),"args":[id]}),
             )?;
-            if value.is_object() && (attempt >= 2 || value == previous) {
+            if attempt > 0 && value.is_object() && value == previous {
                 return Ok(value);
             }
             previous = value;
@@ -160,8 +157,11 @@ impl Browser {
                 || v["total"]
                     .as_u64()
                     .is_some_and(|n| v["cards"].as_array().is_some_and(|a| a.len() as u64 == n));
-            if (attempt >= 3 && (ready || v["total"] == 0)) || (ready && complete && previous == v)
-            {
+            // A zero counter is also rendered during hydration. Only accept a
+            // stable, settled empty view at the end of the polling window.
+            let settled = v["loading"] != true && previous == v;
+            let empty = attempt == 8 && v["total"] == 0 && !ready && v["next"] != true;
+            if settled && (empty || (ready && (complete || attempt >= 3))) {
                 return Ok(v);
             }
             previous = v;
@@ -336,7 +336,9 @@ fn save(
         let mut insert =
             tx.prepare("INSERT OR IGNORE INTO listings(listing_id,date_scraped) VALUES(?,?)")?;
         let mut update=tx.prepare("UPDATE listings SET
-        specs=coalesce(?1,specs),details_at=CASE WHEN ?1 IS NULL THEN details_at ELSE unixepoch() END,
+        specs=CASE WHEN ?1 IS NULL THEN specs ELSE json_patch(coalesce(specs,'{}'),?1) END,
+        details_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()
+            WHEN price IS NOT ?7 OR kilometres IS NOT ?8 THEN NULL ELSE details_at END,
         photo=coalesce(?2,photo),location=coalesce(?3,location),fuel=coalesce(?4,fuel),engine=coalesce(?5,engine),
         relisted_as=NULL,title=?6,price=?7,kilometres=?8,year=?9,make=?10,model=?11,url=?12,listed_as=?13,
         region_id=?14,last_seen=?15,expired_at=NULL,is_new=?16 WHERE listing_id=?17")?;
@@ -431,6 +433,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
             let mut ids = std::collections::HashSet::new();
             let mut total = None;
             let mut consistent = true;
+            let mut terminal = false;
             for page in 1..=limit {
                 *PROGRESS.lock().unwrap() = format!(
                     "{} {} · page {page} of up to {limit} · {} vehicles found",
@@ -456,12 +459,16 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
                     ids.insert(card["id"].as_str().context("Missing ID")?.to_owned());
                     cars.insert(card["id"].as_str().context("Missing ID")?.to_owned(), card);
                 }
-                if v["next"] != true || (page > 1 && before == ids.len()) {
+                terminal = v["next"] != true;
+                if terminal || (page > 1 && before == ids.len()) {
                     break;
                 }
             }
-            if consistent && total == Some(ids.len() as u64) {
-                scopes.push((f.clone(), model.to_owned()));
+            if terminal && consistent && total == Some(ids.len() as u64) {
+                // Independently confirm an empty search before using it to expire history.
+                if !ids.is_empty() || browser.page(&search(&f, model, 1)?)?["total"] == 0 {
+                    scopes.push((f.clone(), model.to_owned()));
+                }
             }
             source_filters.push((f.clone(), ids));
         }
