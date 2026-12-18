@@ -11,6 +11,9 @@ const config = JSON.parse(docker(['compose', 'config', '--format', 'json']))
 const service = config.services.motorwatch
 assert.notEqual(service.network_mode, 'host')
 assert.equal(service.privileged ?? false, false)
+assert.deepEqual(service.cap_drop, ['ALL'])
+assert.equal(service.cap_add?.length ?? 0, 0)
+assert.ok(service.security_opt?.includes('no-new-privileges:true'))
 assert.equal(service.ports.length, 1)
 const [port] = service.ports
 assert.equal(port.host_ip, '127.0.0.1')
@@ -23,11 +26,12 @@ const image = docker(['build', '--quiet', '.'])
 assert.match(image, /^sha256:[a-f0-9]{64}$/)
 const script = readFileSync('tests/runtime.sh', 'utf8').replaceAll('\r\n', '\n')
 const isolated = ['run', '--rm', '--init', '--network', 'none', '--shm-size', '256m',
+  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
   '--tmpfs', '/tmp:size=256m,mode=1777']
 for (const mode of ['standard', 'restricted']) {
   const args = [...isolated]
   if (mode === 'restricted') {
-    args.push('--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--read-only')
+    args.push('--read-only')
     for (const dir of ['/data', '/keys', '/home/motors']) {
       args.push('--tmpfs', dir + ':uid=1000,gid=1000,mode=0700')
     }

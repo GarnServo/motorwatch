@@ -9,7 +9,7 @@ Motorwatch tracks vehicles on Trade Me Motors and sends a digest when asking pri
 - Track active, expired, and relisted vehicles. Bookmark listings for later.
 - Filter by model, location, price, and vehicle specifications such as transmission and body style.
 - Compare asking prices in NZD against the active market for each model.
-- Schedule each search and alert rule separately. Receive one digest per channel by email, Discord, or an HTTPS webhook.
+- Schedule each search and alert rule separately. Receive digests of up to 500 vehicles per channel by email, Discord, or an HTTPS webhook.
 
 ## Quick start
 
@@ -121,7 +121,7 @@ For native development, install stable Rust, a C compiler, Chrome or Chromium, a
 
 ### Deployment checks and maintenance
 
-Run `node tests/deployment.mjs` from the repository root with Node.js and Docker Compose installed. The build may download dependencies. Tests use disposable offline containers without host data mounts or published ports. The restricted run exercises a read-only root, dropped capabilities and no new privileges. These settings apply only to the test container.
+Compose drops all Linux capabilities and enables `no-new-privileges`. Run `node tests/deployment.mjs` from the repository root with Node.js and Docker Compose installed to verify both settings. The build may download dependencies. Tests use disposable offline containers without host data mounts or published ports. Only the restricted test adds a read-only root filesystem.
 
 The command saves the local image ID, Git revision, lockfile hash, Cargo lockfile and Debian package inventory under `target/review/`. Use a clean checkout for release records. The image ID identifies the tested local build. Record the published registry digest separately if distributing an image.
 

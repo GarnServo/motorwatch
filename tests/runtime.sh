@@ -7,10 +7,9 @@ test "$KEY_DIR" = /keys
 test ! -e /data/notifications.enc
 test ! -e /keys/master.key
 work=$(mktemp -d)
-if [[ $1 == restricted ]]; then
-    grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status
-    grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
-fi
+grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status
+grep -Eq '^CapBnd:[[:space:]]+0+$' /proc/self/status
+grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
 
 check_response() {
     local route=$1 cache=$2

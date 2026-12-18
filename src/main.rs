@@ -5,7 +5,22 @@ use serde::Deserialize;
 use serde_json::{Value as V, json};
 use std::{env, fs, path::PathBuf, sync::Mutex, thread, time::Duration};
 mod alert;
+mod browse;
 mod deals;
+fn listing(row: &rusqlite::Row<'_>) -> Result<V> {
+    let mut v = json!({});
+    for (i, col) in row.as_ref().column_names().into_iter().enumerate() {
+        use rusqlite::types::ValueRef::*;
+        v[col] = match row.get_ref(i)? {
+            Text(s) if col == "specs" => serde_json::from_slice(s).unwrap_or(V::Null),
+            Text(s) => V::String(std::str::from_utf8(s)?.to_owned()),
+            Integer(n) => json!(n),
+            Real(n) => json!(n),
+            _ => V::Null,
+        };
+    }
+    Ok(v)
+}
 mod email;
 mod filters;
 mod notify;
@@ -95,6 +110,7 @@ fn init(c: &Connection) -> Result<()> {
             c.execute_batch(&format!("ALTER TABLE listings ADD COLUMN {col} {ty}"))?;
         }
     }
+    c.execute_batch("CREATE INDEX IF NOT EXISTS listing_history ON listings(relisted_as) WHERE relisted_as IS NOT NULL")?;
     Ok(())
 }
 fn run(job: &str, names: &[String]) -> Result<String> {
@@ -167,7 +183,7 @@ fn bounded_body(
     message: &'static str,
 ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
     use std::io::Read;
-    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(limit + 1));
+    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(limit.min(8192)));
     reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= limit, message);
     Ok(bytes)
@@ -192,7 +208,7 @@ static CONFIG: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 // Keep one bounded page cache per HTTP worker, without opening databases for health checks.
 #[derive(Default)]
-struct Reader(Option<Connection>);
+struct Reader(Option<Connection>, browse::Cache);
 impl Reader {
     fn get(&mut self) -> Result<&Connection> {
         if self.0.is_none() {
@@ -245,13 +261,17 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
     );
     if req.url() == "/api/channels" && req.method().as_str() == "POST" {
         let _guard = CONFIG.write().unwrap();
-        return Ok(notify::change(req)?.to_string());
+        let value = notify::change(req)?;
+        browse::EPOCH.fetch_add(1, Ordering::Release);
+        return Ok(value.to_string());
     }
     if req.url() == "/api/settings" {
         return Ok(match req.method().as_str() {
             "POST" => {
                 let _guard = CONFIG.write().unwrap();
-                settings::save(req)
+                let value = settings::save(req)?;
+                browse::EPOCH.fetch_add(1, Ordering::Release);
+                Ok(value)
             }
             "GET" => settings::load(),
             _ => anyhow::bail!("Invalid method"),
@@ -261,9 +281,26 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
     let (route, q) = req.url().split_once('?').unwrap_or((req.url(), ""));
     let value = match (req.method().as_str(), route) {
         ("GET", "/api/channels") => notify::public(),
-        ("GET", "/api/deals") => deals::preview(reader.get()?),
+        ("GET", "/api/deals" | "/api/options")
+        | ("POST", "/api/browse" | "/api/vehicle" | "/api/deals") => {
+            let route = route.to_owned();
+            let args = if req.method().as_str() == "POST" {
+                ensure!(local_run(req.headers()), "Missing X-Local-Run");
+                serde_json::from_slice(&bounded_body(req.as_reader(), 8 << 20, "Query too large")?)?
+            } else {
+                json!({})
+            };
+            ensure!(args.is_object(), "Expected query");
+            reader.get()?;
+            let db = reader.0.as_ref().unwrap();
+            if route == "/api/deals" {
+                return reader.1.read(db, &route, args);
+            }
+            let tx = db.unchecked_transaction()?;
+            return reader.1.read(&tx, &route, args);
+        }
         ("GET", "/api/health") => Ok(
-            json!({"busy":*BUSY.lock().unwrap(),"last":LAST_RUN.load(Ordering::Relaxed),"progress":*PROGRESS.lock().unwrap()}),
+            json!({"queue":schedule::backlog(),"busy":*BUSY.lock().unwrap(),"last":LAST_RUN.load(Ordering::Relaxed),"progress":*PROGRESS.lock().unwrap()}),
         ),
         ("GET", "/api/runs") | ("GET", "/api/listings") => {
             let c = reader.get()?;
@@ -275,7 +312,7 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
                 "SELECT * FROM runs ORDER BY id DESC LIMIT ?2 OFFSET ?1"
             };
             let mut st = c.prepare_cached(sql)?;
-            let cols: Vec<String> = st.column_names().into_iter().map(String::from).collect();
+
             let mut rows = st.query([offset, if listings { limit } else { 20 }])?;
             // Serialize each row before advancing. Large pages retain only the wire bytes.
             let mut out = Vec::new();
@@ -286,17 +323,7 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
                 Vec::new()
             };
             while let Some(row) = rows.next()? {
-                let mut v = json!({});
-                for (i, col) in cols.iter().enumerate() {
-                    use rusqlite::types::ValueRef::*;
-                    v[col] = match row.get_ref(i)? {
-                        Text(s) if col == "specs" => serde_json::from_slice(s).unwrap_or(V::Null),
-                        Text(s) => V::String(std::str::from_utf8(s)?.to_owned()),
-                        Integer(n) => json!(n),
-                        Real(n) => json!(n),
-                        _ => V::Null,
-                    };
-                }
+                let mut v = listing(row)?;
                 if listings {
                     let attrs =
                         filters::attributes(&v["specs"], v["fuel"].as_str(), v["engine"].as_str());
@@ -366,16 +393,35 @@ fn main() -> Result<()> {
     );
     drop(c);
     thread::spawn(schedule::worker);
+    let queue = || {
+        let (tx, rx) = std::sync::mpsc::sync_channel(16);
+        thread::spawn(move || {
+            let mut reader = Reader::default();
+            while let Ok(first) = rx.recv() {
+                for req in std::iter::once(first).chain(std::iter::from_fn(|| {
+                    rx.recv_timeout(Duration::from_secs(120)).ok()
+                })) {
+                    respond(req, &mut reader);
+                }
+                reader = Reader::default();
+            }
+        });
+        tx
+    };
+    let browse = queue();
+    let preview = queue();
     let server = std::sync::Arc::new(server);
     for _ in 0..3 {
         let server = server.clone();
-        thread::spawn(move || serve(&server));
+        let (b, p) = (browse.clone(), preview.clone());
+        thread::spawn(move || serve(&server, &b, &p));
     }
-    serve(&server);
+    serve(&server, &browse, &preview);
     Ok(())
 }
 
-fn serve(server: &tiny_http::Server) {
+type Queue = std::sync::mpsc::SyncSender<tiny_http::Request>;
+fn serve(server: &tiny_http::Server, browse: &Queue, preview: &Queue) {
     let mut reader = Reader::default();
     let js = include_str!("app.js");
     let css = include_str!("app.css");
@@ -389,7 +435,27 @@ fn serve(server: &tiny_http::Server) {
         )
     };
     let tags = [tag(js), tag(css)];
-    for mut req in server.incoming_requests() {
+    for req in server.incoming_requests() {
+        let lane = match req.url().split('?').next().unwrap() {
+            "/api/browse" | "/api/options" | "/api/vehicle" => Some(browse),
+            "/api/deals" => Some(preview),
+            _ => None,
+        };
+        if let Some(lane) = lane {
+            if let Err(
+                std::sync::mpsc::TrySendError::Full(r)
+                | std::sync::mpsc::TrySendError::Disconnected(r),
+            ) = lane.try_send(req)
+            {
+                let _ = r.respond(
+                    tiny_http::Response::from_string(
+                        json!({"error":"Busy, please retry"}).to_string(),
+                    )
+                    .with_status_code(503),
+                );
+            }
+            continue;
+        }
         let font: Option<&[u8]> = match req.url() {
             "/inter.woff2" => Some(include_bytes!(
                 "fonts/inter/files/inter-latin-wght-normal.woff2"
@@ -447,34 +513,37 @@ fn serve(server: &tiny_http::Server) {
             ));
             continue;
         }
-        let (code, mime, body) = if req.url() == "/" {
-            (200, "text/html", include_str!("index.html").to_owned())
-        } else {
-            let result = api(&mut req, &mut reader);
-            let (code, v) = match result {
-                Ok(v) => (200, v),
-                Err(e) => (400, json!({"error":e.to_string()}).to_string()),
-            };
-            (code, "application/json", v)
-        };
-        let _ = req.respond(
-            tiny_http::Response::from_string(body)
-                .with_header(nosniff())
-                .with_status_code(code)
-                .with_header(
-                    "Cache-Control: no-store"
-                        .parse::<tiny_http::Header>()
-                        .unwrap(),
-                )
-                .with_header(
-                    "X-Frame-Options: DENY"
-                        .parse::<tiny_http::Header>()
-                        .unwrap(),
-                )
-                .with_header(
-                    tiny_http::Header::from_bytes("Content-Type", format!("{mime}; charset=utf-8"))
-                        .unwrap(),
-                ),
-        );
+        respond(req, &mut reader);
     }
+}
+fn respond(mut req: tiny_http::Request, reader: &mut Reader) {
+    let (code, mime, body) = if req.url() == "/" {
+        (200, "text/html", include_str!("index.html").to_owned())
+    } else {
+        let result = api(&mut req, reader);
+        let (code, v) = match result {
+            Ok(v) => (200, v),
+            Err(e) => (400, json!({"error":e.to_string()}).to_string()),
+        };
+        (code, "application/json", v)
+    };
+    let _ = req.respond(
+        tiny_http::Response::from_string(body)
+            .with_header(nosniff())
+            .with_status_code(code)
+            .with_header(
+                "Cache-Control: no-store"
+                    .parse::<tiny_http::Header>()
+                    .unwrap(),
+            )
+            .with_header(
+                "X-Frame-Options: DENY"
+                    .parse::<tiny_http::Header>()
+                    .unwrap(),
+            )
+            .with_header(
+                tiny_http::Header::from_bytes("Content-Type", format!("{mime}; charset=utf-8"))
+                    .unwrap(),
+            ),
+    );
 }

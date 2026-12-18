@@ -13,6 +13,108 @@ struct Comparable {
     km: Option<i64>,
     price: f64,
 }
+// Candidates arrive ordered by market, year and odometer. Within a cohort
+// each price enters and leaves the mileage window at most once. The tree
+// stores counts by sorted price rank, including duplicate prices.
+#[derive(Default)]
+struct PriceWindow {
+    prices: Vec<f64>,
+    mileage: Vec<(i64, usize)>,
+    tree: Vec<usize>,
+    lo: usize,
+    hi: usize,
+}
+impl PriceWindow {
+    fn reset(
+        &mut self,
+        market: &[Comparable],
+        year: i64,
+        rule: &Filter,
+        allowed: impl Fn(&str) -> bool,
+    ) {
+        self.prices.clear();
+        self.mileage.clear();
+        self.lo = 0;
+        self.hi = 0;
+        for other in market {
+            if year.abs_diff(other.year) > u64::from(rule.year_window.unwrap_or(2))
+                || !allowed(&other.id)
+            {
+                continue;
+            }
+            if rule.km_window.is_some() {
+                let Some(km) = other.km else { continue };
+                self.mileage.push((km, self.prices.len()));
+            }
+            self.prices.push(other.price);
+        }
+        self.tree.clear();
+        if rule.km_window.is_some() {
+            self.mileage.sort_unstable();
+            self.tree
+                .resize(self.prices.len().next_power_of_two() * 2, 0);
+        }
+    }
+    fn update(&mut self, pos: usize, active: bool) {
+        let mut i = self.tree.len() / 2 + self.mileage[pos].1;
+        self.tree[i] = active as usize;
+        while i > 1 {
+            i /= 2;
+            self.tree[i] = self.tree[2 * i] + self.tree[2 * i + 1];
+        }
+    }
+    fn at(&self, mut rank: usize) -> f64 {
+        if self.tree.is_empty() {
+            return self.prices[rank];
+        }
+        let base = self.tree.len() / 2;
+        let mut i = 1;
+        while i < base {
+            i *= 2;
+            if rank >= self.tree[i] {
+                rank -= self.tree[i];
+                i += 1
+            }
+        }
+        self.prices[i - base]
+    }
+    fn median(
+        &mut self,
+        range: Option<(i64, u32)>,
+        price: f64,
+        included: bool,
+        min: usize,
+    ) -> Option<(usize, f64)> {
+        let count = if let Some((km, r)) = range {
+            let r = i64::from(r);
+            while self.hi < self.mileage.len() && self.mileage[self.hi].0 <= km.saturating_add(r) {
+                self.update(self.hi, true);
+                self.hi += 1
+            }
+            while self.lo < self.hi && self.mileage[self.lo].0 < km.saturating_sub(r) {
+                self.update(self.lo, false);
+                self.lo += 1
+            }
+            self.hi - self.lo
+        } else {
+            self.prices.len()
+        };
+        let n = count.saturating_sub(usize::from(included));
+        if n < min.max(2) {
+            return None;
+        }
+        // Removing any one occurrence of the candidate price gives the same median.
+        let at = |rank| {
+            let v = self.at(rank);
+            if included && v >= price {
+                self.at(rank + 1)
+            } else {
+                v
+            }
+        };
+        Some((n, (at(n / 2) + at((n - 1) / 2)) / 2.))
+    }
+}
 #[derive(Default)]
 struct Evaluation {
     eligibility: filters::Eligibility,
@@ -35,7 +137,8 @@ fn evaluate(
  AND (?4 IS NULL OR price>=?4) AND (?5 IS NULL OR price<=?5)
  AND (?6 IS NULL OR kilometres<=?6) AND (?7 IS NULL OR region_id=?7)
  AND (?8 IS NULL OR listed_as=?8)
- AND NOT EXISTS(SELECT 1 FROM sent WHERE filter=?9 AND id=l.listing_id AND price=l.price)",
+ AND NOT EXISTS(SELECT 1 FROM sent WHERE filter=?9 AND id=l.listing_id AND price=l.price)
+ ORDER BY make COLLATE NOCASE,model COLLATE NOCASE,coalesce(listed_as,'classifieds'),year,kilometres",
     )?;
     let cutoff = Local::now().naive_local()
         - chrono::Duration::days(f.days_back.unwrap_or(3).min(36500).into());
@@ -51,11 +154,8 @@ fn evaluate(
         f.name
     ])?;
     let mut comps=c.prepare("SELECT listing_id,year,kilometres,price FROM listings WHERE make=?1 COLLATE NOCASE AND model=?2 COLLATE NOCASE AND year IS NOT NULL AND relisted_as IS NULL AND expired_at IS NULL AND price>0 AND coalesce(listed_as,'classifieds')=?3 ORDER BY price")?;
-    // A year cohort is valid for this rule only. Bound retained prices even on
-    // broad year windows. Mileage windows still use the exact candidate mileage.
-    let mut cohorts = std::collections::HashMap::<_, Vec<f64>>::new();
-    let mut retained = 0;
-    let mut scratch = Vec::new();
+    let mut previous = None;
+    let mut window = PriceWindow::default();
     let mut out = vec![];
     while let Some(r) = rows.next()? {
         let model: String = r.get(6)?;
@@ -76,63 +176,40 @@ fn evaluate(
             r.get::<_, String>(11)?,
         );
         let year: i64 = r.get(3)?;
-        let cohort = (key.clone(), year);
-        let market = match cache.markets.entry(key) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(e) => {
-                let (make, model, kind) = e.key();
-                let group = comps
-                    .query_map(params![make, model, kind], |row| {
-                        Ok(Comparable {
-                            id: row.get(0)?,
-                            year: row.get(1)?,
-                            km: row.get(2)?,
-                            price: row.get(3)?,
-                        })
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                e.insert(group)
-            }
-        };
         let km: Option<i64> = r.get(4)?;
-        let prices: &[f64] = if let Some(p) = cohorts.get(&cohort) {
-            p
-        } else {
-            scratch.clear();
-            for other in market.iter() {
-                if year.abs_diff(other.year) <= u64::from(f.year_window.unwrap_or(2))
-                    && f.km_window.is_none_or(|w| {
-                        km.zip(other.km)
-                            .is_some_and(|(a, b)| a.abs_diff(b) <= u64::from(w))
-                    })
-                    && allowed(&other.id)
-                {
-                    scratch.push(other.price)
-                }
-            }
-            if f.km_window.is_none() && retained + scratch.len() <= 131072 {
-                retained += scratch.len();
-                cohorts
-                    .entry(cohort)
-                    .or_insert_with(|| std::mem::take(&mut scratch))
-            } else {
-                &scratch
-            }
-        };
-        // Candidates pass the same market predicates except for relisted rows
-        // and missing mileage. Equal prices are interchangeable for the median.
-        let included = r.get::<_, bool>(12)? && (f.km_window.is_none() || km.is_some());
-        let n = prices.len().saturating_sub(usize::from(included));
-        if n < f.min_comps.unwrap_or(2).max(2) {
+        if f.km_window.is_some() && km.is_none() {
             continue;
         }
-        let skip = if included {
-            prices.partition_point(|&p| p < price as f64)
-        } else {
-            prices.len()
+        let cohort = (key, year);
+        if previous.as_ref() != Some(&cohort) {
+            let market = match cache.markets.entry(cohort.0.clone()) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let (make, model, kind) = e.key();
+                    let group = comps
+                        .query_map(params![make, model, kind], |row| {
+                            Ok(Comparable {
+                                id: row.get(0)?,
+                                year: row.get(1)?,
+                                km: row.get(2)?,
+                                price: row.get(3)?,
+                            })
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    e.insert(group)
+                }
+            };
+            window.reset(market, year, f, allowed);
+            previous = Some(cohort);
+        }
+        let Some((n, median)) = window.median(
+            km.zip(f.km_window),
+            price as f64,
+            r.get(12)?,
+            f.min_comps.unwrap_or(2),
+        ) else {
+            continue;
         };
-        let at = |i: usize| prices[i + usize::from(i >= skip)];
-        let median = (at(n / 2) + at((n - 1) / 2)) / 2.;
         let discount = 100. * (1. - price as f64 / median);
         if discount <= 0. || discount + 1e-9 < f.min_discount.unwrap_or(0.) {
             continue;
@@ -244,35 +321,36 @@ fn deliver(
     let mut count = 0;
     let mut errors = vec![];
     for k in notify::CHANNELS {
-        let group: Vec<_> = items.iter().filter(|i| i.channels.contains(&k)).collect();
-        if group.is_empty() {
-            continue;
+        let mut group: Vec<_> = items.iter().filter(|i| i.channels.contains(&k)).collect();
+        let discount = |i: &&Item| 1. - i.deal.alert.price as f64 / i.comparisons[k].0;
+        group.sort_by(|a, b| discount(b).total_cmp(&discount(a)));
+        let key = format!("digest/{k}");
+        // Commit each accepted batch before attempting the next. Retries use
+        // the same (channel, vehicle, price) history as single digests.
+        for batch in group.chunks(500) {
+            let selected: Vec<_> = batch
+                .iter()
+                .map(|i| {
+                    let mut alert = i.deal.alert.clone();
+                    (alert.median, alert.comparisons) = i.comparisons[k];
+                    alert
+                })
+                .collect();
+            if let Err(e) = send(k, &selected.iter().collect::<Vec<_>>()) {
+                errors.push(format!("{k}: {e}"));
+                break;
+            }
+            let tx = c.unchecked_transaction()?;
+            {
+                let mut record = tx.prepare("INSERT OR IGNORE INTO sent VALUES(?,?,?)")?;
+                for item in batch {
+                    let d = &item.deal;
+                    record.execute(params![key, d.id, d.alert.price])?;
+                }
+            }
+            tx.commit()?;
+            count += 1;
         }
-        // One vehicle can qualify against a different market on each channel.
-        let mut selected: Vec<_> = group
-            .iter()
-            .map(|i| {
-                let mut alert = i.deal.alert.clone();
-                (alert.median, alert.comparisons) = i.comparisons[k];
-                alert
-            })
-            .collect();
-        selected.sort_by(|a, b| b.discount().total_cmp(&a.discount()));
-        let alerts: Vec<_> = selected.iter().collect();
-        if let Err(e) = send(k, &alerts) {
-            errors.push(format!("{k}: {e}"));
-            continue;
-        }
-        let tx = c.unchecked_transaction()?;
-        for item in group {
-            let d = &item.deal;
-            tx.execute(
-                "INSERT OR IGNORE INTO sent VALUES(?,?,?)",
-                params![format!("digest/{k}"), d.id, d.alert.price],
-            )?;
-        }
-        tx.commit()?;
-        count += 1;
     }
     ensure!(
         errors.is_empty(),
@@ -293,6 +371,41 @@ fn no_routes_still_validates_rules() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn retry_skips_accepted_batch() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    init(&c)?;
+    c.execute(
+        "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<1500)
+ INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped)
+ SELECT i,'Car','BMW','i8',2018,CASE WHEN i<=501 THEN 60 ELSE 100 END,'link',? FROM ids",
+        [Local::now().naive_local().to_string()],
+    )?;
+    let build = || {
+        queue(
+            &c,
+            vec![Filter::default()],
+            &[],
+            &schedule::Plan::default(),
+            &json!({"email":{"enabled":true}}),
+        )
+    };
+    let mut calls = vec![];
+    assert!(
+        deliver(&c, &build()?, |_, batch| {
+            calls.push(batch.len());
+            ensure!(batch.len() == 500, "failure");
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(calls, [500, 1]);
+    let retry = build()?;
+    assert_eq!(retry.len(), 1);
+    deliver(&c, &retry, |_, _| Ok(()))?;
+    assert!(build()?.is_empty());
+    Ok(())
+}
 #[test]
 fn cohort_matches_pairwise_reference() -> Result<()> {
     let c = Connection::open_in_memory()?;
@@ -404,7 +517,7 @@ pub fn preview(c: &Connection) -> Result<V> {
     let items = queue(c, rules, &searches, &plan, &cfg)?;
     Ok(V::Array(items.into_iter().map(|i|{
  let d=i.deal;
- json!({"filter":i.rules.join(", "),"channels":i.channels,"listing_id":d.id,"price":d.alert.price,"discount":d.alert.discount(),"message":d.alert.plain()})
+ json!({"title":d.alert.title,"filter":i.rules.join(", "),"channels":i.channels,"listing_id":d.id,"price":d.alert.price,"discount":d.alert.discount(),"message":d.alert.plain()})
  }).collect()))
 }
 #[test]
