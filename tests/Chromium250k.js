@@ -51,6 +51,42 @@ const result=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
 })().catch(e=>done(String(e)))`})
 if(result.checked!==3000)throw Error(String(result))
 console.log(result)
+const experience=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
+;(async()=>{
+ const events=[],long=[]
+ const observer=new PerformanceObserver(list=>long.push(...list.getEntries().map(e=>Math.round(e.duration))))
+ observer.observe({type:'longtask'})
+ const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+ const input=document.querySelector('.search input')
+ for(const delay of [100,20,0]){
+  const term='BMW Example 250000'
+  let last
+  performance.clearResourceTimings()
+  for(let i=1;i<=term.length;i++){
+   last=performance.now()
+   input.value=term.slice(0,i)
+   input.dispatchEvent(new Event('input'))
+   if(i<term.length)await new Promise(resolve=>setTimeout(resolve,delay))
+  }
+  while(listingTotal!==1||document.querySelector('tbody tr')?.dataset.id!=='250000'){
+   if(performance.now()-last>10000)throw Error('typing failed '+document.querySelector('#notice').textContent)
+   await new Promise(resolve=>setTimeout(resolve,10))
+  }
+  await frame()
+  events.push([delay,Math.round(performance.now()-last),performance.getEntriesByType('resource').filter(r=>r.name.endsWith('/browse')).length])
+  input.value=q='';await results()
+ }
+ const sizes=[]
+ for(const n of [10,50,100,10]){
+  const t=performance.now()
+  size=n;await results();await frame()
+  sizes.push([n,Math.round(performance.now()-t),document.querySelectorAll('*').length])
+ }
+ observer.disconnect()
+ done({events,sizes,long})
+})().catch(e=>done(String(e)))`})
+if(!experience.events)throw Error(String(experience))
+console.log('INTERACTION',JSON.stringify(experience))
 const stress=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
 ;(async()=>{
 const results=[]
@@ -71,7 +107,20 @@ for(let i=0;i<10;i++){
  await new Promise(r=>setTimeout(r,75))
  const h=performance.now();await api('health');timings.push([Math.round(performance.now()-h),await Promise.all(jobs)])
 }
-done({results,timings})
+const previewPage=[]
+for(const start of [0,50,9500]){
+ performance.clearResourceTimings()
+ const t=performance.now()
+ const response=await api('deals',{start})
+ previewPage.push([response.items.length,response.ids.length,Math.round(performance.now()-t),JSON.stringify(response).length])
+}
+const dashboard=[]
+for(let i=0;i<2;i++){
+ const t=performance.now()
+ await refresh()
+ dashboard.push(Math.round(performance.now()-t))
+}
+done({results,timings,previewPage,dashboard})
 })().catch(e=>done(String(e)))`})
 if(stress.results?.at(-1)[0]!==9999||stress.results.at(-1)[4]!==50||stress.timings.some(([_,jobs])=>new Set(jobs.map(x=>x[0])).size!==1))throw Error(JSON.stringify(stress))
 console.log(JSON.stringify(stress))

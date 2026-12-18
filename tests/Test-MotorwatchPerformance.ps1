@@ -1,7 +1,7 @@
 # Run with PowerShell 7 from the Motorwatch repository root.
 # Requires Docker Desktop with Linux containers. No host data or keys mounted.
 # Default mode reports observations. -Strict fails on premature expiry or missing fields.
-param([switch]$Strict)
+param([switch]$Strict,[switch]$Profile)
 $ErrorActionPreference='Stop'
 $tag="mw-fixtures-"+[guid]::NewGuid().ToString("N")
 $df=Get-Content Dockerfile -Raw
@@ -170,6 +170,9 @@ fn audit_delivery() -> Result<()> {
             let mut body=Vec::new();
             req.as_reader().read_to_end(&mut body).unwrap();
             eprintln!("AUDIT webhook bytes={}",body.len());
+            if let Ok(delay)=std::env::var("AUDIT_RESPONSE_MS"){
+                thread::sleep(Duration::from_millis(delay.parse().unwrap()));
+            }
             req.respond(tiny_http::Response::empty(204)).unwrap();
         }
     });
@@ -238,6 +241,26 @@ $df=$df.Substring(0,$df.IndexOf('RUN --mount'))+$tests+[char]10+$df.Substring($d
 $df | docker build --progress plain -t $tag -f - .
 if($LASTEXITCODE){throw 'Fixture build failed'}
 try {
+    if ($Profile){
+        $runner=@'
+set -eu
+snapshot(){
+ echo "RESOURCE $1 bytes=$(cat /sys/fs/cgroup/memory.current) peak=$(cat /sys/fs/cgroup/memory.peak) $(head -1 /sys/fs/cgroup/cpu.stat) $(grep -E '^(anon|file|kernel) ' /sys/fs/cgroup/memory.stat | xargs)"
+}
+snapshot start
+audit --test-threads=1 --nocapture "$1"
+snapshot finish
+'@
+        foreach($case in 'audit_local_navigation','audit_delivery','audit_markets'){
+            Write-Output "RESOURCE $case"
+            docker run --rm --init --network none -e MOTORWATCH_TIMINGS=1 --entrypoint bash $tag -c $runner bash $case
+            if($LASTEXITCODE){throw "Profile failed for $case"}
+        }
+        Write-Output "RESOURCE audit_delivery with 50 ms imposed per webhook"
+        docker run --rm --init --network none -e AUDIT_RESPONSE_MS=50 --entrypoint bash $tag -c $runner bash audit_delivery
+        if($LASTEXITCODE){throw 'Delayed delivery profile failed'}
+        return
+    }
     $flag = [int]$Strict.IsPresent
     # Each browser fixture owns its loopback listener until the process exits.
     docker run --rm --init --network none -e MOTORWATCH_TIMINGS=1 $tag --test-threads=1 --nocapture audit_ --skip audit_delayed

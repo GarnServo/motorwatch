@@ -1,10 +1,18 @@
 # PowerShell 7, Node 20+ and Docker Desktop. Run in the Motorwatch root.
 # No host ports or host volumes. The runtime is disconnected from external networks.
-param([ValidateRange(1000,250000)][int]$Rows=250000,[ValidateRange(1,480)][int]$Minutes=60,[switch]$Benchmark)
+param([ValidateRange(1000,250000)][int]$Rows=250000,[ValidateRange(1,480)][int]$Minutes=60,[switch]$Benchmark,[switch]$Profile,[switch]$Server,[switch]$Charts,[switch]$Replay)
 $ErrorActionPreference='Stop'
-if ($Benchmark -and $Rows -ne 250000){throw 'Benchmark expects 250000 rows'}
+if (($Benchmark -or $Profile -or $Charts -or $Replay) -and $Rows -ne 250000){throw 'Benchmark expects 250000 rows'}
 $tag="mw-soak-"+[guid]::NewGuid().ToString('N')
 $df=Get-Content Dockerfile -Raw
+if ($Replay){
+ # Reconstruct only the old embedded UI inside the disposable image.
+ foreach($asset in 'app.js','app.css','index.html'){
+  $original=git show "bdfa92a:src/$asset"
+  if($LASTEXITCODE){throw 'Historical UI unavailable'}
+  $df=$df.Replace("COPY src src","COPY src src`nCOPY <<'END_ASSET' src/$asset`n"+($original -join "`n")+"`nEND_ASSET")
+ }
+}
 $helper=@'
 fn main(){
  let db=rusqlite::Connection::open("/data/motorwatch.db").unwrap();
@@ -30,13 +38,18 @@ SELECT i,'BMW Example '||i,10000+((i*7919)%10001),10000+i,2019,'BMW','Model'||(i
  $sql=$sql.Replace("i<10000","i<$Rows")
  docker exec $id sql $sql
  if ($LASTEXITCODE){throw 'Seeding failed'}
+ if ($Server){
+  Get-Content "$PSScriptRoot/ServerProfile.js" -Raw | node - $id
+  if($LASTEXITCODE){throw 'Server profile failed'}
+  return
+ }
  docker exec -d $id chromedriver --port=9515
  Start-Sleep -Seconds 1
  $probe=@'
 const run=require("child_process").execFileSync
-function req(path,data){
+function req(path,data,method=data?'POST':'GET'){
 const body=data?JSON.stringify(data):''
-const raw=run('docker',['exec','-i','mw-active-stress3','bash','-c','exec 3<>/dev/tcp/127.0.0.1/9515; cat >&3; while IFS= read -r line <&3; do if [[ $line == Content-Length:* ]]; then len=${line//[^0-9]/}; fi; if (( ${#line} <= 1 )); then break; fi; done; head -c "$len" <&3'],{input:(data?'POST':'GET')+' /session'+path+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: '+Buffer.byteLength(body)+'\r\n\r\n'+body}).toString()
+const raw=run('docker',['exec','-i','mw-active-stress3','bash','-c','exec 3<>/dev/tcp/127.0.0.1/9515; cat >&3; while IFS= read -r line <&3; do if [[ $line == Content-Length:* ]]; then len=${line//[^0-9]/}; fi; if (( ${#line} <= 1 )); then break; fi; done; head -c "$len" <&3'],{input:method+' /session'+path+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: '+Buffer.byteLength(body)+'\r\n\r\n'+body}).toString()
 const val=JSON.parse(raw).value
 if(val?.error)throw Error(val.message)
 return val}
@@ -86,7 +99,11 @@ if(m[5])break
 console.log(js("const a=soak;return [a.peak,a.errors.slice(0,4),...[a.times,a.events].map(v=>{v.sort((a,b)=>a-b);return [v.length,v[0],v[Math.floor(v.length/2)],v[Math.floor(v.length*.95)],v.at(-1)]})]"))
 if(!js("return !!soak.done && soak.errors.length===0 && soak.n>0"))throw Error("Soak failed or timed out")
 '@
- if ($Benchmark){
+ if ($Profile -or $Charts -or $Replay){
+  $probe=$probe.Substring(0,$probe.IndexOf('console.log(js('))+(Get-Content "$PSScriptRoot/MemoryProfile.js" -Raw)
+  if ($Replay){$probe="process.argv.push('--replay')"+[char]10+$probe}
+  if ($Charts){$probe="process.argv.push('--charts')"+[char]10+$probe}
+ }elseif ($Benchmark){
   $probe=$probe.Substring(0,$probe.IndexOf('console.log(js('))+(Get-Content "$PSScriptRoot/Chromium250k.js" -Raw)
  }
  $probe.Replace('mw-active-stress3',$id).Replace('DATA_ROWS',[string]$Rows).Replace('720000',[string]($Minutes*60000)) | node
