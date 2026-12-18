@@ -219,14 +219,37 @@ fn reconcile(
             groups.entry(key).or_insert_with(Vec::new).push((id, v));
         }
     }
+    if scopes.is_empty() {
+        return Ok(0);
+    }
     let mut closed = 0;
-    for (f, model) in scopes {
-        let mut q=tx.prepare("SELECT listing_id,year,kilometres,price,location,photo,make,model,json_extract(specs,'$.\"Number plate\"') FROM listings
+    let mut seen = std::collections::HashSet::new();
+    let mut expire = tx.prepare(
+        "UPDATE listings SET expired_at=?,relisted_as=? WHERE listing_id=? AND expired_at IS NULL",
+    )?;
+    let mut inherit =
+        tx.prepare("INSERT OR IGNORE INTO sent SELECT filter,?1,price FROM sent WHERE id=?2")?;
+    let mut q=tx.prepare("SELECT listing_id,year,kilometres,price,location,photo,make,model,json_extract(specs,'$.\"Number plate\"') FROM listings
  WHERE expired_at IS NULL AND (?1='' OR make=?1 COLLATE NOCASE) AND (?2='' OR model=?2 COLLATE NOCASE)
  AND (?3 IS NULL OR year>=?3) AND (?4 IS NULL OR price>=?4) AND (?5 IS NULL OR price<=?5)
  AND (?6 IS NULL OR kilometres<=?6) AND (?7 IS NULL OR region_id=?7) AND (?8 IS NULL OR listed_as=?8)")?;
+    for (f, model) in scopes {
+        let make = f.make.as_deref().unwrap_or("");
+        // Completed searches can differ in name or attributes but cover the same SQL scope.
+        if !seen.insert((
+            make,
+            model,
+            f.year_min,
+            f.min_price,
+            f.max_price,
+            f.max_kms,
+            f.region_id,
+            f.kind(),
+        )) {
+            continue;
+        }
         let mut rows = q.query(params![
-            f.make.as_deref().unwrap_or(""),
+            make,
             model,
             f.year_min,
             f.min_price,
@@ -290,12 +313,9 @@ fn reconcile(
                 .next()
                 .map(|(id, _)| id)
                 .filter(|_| possible.next().is_none());
-            closed+=tx.execute("UPDATE listings SET expired_at=?,relisted_as=? WHERE listing_id=? AND expired_at IS NULL",params![now,target,id])?;
+            closed += expire.execute(params![now, target, id])?;
             if let Some(new_id) = target {
-                tx.execute(
-                    "INSERT OR IGNORE INTO sent SELECT filter,?1,price FROM sent WHERE id=?2",
-                    params![new_id, id],
-                )?;
+                inherit.execute(params![new_id, id])?;
             }
         }
     }
@@ -397,7 +417,9 @@ fn enrich(
     Ok((fresh, missing))
 }
 pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<String> {
+    let started = std::time::Instant::now();
     let browser = Browser::open()?;
+    let opened = std::time::Instant::now();
     let mut cars = HashMap::new();
     let mut scopes = vec![];
     let mut searches = 0;
@@ -444,7 +466,9 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
             source_filters.push((f.clone(), ids));
         }
     }
+    let pages_done = std::time::Instant::now();
     let (fresh, missing) = enrich(&browser, c, &mut cars)?;
+    let enriched = std::time::Instant::now();
     drop(browser);
     let matched = cars
         .iter()
@@ -459,7 +483,19 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
                 .any(|(f, ids)| ids.contains(id.as_str()) && f.accepts(&attrs))
         })
         .count();
+    let cached = cars.len() - fresh - missing;
+    let saving = std::time::Instant::now();
     let result = save(c, cars, &scopes)?;
+    if env::var_os("MOTORWATCH_TIMINGS").is_some() {
+        eprintln!(
+            "scraper startup={:?} pages={:?} details={:?} cleanup_and_match={:?} save={:?} cached={cached} fresh={fresh} missing={missing}",
+            opened - started,
+            pages_done - opened,
+            enriched - pages_done,
+            saving - enriched,
+            saving.elapsed()
+        );
+    }
     Ok(format!(
         "{result} out of {searches} · {matched} matches · {fresh} details updated, {missing} unavailable"
     ))

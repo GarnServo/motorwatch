@@ -93,11 +93,18 @@ impl Filter {
         self.make
             .as_deref()
             .is_none_or(|m| m.is_empty() || m.eq_ignore_ascii_case(make))
-            && self.models().is_ok_and(|models| {
-                models
-                    .iter()
-                    .any(|m| m.is_empty() || m.eq_ignore_ascii_case(model))
-            })
+            && {
+                let matches = |m: &str| m.is_empty() || m.eq_ignore_ascii_case(model);
+                match &self.model {
+                    V::Null => true,
+                    V::String(m) => matches(m),
+                    V::Array(ms) => {
+                        ms.iter().all(V::is_string)
+                            && ms.iter().any(|m| m.as_str().is_some_and(matches))
+                    }
+                    _ => false,
+                }
+            }
     }
 }
 
@@ -126,19 +133,22 @@ pub fn tracked(searches: &[Filter], make: &str, model: &str, attrs: &Attributes)
 
 // Shared only within one evaluation, so changed searches cannot leave stale attributes.
 #[derive(Default)]
-pub struct Eligibility(Option<Vec<(String, String, String, Attributes)>>);
+pub struct Eligibility {
+    vehicles: Option<Vec<(String, String, String, Attributes)>>,
+    last: Option<(Filter, HashSet<String>)>,
+}
 impl Eligibility {
     pub fn eligible(
         &mut self,
         c: &Connection,
         rule: &Filter,
         searches: &[Filter],
-    ) -> Result<Option<HashSet<&str>>> {
+    ) -> Result<Option<&HashSet<String>>> {
         rule.check_attributes()?;
         if rule.attributes.is_empty() && searches.iter().all(|s| s.attributes.is_empty()) {
             return Ok(None);
         }
-        if self.0.is_none() {
+        if self.vehicles.is_none() {
             let mut query=c.prepare("SELECT listing_id,make,model,specs,fuel,engine FROM listings WHERE expired_at IS NULL AND price>0 AND make IS NOT NULL AND model IS NOT NULL")?;
             let mut rows = query.query([])?;
             let mut vehicles = Vec::new();
@@ -158,16 +168,29 @@ impl Eligibility {
                     vehicles.push((r.get(0)?, make, model, attrs));
                 }
             }
-            self.0 = Some(vehicles);
+            self.vehicles = Some(vehicles);
         }
-        Ok(Some(
-            self.0
+        // Only these fields affect eligibility. Keep one set to bound memory across many rules.
+        if self.last.as_ref().is_none_or(|(f, _)| {
+            f.make != rule.make || f.model != rule.model || f.attributes != rule.attributes
+        }) {
+            let needed: Attributes = rule
+                .attributes
+                .iter()
+                .map(|(k, v)| (k.clone(), normalize(k, v)))
+                .collect();
+            let ids = self
+                .vehicles
                 .iter()
                 .flatten()
-                .filter(|(_, make, model, attrs)| rule.covers(make, model) && rule.accepts(attrs))
-                .map(|(id, ..)| id.as_str())
-                .collect(),
-        ))
+                .filter(|(_, make, model, attrs)| {
+                    rule.covers(make, model) && needed.iter().all(|(k, v)| attrs.get(k) == Some(v))
+                })
+                .map(|(id, ..)| id.clone())
+                .collect();
+            self.last = Some((rule.clone(), ids));
+        }
+        Ok(self.last.as_ref().map(|(_, ids)| ids))
     }
 }
 

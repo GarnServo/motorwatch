@@ -85,7 +85,8 @@ header>div,.line>div{min-width:0}
 .range{padding-inline:6px}
 .scale b{margin-left:4px;font-size:14px}
 .track{position:relative;margin:19px 4px 8px;background:var(--wash);height:5px;border-radius:5px}
-.track i{position:absolute;top:50%;transform:translate(-50%,-50%);background:var(--body);width:8px;height:8px;border-radius:100%}
+.track svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;fill:none;stroke:var(--body);stroke-width:8;stroke-linecap:round}
+.track i{position:absolute;top:50%;transform:translate(-50%,-50%);border-radius:100%}
 .track .pin{background:var(--accent);width:12px;height:12px;box-shadow:0 0 0 5px var(--tint)}
 .pager button,.icon,.title{background:transparent}
 .icon:hover{background:var(--wash);color:var(--ink)}

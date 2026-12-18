@@ -71,6 +71,7 @@ fn init(c: &Connection) -> Result<()> {
  CREATE INDEX IF NOT EXISTS by_date ON listings(date_scraped DESC,listing_id);
  CREATE INDEX IF NOT EXISTS market ON listings(make COLLATE NOCASE,model COLLATE NOCASE,year);
  CREATE TABLE IF NOT EXISTS sent(filter TEXT,id TEXT,price INTEGER,PRIMARY KEY(filter,id,price));
+ CREATE INDEX IF NOT EXISTS sent_by_id ON sent(id);
  CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,job TEXT,started TEXT,result TEXT,slot TEXT UNIQUE);")?;
     for (col, ty) in [
         ("listed_as", "TEXT"),
@@ -187,7 +188,51 @@ fn local_request_policy() {
     }
 }
 
-fn api(req: &mut tiny_http::Request) -> Result<V> {
+static CONFIG: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+// Keep one bounded page cache per HTTP worker, without opening databases for health checks.
+#[derive(Default)]
+struct Reader(Option<Connection>);
+impl Reader {
+    fn get(&mut self) -> Result<&Connection> {
+        if self.0.is_none() {
+            let c = db()?;
+            c.execute_batch("PRAGMA query_only=ON; PRAGMA cache_size=-256;")?;
+            self.0 = Some(c);
+        }
+        Ok(self.0.as_ref().unwrap())
+    }
+}
+
+fn listing_page(q: &str) -> Result<(u32, u32)> {
+    let mut offset = 0;
+    let mut limit = 100;
+    for param in q.split('&') {
+        if let Some(n) = param.strip_prefix("offset=") {
+            offset = n.parse()?;
+        }
+        if let Some(n) = param.strip_prefix("limit=") {
+            limit = n.parse()?;
+        }
+    }
+    ensure!((1..=1000).contains(&limit), "Invalid page size");
+    Ok((offset, limit))
+}
+
+#[test]
+fn bounded_pages() {
+    assert_eq!(listing_page("").unwrap(), (0, 100));
+    assert_eq!(listing_page("offset=100").unwrap(), (100, 100));
+    assert_eq!(
+        listing_page("offset=2000&limit=1000").unwrap(),
+        (2000, 1000)
+    );
+    for q in ["limit=0", "limit=1001", "offset=-1"] {
+        assert!(listing_page(q).is_err())
+    }
+}
+
+fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
     let host = req
         .headers()
         .iter()
@@ -199,35 +244,43 @@ fn api(req: &mut tiny_http::Request) -> Result<V> {
         "Use localhost"
     );
     if req.url() == "/api/channels" && req.method().as_str() == "POST" {
-        return notify::change(req);
+        let _guard = CONFIG.write().unwrap();
+        return Ok(notify::change(req)?.to_string());
     }
     if req.url() == "/api/settings" {
-        return match req.method().as_str() {
-            "POST" => settings::save(req),
+        return Ok(match req.method().as_str() {
+            "POST" => {
+                let _guard = CONFIG.write().unwrap();
+                settings::save(req)
+            }
             "GET" => settings::load(),
             _ => anyhow::bail!("Invalid method"),
-        };
+        }?
+        .to_string());
     }
     let (route, q) = req.url().split_once('?').unwrap_or((req.url(), ""));
-    match (req.method().as_str(), route) {
+    let value = match (req.method().as_str(), route) {
         ("GET", "/api/channels") => notify::public(),
-        ("GET", "/api/deals") => deals::preview(&db()?),
+        ("GET", "/api/deals") => deals::preview(reader.get()?),
         ("GET", "/api/health") => Ok(
             json!({"busy":*BUSY.lock().unwrap(),"last":LAST_RUN.load(Ordering::Relaxed),"progress":*PROGRESS.lock().unwrap()}),
         ),
         ("GET", "/api/runs") | ("GET", "/api/listings") => {
-            let c = db()?;
-            let offset = q.strip_prefix("offset=").unwrap_or("0").parse::<u32>()?;
-            let sql = if route.ends_with("runs") {
-                "SELECT * FROM runs ORDER BY id DESC LIMIT 20 OFFSET ?"
+            let c = reader.get()?;
+            let listings = route.ends_with("listings");
+            let (offset, limit) = listing_page(q)?;
+            let sql = if listings {
+                "SELECT * FROM listings ORDER BY date_scraped DESC,listing_id LIMIT ?2 OFFSET ?1"
             } else {
-                "SELECT * FROM listings ORDER BY date_scraped DESC,listing_id LIMIT 100 OFFSET ?"
+                "SELECT * FROM runs ORDER BY id DESC LIMIT ?2 OFFSET ?1"
             };
-            let mut st = c.prepare(sql)?;
+            let mut st = c.prepare_cached(sql)?;
             let cols: Vec<String> = st.column_names().into_iter().map(String::from).collect();
-            let mut rows = st.query([offset])?;
-            let mut out = vec![];
-            let searches = if route.ends_with("listings") {
+            let mut rows = st.query([offset, if listings { limit } else { 20 }])?;
+            // Serialize each row before advancing. Large pages retain only the wire bytes.
+            let mut out = Vec::new();
+            out.push(b'[');
+            let searches = if listings {
                 filters::searches()?
             } else {
                 Vec::new()
@@ -235,16 +288,16 @@ fn api(req: &mut tiny_http::Request) -> Result<V> {
             while let Some(row) = rows.next()? {
                 let mut v = json!({});
                 for (i, col) in cols.iter().enumerate() {
-                    use rusqlite::types::Value::*;
-                    v[col] = match row.get(i)? {
-                        Text(s) if col == "specs" => serde_json::from_str(&s).unwrap_or(V::Null),
-                        Text(s) => V::String(s),
+                    use rusqlite::types::ValueRef::*;
+                    v[col] = match row.get_ref(i)? {
+                        Text(s) if col == "specs" => serde_json::from_slice(s).unwrap_or(V::Null),
+                        Text(s) => V::String(std::str::from_utf8(s)?.to_owned()),
                         Integer(n) => json!(n),
                         Real(n) => json!(n),
                         _ => V::Null,
                     };
                 }
-                if route.ends_with("listings") {
+                if listings {
                     let attrs =
                         filters::attributes(&v["specs"], v["fuel"].as_str(), v["engine"].as_str());
                     v["tracked"] = json!(filters::tracked(
@@ -255,9 +308,13 @@ fn api(req: &mut tiny_http::Request) -> Result<V> {
                     ));
                     v["attributes"] = json!(attrs);
                 }
-                out.push(v);
+                if out.len() > 1 {
+                    out.push(b',')
+                }
+                serde_json::to_writer(&mut out, &v)?;
             }
-            Ok(V::Array(out))
+            out.push(b']');
+            return Ok(String::from_utf8(out)?);
         }
         (
             "POST",
@@ -282,7 +339,8 @@ fn api(req: &mut tiny_http::Request) -> Result<V> {
             )
         }
         _ => anyhow::bail!("Unknown endpoint"),
-    }
+    }?;
+    Ok(value.to_string())
 }
 fn nosniff() -> tiny_http::Header {
     "X-Content-Type-Options: nosniff".parse().unwrap()
@@ -318,7 +376,7 @@ fn main() -> Result<()> {
 }
 
 fn serve(server: &tiny_http::Server) {
-    static CONFIG: std::sync::RwLock<()> = std::sync::RwLock::new(());
+    let mut reader = Reader::default();
     let js = include_str!("app.js");
     let css = include_str!("app.css");
     let tag = |s: &str| {
@@ -392,18 +450,12 @@ fn serve(server: &tiny_http::Server) {
         let (code, mime, body) = if req.url() == "/" {
             (200, "text/html", include_str!("index.html").to_owned())
         } else {
-            let result = if req.method().as_str() == "GET" {
-                let _guard = CONFIG.read().unwrap();
-                api(&mut req)
-            } else {
-                let _guard = CONFIG.write().unwrap();
-                api(&mut req)
-            };
+            let result = api(&mut req, &mut reader);
             let (code, v) = match result {
                 Ok(v) => (200, v),
-                Err(e) => (400, json!({"error":e.to_string()})),
+                Err(e) => (400, json!({"error":e.to_string()}).to_string()),
             };
-            (code, "application/json", v.to_string())
+            (code, "application/json", v)
         };
         let _ = req.respond(
             tiny_http::Response::from_string(body)
