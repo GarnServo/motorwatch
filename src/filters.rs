@@ -124,39 +124,51 @@ pub fn tracked(searches: &[Filter], make: &str, model: &str, attrs: &Attributes)
     !covered
 }
 
-// Normalize each vehicle once per rule, never inside the pairwise price loop.
-pub fn eligible(
-    c: &Connection,
-    rule: &Filter,
-    searches: &[Filter],
-) -> Result<Option<HashSet<String>>> {
-    rule.check_attributes()?;
-    if rule.attributes.is_empty() && searches.iter().all(|s| s.attributes.is_empty()) {
-        return Ok(None);
-    }
-    let mut query=c.prepare("SELECT listing_id,make,model,specs,fuel,engine FROM listings WHERE expired_at IS NULL AND price>0 AND make IS NOT NULL AND model IS NOT NULL")?;
-    let mut rows = query.query([])?;
-    let mut ids = HashSet::new();
-    while let Some(r) = rows.next()? {
-        let make: String = r.get(1)?;
-        let model: String = r.get(2)?;
-        if !rule.covers(&make, &model) {
-            continue;
+// Shared only within one evaluation, so changed searches cannot leave stale attributes.
+#[derive(Default)]
+pub struct Eligibility(Option<Vec<(String, String, String, Attributes)>>);
+impl Eligibility {
+    pub fn eligible(
+        &mut self,
+        c: &Connection,
+        rule: &Filter,
+        searches: &[Filter],
+    ) -> Result<Option<HashSet<&str>>> {
+        rule.check_attributes()?;
+        if rule.attributes.is_empty() && searches.iter().all(|s| s.attributes.is_empty()) {
+            return Ok(None);
         }
-        let data: V = r
-            .get::<_, Option<String>>(3)?
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        let attrs = attributes(
-            &data,
-            r.get::<_, Option<String>>(4)?.as_deref(),
-            r.get::<_, Option<String>>(5)?.as_deref(),
-        );
-        if rule.accepts(&attrs) && tracked(searches, &make, &model, &attrs) {
-            ids.insert(r.get(0)?);
+        if self.0.is_none() {
+            let mut query=c.prepare("SELECT listing_id,make,model,specs,fuel,engine FROM listings WHERE expired_at IS NULL AND price>0 AND make IS NOT NULL AND model IS NOT NULL")?;
+            let mut rows = query.query([])?;
+            let mut vehicles = Vec::new();
+            while let Some(r) = rows.next()? {
+                let make: String = r.get(1)?;
+                let model: String = r.get(2)?;
+                let data: V = r
+                    .get::<_, Option<String>>(3)?
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default();
+                let attrs = attributes(
+                    &data,
+                    r.get::<_, Option<String>>(4)?.as_deref(),
+                    r.get::<_, Option<String>>(5)?.as_deref(),
+                );
+                if tracked(searches, &make, &model, &attrs) {
+                    vehicles.push((r.get(0)?, make, model, attrs));
+                }
+            }
+            self.0 = Some(vehicles);
         }
+        Ok(Some(
+            self.0
+                .iter()
+                .flatten()
+                .filter(|(_, make, model, attrs)| rule.covers(make, model) && rule.accepts(attrs))
+                .map(|(id, ..)| id.as_str())
+                .collect(),
+        ))
     }
-    Ok(Some(ids))
 }
 
 #[test]

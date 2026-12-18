@@ -2,7 +2,8 @@ FROM rust:1-slim-bookworm AS build
 WORKDIR /work
 COPY Cargo.toml Cargo.lock ./
 COPY src src
-RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/work/target cargo test --locked --release -j 3 && cargo build --locked --release && cp target/release/motors /motors
+# Cached binaries can be newer than copied include_str! assets.
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/work/target touch src/main.rs && cargo test --locked --release -j 3 && cargo build --locked --release && cp target/release/motors /motors
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends chromium-headless-shell ca-certificates tzdata fonts-liberation \

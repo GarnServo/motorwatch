@@ -33,6 +33,7 @@ impl Drop for Profile {
     }
 }
 struct Browser {
+    agent: ureq::Agent,
     driver: Child,
     session: String,
     _profile: Profile,
@@ -50,17 +51,19 @@ impl Drop for Browser {
         let _ = self.driver.wait();
     }
 }
-fn post(url: &str, data: V) -> Result<V> {
-    let v: V = ureq::post(url)
-        .config()
-        .timeout_global(Some(Duration::from_secs(65)))
-        .build()
-        .send_json(data)?
-        .body_mut()
-        .read_json()?;
-    Ok(v["value"].clone())
-}
 impl Browser {
+    fn post(&self, url: &str, data: V) -> Result<V> {
+        let mut v: V = self
+            .agent
+            .post(url)
+            .config()
+            .timeout_global(Some(Duration::from_secs(65)))
+            .build()
+            .send_json(data)?
+            .body_mut()
+            .read_json()?;
+        Ok(v.get_mut("value").map(V::take).unwrap_or_default())
+    }
     fn open() -> Result<Self> {
         let profile = Profile::new()?;
         let mut driver = Command::new("chromedriver");
@@ -72,6 +75,7 @@ impl Browser {
             driver.env("HOME", &profile.0);
         }
         let mut b = Browser {
+            agent: ureq::Agent::new_with_defaults(),
             driver: driver.arg("--port=9515").spawn()?,
             session: String::new(),
             _profile: profile,
@@ -105,7 +109,7 @@ impl Browser {
         if env::var_os("CONTAINER_BROWSER").is_some() {
             options["binary"] = json!("/usr/lib/chromium/chromium-headless-shell");
         }
-        let v = post(
+        let v = b.post(
             DRIVER,
             json!({"capabilities":{"alwaysMatch":{"browserName":"chrome","pageLoadStrategy":"eager","goog:chromeOptions":options,"timeouts":{"pageLoad":50000}}}}),
         )?;
@@ -120,30 +124,47 @@ impl Browser {
             url.starts_with("https://www.trademe.co.nz/a/motors/cars/"),
             "Invalid listing link"
         );
-        post(&format!("{}/url", self.session), json!({"url":url}))?;
-        for _ in 0..6 {
-            thread::sleep(Duration::from_millis(800));
-            let value = post(
+        self.post(&format!("{}/url", self.session), json!({"url":url}))?;
+        let mut previous = V::Null;
+        for (attempt, ms) in [200, 250, 350, 800, 800, 800, 800, 800]
+            .into_iter()
+            .enumerate()
+        {
+            thread::sleep(Duration::from_millis(ms));
+            let value = self.post(
                 &format!("{}/execute/sync", self.session),
                 json!({"script":include_str!("details.js"),"args":[id]}),
             )?;
-            if value.is_object() {
+            if value.is_object() && (attempt >= 2 || value == previous) {
                 return Ok(value);
             }
+            previous = value;
         }
         anyhow::bail!("No detail fields found")
     }
     fn page(&self, url: &str) -> Result<V> {
-        post(&format!("{}/url", self.session), json!({"url":url}))?;
-        for _ in 0..6 {
-            thread::sleep(Duration::from_secs(2));
-            let v = post(
+        self.post(&format!("{}/url", self.session), json!({"url":url}))?;
+        // Require two identical early samples. Keep the original fallback for slow pages.
+        let mut previous = V::Null;
+        for (attempt, ms) in [250, 350, 600, 800, 2000, 2000, 2000, 2000, 2000]
+            .into_iter()
+            .enumerate()
+        {
+            thread::sleep(Duration::from_millis(ms));
+            let v = self.post(
                 &format!("{}/execute/sync", self.session),
                 json!({"script":include_str!("cards.js"),"args":[]}),
             )?;
-            if v["cards"][0].is_object() || v["total"] == 0 {
+            let ready = v["cards"][0].is_object();
+            let complete = v["next"] == true
+                || v["total"]
+                    .as_u64()
+                    .is_some_and(|n| v["cards"].as_array().is_some_and(|a| a.len() as u64 == n));
+            if (attempt >= 3 && (ready || v["total"] == 0)) || (ready && complete && previous == v)
+            {
                 return Ok(v);
             }
+            previous = v;
         }
         anyhow::bail!(
             "No recognizable cards at {url}. Check the search or page layout. History unchanged."
@@ -187,6 +208,17 @@ fn reconcile(
     scopes: &[(Filter, String)],
     now: &str,
 ) -> Result<usize> {
+    let mut groups = HashMap::new();
+    if !scopes.is_empty() {
+        for (id, v) in cars {
+            let key = (
+                v["make"].as_str().unwrap_or("").to_ascii_lowercase(),
+                v["model"].as_str().unwrap_or("").to_ascii_lowercase(),
+                v["year"].as_i64(),
+            );
+            groups.entry(key).or_insert_with(Vec::new).push((id, v));
+        }
+    }
     let mut closed = 0;
     for (f, model) in scopes {
         let mut q=tx.prepare("SELECT listing_id,year,kilometres,price,location,photo,make,model,json_extract(specs,'$.\"Number plate\"') FROM listings
@@ -216,44 +248,44 @@ fn reconcile(
             let make: String = r.get::<_, Option<String>>(6)?.unwrap_or_default();
             let model: String = r.get::<_, Option<String>>(7)?.unwrap_or_default();
             let plate: Option<String> = r.get(8)?;
-            let mut possible = cars.iter().filter(|(_, v)| {
-                if year != v["year"].as_i64()
-                    || !make.eq_ignore_ascii_case(v["make"].as_str().unwrap_or(""))
-                    || !model.eq_ignore_ascii_case(v["model"].as_str().unwrap_or(""))
-                {
-                    return false;
-                }
-                if let Some((a, b)) = plate.as_deref().zip(v["specs"]["Number plate"].as_str()) {
-                    if [a, b].iter().all(|s| {
-                        s.len() >= 3
-                            && s.len() <= 8
-                            && s.chars().all(|c| c.is_ascii_alphanumeric())
-                            && s.chars().any(|c| c.is_ascii_digit())
-                    }) {
+            let key = (make.to_ascii_lowercase(), model.to_ascii_lowercase(), year);
+            let mut possible = groups
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|(_, v)| {
+                    if let Some((a, b)) = plate.as_deref().zip(v["specs"]["Number plate"].as_str())
+                        && [a, b].iter().all(|s| {
+                            s.len() >= 3
+                                && s.len() <= 8
+                                && s.chars().all(|c| c.is_ascii_alphanumeric())
+                                && s.chars().any(|c| c.is_ascii_digit())
+                        })
+                    {
                         return a.eq_ignore_ascii_case(b);
                     }
-                }
-                if location
-                    .as_deref()
-                    .zip(v["location"].as_str())
-                    .is_some_and(|(a, b)| a != b)
-                {
-                    return false;
-                }
-                let same_photo = photo.is_some() && photo.as_deref() == v["photo"].as_str();
-                let mileage = km
-                    .zip(v["km"].as_i64())
-                    .is_some_and(|(a, b)| a > 1000 && a % 100 != 0 && (a - b).abs() <= 5);
-                let close_price = price
-                    .zip(v["price"].as_i64())
-                    .is_some_and(|(a, b)| a > 0 && (a - b).abs() <= a / 20);
-                same_photo
-                    || (mileage && close_price)
-                    || (km.is_some_and(|x| x > 1000)
-                        && km == v["km"].as_i64()
-                        && price.is_some()
-                        && price == v["price"].as_i64())
-            });
+                    if location
+                        .as_deref()
+                        .zip(v["location"].as_str())
+                        .is_some_and(|(a, b)| a != b)
+                    {
+                        return false;
+                    }
+                    let same_photo = photo.is_some() && photo.as_deref() == v["photo"].as_str();
+                    let mileage = km
+                        .zip(v["km"].as_i64())
+                        .is_some_and(|(a, b)| a > 1000 && a % 100 != 0 && (a - b).abs() <= 5);
+                    let close_price = price
+                        .zip(v["price"].as_i64())
+                        .is_some_and(|(a, b)| a > 0 && (a - b).abs() <= a / 20);
+                    same_photo
+                        || (mileage && close_price)
+                        || (km.is_some_and(|x| x > 1000)
+                            && km == v["km"].as_i64()
+                            && price.is_some()
+                            && price == v["price"].as_i64())
+                });
             let target = possible
                 .next()
                 .map(|(id, _)| id)
@@ -280,20 +312,37 @@ fn save(
         .format("%Y-%m-%dT%H:%M:%S")
         .to_string();
     let mut added = 0;
-    for (id, v) in &cars {
-        let n = tx.execute(
-            "INSERT OR IGNORE INTO listings(listing_id,date_scraped) VALUES(?,?)",
-            params![id, now],
-        )?;
-        added += n;
-        if v["fresh"] == true {
-            tx.execute(
-                "UPDATE listings SET specs=?,details_at=unixepoch() WHERE listing_id=?",
-                params![v["specs"].to_string(), id],
-            )?;
+    {
+        let mut insert =
+            tx.prepare("INSERT OR IGNORE INTO listings(listing_id,date_scraped) VALUES(?,?)")?;
+        let mut update=tx.prepare("UPDATE listings SET
+        specs=coalesce(?1,specs),details_at=CASE WHEN ?1 IS NULL THEN details_at ELSE unixepoch() END,
+        photo=coalesce(?2,photo),location=coalesce(?3,location),fuel=coalesce(?4,fuel),engine=coalesce(?5,engine),
+        relisted_as=NULL,title=?6,price=?7,kilometres=?8,year=?9,make=?10,model=?11,url=?12,listed_as=?13,
+        region_id=?14,last_seen=?15,expired_at=NULL,is_new=?16 WHERE listing_id=?17")?;
+        for (id, v) in &cars {
+            let n = insert.execute(params![id, now])?;
+            added += n;
+            update.execute(params![
+                (v["fresh"] == true).then(|| v["specs"].to_string()),
+                v["photo"].as_str(),
+                v["location"].as_str(),
+                v["fuel"].as_str(),
+                v["engine"].as_str(),
+                v["title"].as_str(),
+                v["price"].as_i64(),
+                v["km"].as_i64(),
+                v["year"].as_i64(),
+                v["make"].as_str(),
+                v["model"].as_str(),
+                v["url"].as_str(),
+                v["kind"].as_str(),
+                v["region"].as_i64(),
+                now,
+                n,
+                id
+            ])?;
         }
-        tx.execute("UPDATE listings SET photo=coalesce(?,photo),location=coalesce(?,location),fuel=coalesce(?,fuel),engine=coalesce(?,engine),relisted_as=NULL WHERE listing_id=?",params![v["photo"].as_str(),v["location"].as_str(),v["fuel"].as_str(),v["engine"].as_str(),id])?;
-        tx.execute("UPDATE listings SET title=?,price=?,kilometres=?,year=?,make=?,model=?,url=?,listed_as=?,region_id=?,last_seen=?,expired_at=NULL,is_new=? WHERE listing_id=?",params![v["title"].as_str(),v["price"].as_i64(),v["km"].as_i64(),v["year"].as_i64(),v["make"].as_str(),v["model"].as_str(),v["url"].as_str(),v["kind"].as_str(),v["region"].as_i64(),now,n,id])?;
     }
     let closed = reconcile(&tx, &cars, scopes, &now)?;
     tx.commit()?;
@@ -417,7 +466,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
 }
 pub fn smoke() -> Result<()> {
     let b = Browser::open()?;
-    let page=b.page("data:text/html,<a href='https://www.trademe.co.nz/a/motors/cars/bmw/i8/listing/123'>2017 BMW i8<br>41,000 km<br>Asking price $62,000</a>")?;
+    let page=b.page("data:text/html,<tm-search-header-result-count>1 result</tm-search-header-result-count><a href='https://www.trademe.co.nz/a/motors/cars/bmw/i8/listing/123'>2017 BMW i8<br>41,000 km<br>Asking price $62,000</a>")?;
     let mut c = Connection::open_in_memory()?;
     init(&c)?;
     let cars = HashMap::from([("123".into(), page["cards"][0].clone())]);

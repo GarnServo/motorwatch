@@ -20,6 +20,7 @@ const pages={listings:'Listings',alerts:'Deal alerts',searches:'Searches',activi
 const btn=(id,text,i='',cls='')=>`<button type="button" class="${cls}" data-act="${id}">${i?icon(i):''}${text}</button>`
 const content=$('#content'),dialog=$('dialog')
 let channels,follow
+const byId=new Map()
 let cars=[],runs=[],deals=[],config,view,tab=location.hash==='#saved'?'Saved':'Active',q='',sort='delta',dir=1,page=0,low='',high='',busy=false
 const saved=new Set(JSON.parse(localStorage.getItem('motorwatch.saved')||'[]'))
 const mark=id=>`<button class="icon ${saved.has(id)?'on':''}" aria-label="Save listing ${esc(id)}" aria-pressed="${saved.has(id)}" data-act="save:${esc(id)}">${icon('saved')}</button>`
@@ -41,6 +42,8 @@ async function refresh(){
  const values=await Promise.all([api('settings'),api('deals'),api('runs'),api('channels')])
  ;[config,deals,runs,channels]=values
  cars=rows
+ byId.clear()
+ for(const c of cars)if(!byId.has(c.listing_id))byId.set(c.listing_id,c)
  calculateMarkets()
  $('#notice').textContent=''
  render()
@@ -223,15 +226,23 @@ function row(c){
  <td class="bookmark">${mark(c.listing_id)}</td></tr>`
 }
 function filteredCars(){
- return cars.filter(c=>inMarket(c)&&(!selectedLocation||c.location===selectedLocation)&&(!selectedModel||modelKey(c)===selectedModel)&&[c.title,c.location,c.listing_id,c.make,c.model,c.specs?.Transmission,c.specs?.["Number plate"],c.specs?.["Body style"]].join(' ').toLowerCase().includes(q.trim().toLowerCase())&&(!low||c.price>=+low)&&(!high||c.price&&c.price<=+high))
+ const term=q.trim().toLowerCase()
+ return cars.filter(c=>inMarket(c)&&(!selectedLocation||c.location===selectedLocation)&&(!selectedModel||modelKey(c)===selectedModel)&&(!term||(c.searchText??=[c.title,c.location,c.listing_id,c.make,c.model,c.specs?.Transmission,c.specs?.["Number plate"],c.specs?.["Body style"]].join(' ').toLowerCase()).includes(term))&&(!low||c.price>=+low)&&(!high||c.price&&c.price<=+high))
 }
 function results(keepRows=false){
  const base=filteredCars()
- const groups={Active:base.filter(c=>!c.expired_at),Expired:base.filter(c=>c.expired_at),All:base,Saved:base.filter(c=>saved.has(c.listing_id))}
- $('#statusFilter').innerHTML=Object.entries(groups).map(([k,a])=>`<option value="${k}" ${tab===k?'selected':''}>${k} · ${a.length}</option>`).join('')
+ const groups={Active:0,Expired:0,All:base.length,Saved:0}
+ const rows=[]
+ for(const c of base){
+  const state=c.expired_at?'Expired':'Active',marked=saved.has(c.listing_id)
+  groups[state]++
+  if(marked)groups.Saved++
+  if(tab==='All'||tab===state||(tab==='Saved'&&marked))rows.push(c)
+ }
+ $('#statusFilter').innerHTML=Object.entries(groups).map(([k,a])=>`<option value="${k}" ${tab===k?'selected':''}>${k} · ${a}</option>`).join('')
  $('#sort').value=sort+':'+dir
  const val=c=>sort==='delta'?difference(c):c[sort]
- const rows=groups[tab].sort((a,b)=>{
+ rows.sort((a,b)=>{
   const x=val(a),y=val(b)
   if(x==null||y==null)return Number(x==null)-Number(y==null)
   return dir*(x>y?1:x<y?-1:0)
@@ -369,7 +380,7 @@ function vehicleDetails(c){
  <h3>Listing history</h3><dl class="specifications">${cells(listing)}</dl>`
 }
 function vehicle(id){
- const c=cars.find(c=>c.listing_id===id)
+ const c=byId.get(id)
  if(!c)return
  const link=/^https:\/\/www\.trademe\.co\.nz\//.test(c.url)?c.url:'https://www.trademe.co.nz/a/motors/cars/listing/'+encodeURIComponent(id)
  openSheet(c.title,`${photo(c,true)}<div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
@@ -385,7 +396,7 @@ function deliveryNames(){
  return Object.keys(channelNames).filter(k=>channels[k]?.enabled&&(!deals.length||deals.some(d=>d.channels.includes(k)))).map(k=>channelNames[k])
 }
 function review(d){
- const c=cars.find(r=>r.listing_id===d.listing_id)
+ const c=byId.get(d.listing_id)
  return `<div class="block line review"><div><small>${esc([d.filter,d.channels.map(k=>channelNames[k]).join(" + "),describe(config.alerts.find(f=>f.name===d.filter)?.attributes)].filter(Boolean).join(' · '))}</small>
  <h3>${esc(c?.title||d.listing_id)} · ${money(d.price)}</h3>
  <p>${esc(d.message.split('\n')[1]?.replace(/NZ\$(\d+)/g,(_,n)=>'NZ'+money(Number(n))))}</p></div>
@@ -504,7 +515,9 @@ async function run(job){
  $('#job').className='working'
  $('#job').textContent='Starting…'
  try{follow=(await api(job,{})).id}catch(e){$('#job').textContent='';throw e}
- await refresh()
+ runs=await api('runs')
+ if(runs.some(r=>r.id===follow&&r.result==='running')){render();await progress()}
+ else await refresh()
  checkSoon(1400)
 }
 document.addEventListener('click',e=>{

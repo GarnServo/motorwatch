@@ -57,7 +57,7 @@ impl Job {
                 .filter(|r| match r.interval {
                     0 => false,
                     1440 => m == r.hour * 60 + r.minute,
-                    n => m % n == 0,
+                    n => m.is_multiple_of(n),
                 })
                 .map(|r| r.name.clone())
                 .collect();

@@ -3,12 +3,32 @@ struct Deal {
     id: String,
     alert: alert::Alert,
 }
+#[cfg(test)]
 fn matches(c: &Connection, f: &Filter, searches: &[Filter]) -> Result<Vec<Deal>> {
-    let eligible = filters::eligible(c, f, searches)?;
+    evaluate(c, f, searches, &mut Default::default())
+}
+struct Comparable {
+    id: String,
+    year: i64,
+    km: Option<i64>,
+    price: f64,
+}
+#[derive(Default)]
+struct Evaluation {
+    eligibility: filters::Eligibility,
+    markets: std::collections::HashMap<(String, String, String), Vec<Comparable>>,
+}
+fn evaluate(
+    c: &Connection,
+    f: &Filter,
+    searches: &[Filter],
+    cache: &mut Evaluation,
+) -> Result<Vec<Deal>> {
+    let eligible = cache.eligibility.eligible(c, f, searches)?;
     let allowed = |id: &str| eligible.as_ref().is_none_or(|ids| ids.contains(id));
     let models = f.models()?;
     let mut candidates = c.prepare(
-        "SELECT listing_id,title,price,year,kilometres,make,model,url,photo,location,json_extract(specs,'$.Transmission') FROM listings l
+        "SELECT listing_id,title,price,year,kilometres,make,model,url,photo,location,json_extract(specs,'$.Transmission'),coalesce(listed_as,'classifieds') FROM listings l
  WHERE expired_at IS NULL AND price>0 AND year IS NOT NULL AND make<>'' AND model<>''
  AND datetime(date_scraped)>=datetime(?1)
  AND (?2 IS NULL OR make=?2 COLLATE NOCASE) AND (?3 IS NULL OR year>=?3)
@@ -30,7 +50,8 @@ fn matches(c: &Connection, f: &Filter, searches: &[Filter]) -> Result<Vec<Deal>>
         f.kind(),
         f.name
     ])?;
-    let mut comps=c.prepare("SELECT price,listing_id FROM listings WHERE make=?1 COLLATE NOCASE AND model=?2 COLLATE NOCASE AND year BETWEEN ?3-?4 AND ?3+?4 AND (?5 IS NULL OR abs(kilometres-?6)<=?5) AND relisted_as IS NULL AND expired_at IS NULL AND listing_id<>?7 AND price>0 AND coalesce(listed_as,'classifieds')=coalesce((SELECT listed_as FROM listings WHERE listing_id=?7),'classifieds') ORDER BY price")?;
+    let mut comps=c.prepare("SELECT listing_id,year,kilometres,price FROM listings WHERE make=?1 COLLATE NOCASE AND model=?2 COLLATE NOCASE AND year IS NOT NULL AND relisted_as IS NULL AND expired_at IS NULL AND price>0 AND coalesce(listed_as,'classifieds')=?3 ORDER BY price")?;
+    let mut prices = Vec::new();
     let mut out = vec![];
     while let Some(r) = rows.next()? {
         let model: String = r.get(6)?;
@@ -45,19 +66,41 @@ fn matches(c: &Connection, f: &Filter, searches: &[Filter]) -> Result<Vec<Deal>>
             continue;
         }
         let price: i64 = r.get(2)?;
-        let mut comparisons = comps.query(params![
-            r.get::<_, String>(5)?,
-            model,
-            r.get::<_, i64>(3)?,
-            f.year_window.unwrap_or(2),
-            f.km_window,
-            r.get::<_, Option<i64>>(4)?,
-            id
-        ])?;
-        let mut prices = Vec::new();
-        while let Some(row) = comparisons.next()? {
-            if eligible.is_none() || allowed(row.get_ref(1)?.as_str()?) {
-                prices.push(row.get::<_, f64>(0)?);
+        let key = (
+            r.get::<_, String>(5)?.to_ascii_lowercase(),
+            model.to_ascii_lowercase(),
+            r.get::<_, String>(11)?,
+        );
+        let market = match cache.markets.entry(key) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let (make, model, kind) = e.key();
+                let group = comps
+                    .query_map(params![make, model, kind], |row| {
+                        Ok(Comparable {
+                            id: row.get(0)?,
+                            year: row.get(1)?,
+                            km: row.get(2)?,
+                            price: row.get(3)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                e.insert(group)
+            }
+        };
+        let year: i64 = r.get(3)?;
+        let km: Option<i64> = r.get(4)?;
+        prices.clear();
+        for other in market.iter() {
+            if other.id != id
+                && year.abs_diff(other.year) <= u64::from(f.year_window.unwrap_or(2))
+                && f.km_window.is_none_or(|w| {
+                    km.zip(other.km)
+                        .is_some_and(|(a, b)| a.abs_diff(b) <= u64::from(w))
+                })
+                && allowed(&other.id)
+            {
+                prices.push(other.price)
             }
         }
         let n = prices.len();
@@ -85,7 +128,6 @@ fn matches(c: &Connection, f: &Filter, searches: &[Filter]) -> Result<Vec<Deal>>
         };
         out.push(Deal { id, alert });
     }
-    out.sort_by(|a, b| b.alert.discount().total_cmp(&a.alert.discount()));
 
     Ok(out)
 }
@@ -102,11 +144,15 @@ fn queue(
     plan: &schedule::Plan,
     cfg: &V,
 ) -> Result<Vec<Item>> {
+    // Keep cached groups and candidates on the same WAL snapshot.
+    let snapshot = c.unchecked_transaction()?;
+    let c = &*snapshot;
     let mut items = std::collections::BTreeMap::new();
     let mut sent =
         c.prepare("SELECT EXISTS(SELECT 1 FROM sent WHERE filter IN (?,?) AND id=? AND price=?)")?;
+    let mut cache = Evaluation::default();
     for f in rules {
-        for d in matches(c, &f, searches)? {
+        for d in evaluate(c, &f, searches, &mut cache)? {
             let mut routes = vec![];
             for k in notify::CHANNELS {
                 if cfg[k]["enabled"] != true || !plan.mailer.permits(&f.name, k) {
@@ -209,6 +255,35 @@ fn deliver(
     );
     Ok(format!("{count} digests sent · {} vehicles", items.len()))
 }
+#[test]
+fn shared_market_respects_each_window() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    init(&c)?;
+    for (price, km, year, kind) in [
+        (50, 100, 2020, None),
+        (100, 101, 2020, Some("classifieds")),
+        (120, 99, 2021, None),
+        (300, 102, 2020, None),
+        (400, 100, 2022, None),
+        (500, 100, 2020, Some("auctions")),
+    ] {
+        c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped,kilometres,listed_as) VALUES(?1,'Car','BMW','i8',?2,?1,'link',?3,?4,?5)",params![price,year,Local::now().naive_local().to_string(),km,kind])?;
+    }
+    let mut cache = Evaluation::default();
+    for (window, median) in [(1, 110.), (2, 120.)] {
+        let f = Filter {
+            km_window: Some(window),
+            year_window: Some(1),
+            max_price: Some(50),
+            ..Default::default()
+        };
+        let deals = evaluate(&c, &f, &[], &mut cache)?;
+        assert_eq!(deals.len(), 1);
+        assert_eq!(deals[0].alert.median, median);
+    }
+    Ok(())
+}
+
 #[test]
 fn comparable_prices_and_repeat_suppression() -> Result<()> {
     let c = Connection::open_in_memory()?;

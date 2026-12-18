@@ -263,17 +263,42 @@ fn main() -> Result<()> {
     fs::create_dir_all(path(""))?;
     let server = tiny_http::Server::http(env::var("BIND").unwrap_or("127.0.0.1:5000".into()))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    init(&db()?)?;
+    let c = db()?;
+    init(&c)?;
     notify::init_store()?;
-    db()?.execute(
+    c.execute(
         "UPDATE runs SET result='interrupted' WHERE result='running'",
         [],
     )?;
     LAST_RUN.store(
-        db()?.query_row("SELECT coalesce(max(id),0) FROM runs", [], |r| r.get(0))?,
+        c.query_row("SELECT coalesce(max(id),0) FROM runs", [], |r| r.get(0))?,
         Ordering::Relaxed,
     );
+    drop(c);
     thread::spawn(schedule::worker);
+    let server = std::sync::Arc::new(server);
+    for _ in 0..3 {
+        let server = server.clone();
+        thread::spawn(move || serve(&server));
+    }
+    serve(&server);
+    Ok(())
+}
+
+fn serve(server: &tiny_http::Server) {
+    static CONFIG: std::sync::RwLock<()> = std::sync::RwLock::new(());
+    let js = include_str!("app.js");
+    let css = include_str!("app.css");
+    let tag = |s: &str| {
+        format!(
+            "\"{:x}\"",
+            std::hash::BuildHasher::hash_one(
+                &std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(),
+                s
+            )
+        )
+    };
+    let tags = [tag(js), tag(css)];
     for mut req in server.incoming_requests() {
         let font: Option<&[u8]> = match req.url() {
             "/inter.woff2" => Some(include_bytes!(
@@ -300,14 +325,47 @@ fn main() -> Result<()> {
             );
             continue;
         }
-        let (code, mime, body) = if req.url() == "/app.css" {
-            (200, "text/css", include_str!("app.css").to_owned())
-        } else if req.url() == "/app.js" {
-            (200, "text/javascript", include_str!("app.js").to_owned())
-        } else if req.url() == "/" {
+        let asset = match req.url() {
+            "/app.js" => Some(("text/javascript", js, &tags[0])),
+            "/app.css" => Some(("text/css", css, &tags[1])),
+            _ => None,
+        };
+        if let Some((mime, body, etag)) = asset {
+            let unchanged = req
+                .headers()
+                .iter()
+                .any(|h| h.field.equiv("If-None-Match") && h.value.as_str() == etag);
+            let bytes = if unchanged { &[][..] } else { body.as_bytes() };
+            let _ = req.respond(tiny_http::Response::new(
+                tiny_http::StatusCode(if unchanged { 304 } else { 200 }),
+                vec![
+                    tiny_http::Header::from_bytes("ETag", etag.as_bytes()).unwrap(),
+                    tiny_http::Header::from_bytes("Content-Type", format!("{mime}; charset=utf-8"))
+                        .unwrap(),
+                    "Cache-Control: no-cache"
+                        .parse::<tiny_http::Header>()
+                        .unwrap(),
+                    "X-Frame-Options: DENY"
+                        .parse::<tiny_http::Header>()
+                        .unwrap(),
+                ],
+                bytes,
+                Some(bytes.len()),
+                None,
+            ));
+            continue;
+        }
+        let (code, mime, body) = if req.url() == "/" {
             (200, "text/html", include_str!("index.html").to_owned())
         } else {
-            let (code, v) = match api(&mut req) {
+            let result = if req.method().as_str() == "GET" {
+                let _guard = CONFIG.read().unwrap();
+                api(&mut req)
+            } else {
+                let _guard = CONFIG.write().unwrap();
+                api(&mut req)
+            };
+            let (code, v) = match result {
                 Ok(v) => (200, v),
                 Err(e) => (400, json!({"error":e.to_string()})),
             };
@@ -332,5 +390,4 @@ fn main() -> Result<()> {
                 ),
         );
     }
-    Ok(())
 }

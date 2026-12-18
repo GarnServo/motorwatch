@@ -16,4 +16,6 @@ lettre={version="0.11",default-features=false,features=["builder","smtp-transpor
 
 [profile.release]
 strip=true
-opt-level=2
+opt-level="s"
+lto="thin"
+codegen-units=1
