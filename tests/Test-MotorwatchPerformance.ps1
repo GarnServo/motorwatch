@@ -147,7 +147,7 @@ fn audit_delivery() -> Result<()> {
     let receiver=tiny_http::Server::http("127.0.0.1:0").unwrap();
     let url=format!("http://{}/",receiver.server_addr());
     let server=thread::spawn(move||{
-        for _ in 0..8{
+        for _ in 0..48{
             let mut req=receiver.recv_timeout(Duration::from_secs(40)).unwrap().unwrap();
             let mut body=Vec::new();
             req.as_reader().read_to_end(&mut body).unwrap();
