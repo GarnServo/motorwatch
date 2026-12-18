@@ -80,6 +80,12 @@ header>div,.line>div{min-width:0}
 #actions button{min-height:44px}
 #summary{display:grid;gap:12px;max-height:310px;overflow:auto;margin-block-end:28px}
 #summary:empty{display:none}
+@supports (content-visibility:auto) and (contain-intrinsic-block-size:auto 90px){
+ #summary .market:nth-child(n+5){content-visibility:auto;contain-intrinsic-block-size:auto 90px}
+ @media(max-width:809px){
+  #summary .market:nth-child(n+5){contain-intrinsic-block-size:auto 140px}
+ }
+}
 .market,.panel,.list-panel{border:1px solid var(--line);border-radius:16px}
 .market{padding:24px 28px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(220px,1.1fr);gap:6%;align-items:center}
 .market h2{font-size:25px;margin:6px 0 2px}
@@ -176,6 +182,10 @@ progress{accent-color:var(--burnt);width:18%}
  #menu{display:flex}
  nav{display:none}
  nav:popover-open{position:absolute;inset:var(--menu-top) 17px auto;margin:0;width:auto;max-height:calc(100dvh - var(--menu-top) - 8px);overflow:auto;color:inherit;padding:12px;display:grid;border-radius:18px;background:var(--paper);border:1px solid var(--edge)}
+ @supports (top:anchor(--menu-bar bottom)){
+  aside{anchor-name:--menu-bar}
+  nav:popover-open{inset:calc(anchor(--menu-bar bottom) + 5px) 17px auto;max-height:calc(100dvh - 90px)}
+ }
  nav a svg{display:block}
  nav details[open] a{position:static;width:auto;border:none!important;border-radius:20px!important;margin-inline-start:24px}
  main{padding-block-start:32px}
@@ -226,7 +236,10 @@ progress{accent-color:var(--burnt);width:18%}
 
 }
 @media(pointer:coarse){button,.btn,nav a,summary{min-height:44px}}
-@media(prefers-reduced-motion:no-preference){button,.btn,nav a{transition:background-color .14s ease}}
+@media(prefers-reduced-motion:no-preference){
+ button,.btn,nav a{transition:background-color .14s ease}
+ ::view-transition-old(root),::view-transition-new(root){animation-duration:150ms}
+}
 .match svg{width:14px;height:14px}
 .match{min-height:24px}
 @media(min-width:1100px){

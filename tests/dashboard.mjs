@@ -1,4 +1,5 @@
 // Run with node tests/dashboard.mjs [path-to-Chromium-or-Edge]
+// Optional flags: BENCHMARK=1, TEST_REDUCED=1, TEST_DARK=1, TEST_FALLBACK=1.
 import {readFileSync, mkdtempSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -17,8 +18,41 @@ function setup(){
   setItem(){throw Error('Denied')}
  }})
 }
-async function verify(dark){
+async function benchmark(){
+ const summary=$('#summary')
+ const original=summary.innerHTML
+ if(summary.children.length!==1)throw Error('Expected one market fixture')
+ const html=original.repeat(100)
+ const median=values=>values.toSorted((a,b)=>a-b)[Math.floor(values.length/2)].toFixed(1)
+ const layout=[[],[]],images=[[],[]]
+ for(let i=0;i<18;i++){
+  const mode=i%2
+  summary.replaceChildren()
+  void summary.offsetHeight
+  const start=performance.now()
+  summary.innerHTML=html
+  for(const card of summary.children)card.style.contentVisibility=mode?'':'visible'
+  void summary.scrollHeight
+  if(i>=2)layout[mode].push(performance.now()-start)
+ }
+ summary.innerHTML=original
+ for(let i=0;i<16;i++){
+  const mode=i%2
+  const batch=Array.from({length:10},(_,j)=>{
+   const img=new Image()
+   img.fetchPriority=mode&&j===0?'high':'auto'
+   img.src='/photo?batch='+i+'&id='+j
+   return img
+  })
+  await Promise.all(batch.map(img=>img.decode()))
+  const entry=performance.getEntriesByName(batch[0].src)[0]
+  if(i>=2)images[mode].push(entry.responseEnd-entry.startTime)
+ }
+ return '100-card layout visible/auto ms '+layout.map(median).join('/')+'; first image auto/high ms '+images.map(median).join('/')
+}
+async function verify(dark,measure,reduced,fallback){
  const check=(ok,label)=>{if(!ok)throw Error(label)}
+ if(reduced)check(matchMedia('(prefers-reduced-motion: reduce)').matches,'reduced motion')
  if(dark)check(matchMedia('(prefers-color-scheme: dark)').matches,'dark theme')
  const fetchDashboard=window.fetch
  await refresh()
@@ -96,6 +130,18 @@ async function verify(dark){
  check(document.activeElement===$('.title'),'focus after dialog removal')
  change('#statusFilter','Active')
  check($('tbody time').dateTime==='2025-01-01T00:00:00.000Z','machine-readable date')
+ const metrics=measure?await benchmark():''
+ const summary=$('#summary')
+ const original=summary.innerHTML
+ summary.innerHTML=original.repeat(30)
+ check(getComputedStyle(summary.firstElementChild).contentVisibility==='visible','first market eager')
+ if(CSS.supports('content-visibility:auto')&&CSS.supports('contain-intrinsic-block-size:auto 90px')){
+  check(getComputedStyle(summary.lastElementChild).contentVisibility==='auto','offscreen market containment')
+ }
+ summary.scrollTop=summary.scrollHeight
+ await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+ check(summary.lastElementChild.getBoundingClientRect().top<summary.getBoundingClientRect().bottom,'last market reachable')
+ summary.innerHTML=original
  const resize=async width=>{
   frameElement.width=width
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
@@ -111,6 +157,7 @@ async function verify(dark){
    check(nav.popover==='auto'&&!shown('nav'),'collapsed navigation '+width)
    $('#menu').click()
    check(nav.matches(':popover-open')&&shown('nav'),'popover '+width)
+   if(fallback)check(nav.style.getPropertyValue('--menu-top'),'position fallback')
    const box=nav.getBoundingClientRect(),bar=$('aside').getBoundingClientRect()
    check(Math.abs(box.top-bar.bottom-5)<1&&Math.abs(box.width-bar.width+2)<1,'popover position '+width+' '+JSON.stringify(box))
    $('nav summary').click()
@@ -147,9 +194,16 @@ async function verify(dark){
  }
  await resize(390)
  $('#menu').click()
+ const nativeTransition=document.startViewTransition?.bind(document)
+ let transition
+ if(nativeTransition)document.startViewTransition=update=>transition=nativeTransition(update)
  const navigated=new Promise(resolve=>window.addEventListener('hashchange',resolve,{once:true}))
  $('nav a[href="#alerts"]').click()
  await navigated
+ if(nativeTransition&&matchMedia('(prefers-reduced-motion:no-preference)').matches){
+  check(transition,'route transition started')
+  await transition.finished
+ }else check(!transition,'instant navigation')
  check(view==='alerts'&&!shown('nav')&&document.activeElement===$('h1'),'route dismissal')
  const previous=config.alerts
  const writes=[]
@@ -172,6 +226,7 @@ async function verify(dark){
  await submitEdit()
  check(writes[3].value.length===3&&previous.length===2,'retry without duplicate insert')
  await close()
+ document.startViewTransition=undefined
  const searchesReady=new Promise(resolve=>window.addEventListener('hashchange',resolve,{once:true}))
  location.hash='searches'
  await searchesReady
@@ -204,16 +259,22 @@ async function verify(dark){
  await api('runs',undefined,AbortSignal.abort()).then(()=>check(false,'cancel'),e=>check(e.name==='AbortError','abort'))
  await api('scraper',{}).then(()=>check(false,'timeout'),e=>check(e.message.includes('may have completed'),'write timeout'))
  check(calls===2,'no automatic retries')
+ return metrics
 }
-const read=name=>readFileSync(new URL('../src/'+name,import.meta.url),'utf8')
+const read=name=>{
+ const source=readFileSync(new URL('../src/'+name,import.meta.url),'utf8')
+ // Exercise both feature checks as if anchor syntax were unavailable.
+ return process.env.TEST_FALLBACK?source.replaceAll('anchor(--menu-bar bottom)','unsupported-anchor()'):source
+}
 const dir=mkdtempSync(join(tmpdir(),'motorwatch-test-'))
 const html=read('index.html').replace(/<link [^>]+>/g,'').replace('<script defer src="/app.js"></script>','')
 const page=html.replace('</head>',()=>`<style>${read('app.css')}</style></head>`).replace('</body>',()=>`<script>
 const report=message=>navigator.sendBeacon('/result',message)
 window.onerror=message=>report('FAIL '+message);
-(${setup})();
+${benchmark}
+;(${setup})();
 </script><script>${read('app.js')}</script><script>
-(${verify})(${Boolean(process.env.TEST_DARK)}).then(()=>report('PASS'),e=>report('FAIL '+e.stack))
+(${verify})(${Boolean(process.env.TEST_DARK)},${Boolean(process.env.BENCHMARK)},${Boolean(process.env.TEST_REDUCED)},${Boolean(process.env.TEST_FALLBACK)}).then(metrics=>report('PASS '+metrics),e=>report('FAIL '+e.stack))
 </script></body>`)
 const browser=process.argv[2]||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 let finish
@@ -225,6 +286,9 @@ const server=createServer(async(req,res)=>{
   const font=req.url==='/inter.woff2'?'inter':'geist-mono'
   res.writeHead(200,{'Content-Type':'font/woff2'})
   res.end(readFileSync(new URL(`../src/fonts/${font}/files/${font}-latin-wght-normal.woff2`,import.meta.url)))
+ }else if(req.url.startsWith('/photo?')){
+  res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store'})
+  setTimeout(()=>res.end('<svg xmlns="http://www.w3.org/2000/svg" width="352" height="264"><rect width="352" height="264"/></svg>'),15)
  }else if(req.url==='/dashboard'){
   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'})
   res.end(page)
@@ -237,7 +301,7 @@ const server=createServer(async(req,res)=>{
 })
 server.listen(0,'127.0.0.1',()=>{
  const url='http://127.0.0.1:'+server.address().port
- const child=spawn(browser,['--headless=new',...(process.env.TEST_DARK?['--force-dark-mode']:[]),'--disable-gpu','--no-first-run','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})
+ const child=spawn(browser,['--headless=new',...(process.env.TEST_REDUCED?['--force-prefers-reduced-motion']:[]),...(process.env.TEST_DARK?['--force-dark-mode']:[]),'--disable-gpu','--no-first-run','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})
  const timeout=setTimeout(()=>finish('Browser test timed out'),15000)
  finish=result=>{
   clearTimeout(timeout)
@@ -245,7 +309,7 @@ server.listen(0,'127.0.0.1',()=>{
   server.closeAllConnections()
   child.kill()
   console.log(result)
-  process.exitCode=result==='PASS'?0:1
+  process.exitCode=result.startsWith('PASS ')?0:1
  }
  child.on('error',e=>finish(e.message))
  child.on('close',()=>{

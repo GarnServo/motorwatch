@@ -761,7 +761,21 @@ document.addEventListener('click',e=>{
  case 'clear':selectedLocation=selectedModel=low=high='';specFilter={};includeOutside=false;page=0;calculateMarkets();dialog.close();list();break
  }
 })
-window.onhashchange=()=>{closeMenu();dialog.close();selectedLocation=selectedModel=q=low=high='';page=0;tab=location.hash==='#saved'?'Saved':'Active';render();$('h1').focus();window.scrollTo(0,0)}
+function renderRoute(){
+ selectedLocation=selectedModel=q=low=high=''
+ page=0
+ tab=location.hash==='#saved'?'Saved':'Active'
+ render()
+ $('h1').focus()
+ window.scrollTo(0,0)
+}
+window.onhashchange=()=>{
+ closeMenu()
+ dialog.close()
+ if(document.startViewTransition&&matchMedia('(prefers-reduced-motion:no-preference)').matches){
+  document.startViewTransition(renderRoute)
+ }else renderRoute()
+}
 const mainNav=$('#navigation')
 const mobileNav=matchMedia('(max-width:809px)')
 function closeMenu(){
@@ -778,7 +792,8 @@ function syncNavigation(){
 }
 mainNav.addEventListener('beforetoggle',e=>{
  if(e.newState==='open'){
-  // Top-layer popovers are positioned relative to the document, not the header.
+  if(CSS.supports('top:anchor(--menu-bar bottom)'))return
+  // Without CSS anchors the top layer needs a document-relative offset.
   const bottom=mainNav.parentElement.getBoundingClientRect().bottom+scrollY
   mainNav.style.setProperty('--menu-top',bottom+5+'px')
  }else closeSettings()
