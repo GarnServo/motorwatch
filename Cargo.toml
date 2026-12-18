@@ -5,6 +5,7 @@ edition="2024"
 
 [dependencies]
 ring="0.17"
+zeroize="1"
 anyhow="1"
 tiny_http="0.12"
 rusqlite={version="0.37",features=["bundled"]}

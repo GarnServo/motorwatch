@@ -154,6 +154,39 @@ fn start(job: &'static str, names: Vec<String>, slot: Option<String>) -> Result<
     });
     Ok(json!({"id":id}))
 }
+fn local_run(headers: &[tiny_http::Header]) -> bool {
+    headers
+        .iter()
+        .any(|h| h.field.equiv("X-Local-Run") && h.value.as_str() == "1")
+}
+
+fn bounded_body(
+    reader: impl std::io::Read,
+    limit: usize,
+    message: &'static str,
+) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+    use std::io::Read;
+    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(limit + 1));
+    reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, message);
+    Ok(bytes)
+}
+
+#[test]
+fn local_request_policy() {
+    assert!(!local_run(&[]));
+    assert!(!local_run(&["X-Local-Run: 0".parse().unwrap()]));
+    assert!(local_run(&["x-local-run: 1".parse().unwrap()]));
+    for limit in [16384, 65536] {
+        let bytes = vec![0; limit + 2];
+        let accepted = bounded_body(&bytes[..limit], limit, "size").unwrap();
+        assert_eq!(accepted.len(), limit);
+        let mut input = bytes.as_slice();
+        assert!(bounded_body(&mut input, limit, "size").is_err());
+        assert_eq!(input.len(), 1);
+    }
+}
+
 fn api(req: &mut tiny_http::Request) -> Result<V> {
     let host = req
         .headers()
@@ -231,12 +264,7 @@ fn api(req: &mut tiny_http::Request) -> Result<V> {
             "/api/scraper" | "/api/mailer" | "/api/test-email" | "/api/test-discord"
             | "/api/test-generic",
         ) => {
-            ensure!(
-                req.headers()
-                    .iter()
-                    .any(|h| h.field.equiv("X-Local-Run") && h.value.as_str() == "1"),
-                "Missing X-Local-Run"
-            );
+            ensure!(local_run(req.headers()), "Missing X-Local-Run");
             start(
                 if route == "/api/test-email" {
                     "test-email"
@@ -256,6 +284,10 @@ fn api(req: &mut tiny_http::Request) -> Result<V> {
         _ => anyhow::bail!("Unknown endpoint"),
     }
 }
+fn nosniff() -> tiny_http::Header {
+    "X-Content-Type-Options: nosniff".parse().unwrap()
+}
+
 fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("--smoke") {
         return scrape::smoke();
@@ -312,6 +344,7 @@ fn serve(server: &tiny_http::Server) {
         if let Some(bytes) = font {
             let _ = req.respond(
                 tiny_http::Response::from_data(bytes)
+                    .with_header(nosniff())
                     .with_header(
                         "Content-Type: font/woff2"
                             .parse::<tiny_http::Header>()
@@ -339,6 +372,7 @@ fn serve(server: &tiny_http::Server) {
             let _ = req.respond(tiny_http::Response::new(
                 tiny_http::StatusCode(if unchanged { 304 } else { 200 }),
                 vec![
+                    nosniff(),
                     tiny_http::Header::from_bytes("ETag", etag.as_bytes()).unwrap(),
                     tiny_http::Header::from_bytes("Content-Type", format!("{mime}; charset=utf-8"))
                         .unwrap(),
@@ -373,6 +407,7 @@ fn serve(server: &tiny_http::Server) {
         };
         let _ = req.respond(
             tiny_http::Response::from_string(body)
+                .with_header(nosniff())
                 .with_status_code(code)
                 .with_header(
                     "Cache-Control: no-store"

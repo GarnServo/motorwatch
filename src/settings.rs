@@ -1,5 +1,4 @@
 use super::*;
-use std::io::Read;
 
 pub fn file(key: &str) -> Result<&'static str> {
     Ok(match key {
@@ -76,15 +75,8 @@ fn validate(key: &str, data: &V) -> Result<()> {
     Ok(())
 }
 pub fn save(req: &mut tiny_http::Request) -> Result<V> {
-    ensure!(
-        req.headers()
-            .iter()
-            .any(|h| h.field.equiv("X-Local-Run") && h.value.as_str() == "1"),
-        "Missing local header"
-    );
-    let mut buf = vec![];
-    req.as_reader().take(65537).read_to_end(&mut buf)?;
-    ensure!(buf.len() <= 65536, "Settings too large");
+    ensure!(local_run(req.headers()), "Missing local header");
+    let buf = bounded_body(req.as_reader(), 65536, "Settings too large")?;
     let v: V = serde_json::from_slice(&buf)?;
     let key = v["key"].as_str().context("Missing key")?;
     let name = file(key)?;
