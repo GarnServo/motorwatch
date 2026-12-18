@@ -24,4 +24,5 @@ for (const a of document.querySelectorAll('a[href*="/listing/"]')) {
 }
 const heading=document.querySelector('tm-search-header-result-count')?.innerText||'';
 const total=heading.match(/([\d,]+)\s+results?\b/i)?.[1];
-return {cards,total:total?Number(total.replaceAll(',','')):null,next:!!document.querySelector('a[rel="next"],a[aria-label*="next" i],button[aria-label*="next" i]:enabled,.o-pagination__nav--next:not(.is-disabled)')};
+const loading=document.readyState!=='complete'||!!document.querySelector('main [aria-busy="true"],tm-search-results[aria-busy="true"]');
+return {cards,loading,total:total?Number(total.replaceAll(',','')):null,next:!!document.querySelector('a[rel="next"],a[aria-label*="next" i],button[aria-label*="next" i]:enabled,.o-pagination__nav--next:not(.is-disabled)')};

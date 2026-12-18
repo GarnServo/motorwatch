@@ -119,28 +119,60 @@ impl Browser {
         );
         Ok(b)
     }
-    fn details(&self, id: &str, url: &str) -> Result<V> {
+    fn navigate_detail(&self, url: &str) -> Result<()> {
         ensure!(
             url.starts_with("https://www.trademe.co.nz/a/motors/cars/"),
             "Invalid listing link"
         );
         self.post(&format!("{}/url", self.session), json!({"url":url}))?;
-        let mut previous = V::Null;
-        for (attempt, ms) in [200, 250, 350, 800, 800, 800, 800, 800]
-            .into_iter()
-            .enumerate()
-        {
+        Ok(())
+    }
+    fn switch(&self, handle: &str) -> Result<()> {
+        self.post(
+            &format!("{}/window", self.session),
+            json!({"handle":handle}),
+        )?;
+        Ok(())
+    }
+    fn details(&self, id: &str, url: &str) -> Result<V> {
+        self.navigate_detail(url)?;
+        self.read_details(&[(id, "")]).pop().unwrap()
+    }
+    // Keep one WebDriver session. Alternate tabs only while waiting for hydration.
+    fn read_details(&self, tabs: &[(&str, &str)]) -> Vec<Result<V>> {
+        let mut previous = vec![V::Null; tabs.len()];
+        let mut values: Vec<Option<Result<V>>> = (0..tabs.len()).map(|_| None).collect();
+        for (attempt, ms) in [600, 600, 400, 500, 700, 900, 1100].into_iter().enumerate() {
             thread::sleep(Duration::from_millis(ms));
-            let value = self.post(
-                &format!("{}/execute/sync", self.session),
-                json!({"script":include_str!("details.js"),"args":[id]}),
-            )?;
-            if value.is_object() && (attempt >= 2 || value == previous) {
-                return Ok(value);
+            for (i, (id, handle)) in tabs.iter().enumerate() {
+                if values[i].is_some() {
+                    continue;
+                }
+                let value = (|| {
+                    if !handle.is_empty() {
+                        self.switch(handle)?;
+                    }
+                    self.post(
+                        &format!("{}/execute/sync", self.session),
+                        json!({"script":include_str!("details.js"),"args":[id]}),
+                    )
+                })();
+                match value {
+                    Ok(v) if attempt > 0 && v.is_object() && v == previous[i] => {
+                        values[i] = Some(Ok(v))
+                    }
+                    Ok(v) => previous[i] = v,
+                    Err(e) => values[i] = Some(Err(e)),
+                }
             }
-            previous = value;
+            if values.iter().all(Option::is_some) {
+                break;
+            }
         }
-        anyhow::bail!("No detail fields found")
+        values
+            .into_iter()
+            .map(|v| v.unwrap_or_else(|| Err(anyhow::anyhow!("No stable detail fields found"))))
+            .collect()
     }
     fn page(&self, url: &str) -> Result<V> {
         self.post(&format!("{}/url", self.session), json!({"url":url}))?;
@@ -160,8 +192,11 @@ impl Browser {
                 || v["total"]
                     .as_u64()
                     .is_some_and(|n| v["cards"].as_array().is_some_and(|a| a.len() as u64 == n));
-            if (attempt >= 3 && (ready || v["total"] == 0)) || (ready && complete && previous == v)
-            {
+            // A zero counter is also rendered during hydration. Only accept a
+            // stable, settled empty view at the end of the polling window.
+            let settled = v["loading"] != true && previous == v;
+            let empty = attempt == 8 && v["total"] == 0 && !ready && v["next"] != true;
+            if settled && (empty || (ready && (complete || attempt >= 3))) {
                 return Ok(v);
             }
             previous = v;
@@ -208,19 +243,25 @@ fn reconcile(
     scopes: &[(Filter, String)],
     now: &str,
 ) -> Result<usize> {
-    let mut groups = HashMap::new();
-    if !scopes.is_empty() {
-        for (id, v) in cars {
-            let key = (
-                v["make"].as_str().unwrap_or("").to_ascii_lowercase(),
-                v["model"].as_str().unwrap_or("").to_ascii_lowercase(),
-                v["year"].as_i64(),
-            );
-            groups.entry(key).or_insert_with(Vec::new).push((id, v));
-        }
-    }
     if scopes.is_empty() {
         return Ok(0);
+    }
+    let mut plates = HashMap::new();
+    let mut photos = HashMap::new();
+    let mut distances = std::collections::BTreeMap::new();
+    for (id, v) in cars {
+        if let Some(p) = v["specs"]["Number plate"].as_str() {
+            plates
+                .entry(p.to_ascii_uppercase())
+                .or_insert_with(Vec::new)
+                .push(id);
+        }
+        if let Some(p) = v["photo"].as_str() {
+            photos.entry(p).or_insert_with(Vec::new).push(id);
+        }
+        if let Some(k) = v["km"].as_i64() {
+            distances.entry(k).or_insert_with(Vec::new).push(id);
+        }
     }
     let mut closed = 0;
     let mut seen = std::collections::HashSet::new();
@@ -271,13 +312,33 @@ fn reconcile(
             let make: String = r.get::<_, Option<String>>(6)?.unwrap_or_default();
             let model: String = r.get::<_, Option<String>>(7)?.unwrap_or_default();
             let plate: Option<String> = r.get(8)?;
-            let key = (make.to_ascii_lowercase(), model.to_ascii_lowercase(), year);
-            let mut possible = groups
-                .get(&key)
+            // Every match must share a plate, photo, or odometer within five km.
+            // Deduplicate IDs before the ambiguity check when several keys agree.
+            let mut candidates = std::collections::HashSet::new();
+            if let Some(ids) = plate
+                .as_ref()
+                .and_then(|p| plates.get(&p.to_ascii_uppercase()))
+            {
+                candidates.extend(ids.iter().copied());
+            }
+            if let Some(ids) = photo.as_deref().and_then(|p| photos.get(p)) {
+                candidates.extend(ids.iter().copied());
+            }
+            if let Some(k) = km.filter(|k| *k > 1000) {
+                for (_, ids) in distances.range(k.saturating_sub(5)..=k.saturating_add(5)) {
+                    candidates.extend(ids.iter().copied());
+                }
+            }
+            let mut possible = candidates
                 .into_iter()
-                .flatten()
-                .copied()
+                .map(|id| (id, &cars[id]))
                 .filter(|(_, v)| {
+                    if year != v["year"].as_i64()
+                        || !make.eq_ignore_ascii_case(v["make"].as_str().unwrap_or(""))
+                        || !model.eq_ignore_ascii_case(v["model"].as_str().unwrap_or(""))
+                    {
+                        return false;
+                    }
                     if let Some((a, b)) = plate.as_deref().zip(v["specs"]["Number plate"].as_str())
                         && [a, b].iter().all(|s| {
                             s.len() >= 3
@@ -336,7 +397,9 @@ fn save(
         let mut insert =
             tx.prepare("INSERT OR IGNORE INTO listings(listing_id,date_scraped) VALUES(?,?)")?;
         let mut update=tx.prepare("UPDATE listings SET
-        specs=coalesce(?1,specs),details_at=CASE WHEN ?1 IS NULL THEN details_at ELSE unixepoch() END,
+        specs=CASE WHEN ?1 IS NULL THEN specs ELSE json_patch(coalesce(specs,'{}'),?1) END,
+        details_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()
+            WHEN price IS NOT ?7 OR kilometres IS NOT ?8 THEN NULL ELSE details_at END,
         photo=coalesce(?2,photo),location=coalesce(?3,location),fuel=coalesce(?4,fuel),engine=coalesce(?5,engine),
         relisted_as=NULL,title=?6,price=?7,kilometres=?8,year=?9,make=?10,model=?11,url=?12,listed_as=?13,
         region_id=?14,last_seen=?15,expired_at=NULL,is_new=?16 WHERE listing_id=?17")?;
@@ -383,7 +446,8 @@ fn enrich(
     let mut fresh = 0;
     let mut failed = 0;
     let total = cars.len();
-    for (i, (id, card)) in cars.iter_mut().enumerate() {
+    let mut pending = Vec::new();
+    for (id, card) in cars.iter_mut() {
         use rusqlite::OptionalExtension;
         let cached: Option<String> = lookup
             .query_row(
@@ -395,22 +459,79 @@ fn enrich(
             card["specs"] = serde_json::from_str(&data)?;
             continue;
         }
+        pending.push(id.clone());
+    }
+    let mut handles = Vec::new();
+    if pending.len() > 1 {
+        // The original search tab can be reused after coverage is recorded.
+        if let Ok(current) = browser
+            .agent
+            .get(format!("{}/window", browser.session))
+            .call()
+            .and_then(|mut r| r.body_mut().read_json::<V>())
+            && let Some(first) = current["value"].as_str()
+        {
+            handles.push(first.to_owned());
+            for _ in 1..pending.len().min(3) {
+                let Ok(new) = browser.post(
+                    &format!("{}/window/new", browser.session),
+                    json!({"type":"tab"}),
+                ) else {
+                    break;
+                };
+                let Some(handle) = new["handle"].as_str() else {
+                    break;
+                };
+                handles.push(handle.to_owned());
+            }
+        }
+    }
+    for batch in pending.chunks(handles.len().max(1)) {
         if failed >= 4 {
-            missing += 1;
+            missing += batch.len();
             continue;
         }
-        *PROGRESS.lock().unwrap() = format!("Vehicle details · {} of {total}", i + 1);
-        match browser.details(id, card["url"].as_str().unwrap_or("")) {
-            Ok(specs) => {
-                card["specs"] = specs;
-                card["fresh"] = json!(true);
-                fresh += 1;
-                failed = 0;
+        *PROGRESS.lock().unwrap() = format!(
+            "Vehicle details · {} of {total}",
+            total - pending.len() + fresh + missing + 1
+        );
+        let url = |id: &String| cars[id]["url"].as_str().unwrap_or("");
+        let mut answers = Vec::new();
+        if batch.len() == 1 {
+            let id = &batch[0];
+            answers.push((id, browser.details(id, url(id))));
+        } else {
+            let mut tabs = Vec::new();
+            for (id, handle) in batch.iter().zip(&handles) {
+                match browser
+                    .switch(handle)
+                    .and_then(|_| browser.navigate_detail(url(id)))
+                {
+                    Ok(()) => tabs.push((id.as_str(), handle.as_str())),
+                    Err(e) => answers.push((id, Err(e))),
+                }
             }
-            Err(e) => {
-                eprintln!("Listing {id}: {e}");
-                failed += 1;
-                missing += 1;
+            if !tabs.is_empty() {
+                let results = browser.read_details(&tabs);
+                for ((id, _), result) in tabs.into_iter().zip(results) {
+                    answers.push((batch.iter().find(|key| key.as_str() == id).unwrap(), result));
+                }
+            }
+        }
+        for (id, result) in answers {
+            match result {
+                Ok(specs) => {
+                    let card = cars.get_mut(id).unwrap();
+                    card["specs"] = specs;
+                    card["fresh"] = json!(true);
+                    fresh += 1;
+                    failed = 0;
+                }
+                Err(e) => {
+                    eprintln!("Listing {id}: {e}");
+                    failed += 1;
+                    missing += 1;
+                }
             }
         }
     }
@@ -431,6 +552,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
             let mut ids = std::collections::HashSet::new();
             let mut total = None;
             let mut consistent = true;
+            let mut terminal = false;
             for page in 1..=limit {
                 *PROGRESS.lock().unwrap() = format!(
                     "{} {} · page {page} of up to {limit} · {} vehicles found",
@@ -456,12 +578,24 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
                     ids.insert(card["id"].as_str().context("Missing ID")?.to_owned());
                     cars.insert(card["id"].as_str().context("Missing ID")?.to_owned(), card);
                 }
-                if v["next"] != true || (page > 1 && before == ids.len()) {
+                terminal = v["next"] != true;
+                if terminal || (page > 1 && before == ids.len()) {
                     break;
                 }
             }
-            if consistent && total == Some(ids.len() as u64) {
-                scopes.push((f.clone(), model.to_owned()));
+            if terminal && consistent && total == Some(ids.len() as u64) {
+                // Independently confirm an empty search before using it to expire history.
+                let verified = if ids.is_empty() {
+                    let check = browser.page(&search(&f, model, 1)?)?;
+                    check["total"] == 0
+                        && check["next"] != true
+                        && check["cards"].as_array().is_some_and(Vec::is_empty)
+                } else {
+                    true
+                };
+                if verified {
+                    scopes.push((f.clone(), model.to_owned()));
+                }
             }
             source_filters.push((f.clone(), ids));
         }

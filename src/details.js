@@ -1,5 +1,6 @@
 // Both versions of Trade Me's vehicle attributes use either a named icon or a label.
 if (location.pathname.split('/listing/')[1]?.split('/')[0] !== arguments[0]) return null;
+if(document.readyState!=='complete'||document.querySelector('tm-motors-vehicle-attributes[aria-busy="true"]'))return null;
 const attributes = new Map();
 function add(key, value) {
   if (!key || value == null) return;

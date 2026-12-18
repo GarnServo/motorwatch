@@ -11,8 +11,19 @@ function setup(){
   listing_id:String(i+1),title:'Car '+(i+1),price:10000+i,
   make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null
  }))
- const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:[],runs:[]}
- window.fetch=async url=>Response.json(fixtures[url.split('?')[0].slice(5)])
+ const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:{ids:[],items:[],channels:[]},options:{models:[],locations:[],attributes:{},top:20000},runs:[]}
+ const reply=value=>({ok:true,json:async()=>structuredClone(value)})
+ window.fetch=async (url,options)=>{
+  const args=JSON.parse(options?.body||'{}')
+  if(url==='/api/vehicle')return reply({...listings.find(c=>c.listing_id===args.id),related:[],delta:null,inScope:true})
+  if(url!=='/api/browse')return reply(fixtures[url.slice(5)])
+  const {q,tab,dir,page,size,saved}=args
+  const all=listings.filter(c=>c.title.toLowerCase().includes(q))
+  const tabs={All:all,Active:all.filter(c=>!c.expired_at),Expired:all.filter(c=>c.expired_at),Saved:all.filter(c=>saved.includes(c.listing_id))}
+  const matches=tabs[tab].sort((a,b)=>dir*(a.price-b.price))
+  const start=Math.min(page,Math.max(0,Math.ceil(matches.length/size)-1))*size
+  return reply({rows:matches.slice(start,start+size),total:matches.length,groups:Object.fromEntries(Object.entries(tabs).map(([k,v])=>[k,v.length])),markets:[{key:'TEST MODEL',count:120,priced:120,min:10000,max:10119,median:10059.5,bins:[0,1024]}]})
+ }
  Object.defineProperty(window,'localStorage',{configurable:true,value:{
   getItem:key=>key==='rowCount'?'-10':'{',
   setItem(){throw Error('Denied')}
@@ -66,6 +77,7 @@ async function verify(dark,measure,reduced,fallback){
  await refresh()
  check(!$('#notice').textContent&&$('tbody'),'retry')
  const ids=()=>Array.from($('tbody').rows,tr=>Number(tr.dataset.id))
+ const settle=()=>new Promise(resolve=>setTimeout(resolve,0))
  const change=(selector,value)=>{
   const el=$(selector)
   el.value=value
@@ -86,34 +98,50 @@ async function verify(dark,measure,reduced,fallback){
  Object.defineProperty(window,'localStorage',{value:originalStorage})
  const first=$('tbody tr'),head=$('thead tr'),pager=$('#size')
  change('.search input','car')
+ await settle()
  check(first===$('tbody tr')&&head===$('thead tr')&&pager===$('#size'),'stable nodes')
  change('.search input','Car 12')
+ await settle()
  check(ids().join()==='12,120','search')
  change('.search input','missing')
+ await settle()
  check(!$('#size')&&$('#results .empty'),'empty')
  change('.search input','')
+ await settle()
  for(const n of [20,50,100,10]){
   change('#size',n)
+  await settle()
   check(ids().length===n&&document.activeElement===$('#size'),'page size '+n)
  }
  check($('#notice').textContent.includes('storage'),'blocked storage')
  change('#sort','price:-1')
+ await settle()
  check(ids()[0]===120,'descending')
  $('[data-act="sort:price"]').click()
+ await settle()
  check(ids()[0]===1&&$('th.cost').ariaSort==='ascending','ascending')
  change('#statusFilter','Expired')
+ await settle()
  check(ids().join()==='121','expired')
  change('#statusFilter','Active')
+ await settle()
  for(const button of document.querySelectorAll('tbody .bookmark button'))button.click()
+ await settle()
  $('[data-act="page:1"]').click()
+ await settle()
  $('tbody .bookmark button').click()
+ await settle()
  change('#statusFilter','Saved')
+ await settle()
  check(saved.size===11&&ids().length===10,'saved')
  $('[data-act="page:1"]').click()
+ await settle()
  $('tbody .bookmark button').click()
+ await settle()
  check(ids().join()==='1,2,3,4,5,6,7,8,9,10','last page removal')
  const retained=$('tbody').rows[1]
  $('tbody .bookmark button').click()
+ await settle()
  check($('tbody tr')===retained&&ids().length===9,'saved row reuse')
  check(document.activeElement===$('tbody .bookmark button'),'focus after removal')
  const close=async()=>{
@@ -124,11 +152,14 @@ async function verify(dark,measure,reduced,fallback){
  const opener=$('.title')
  opener.focus()
  opener.click()
+ await settle()
  check(document.activeElement===$('#dialog-title')&&$('dialog time'),'vehicle focus and time')
  $('dialog [data-act^="save:"]').click()
+ await settle()
  await close()
  check(document.activeElement===$('.title'),'focus after dialog removal')
  change('#statusFilter','Active')
+ await settle()
  check($('tbody time').dateTime==='2025-01-01T00:00:00.000Z','machine-readable date')
  const metrics=measure?await benchmark():''
  const summary=$('#summary')
@@ -174,6 +205,7 @@ async function verify(dark,measure,reduced,fallback){
   const filter=$('[data-act="filter"]')
   filter.focus()
   filter.click()
+  await settle()
   check(document.activeElement===$('dialog select[name=model]'),'filter focus')
   check($('fieldset.price-range input')&&dialog.scrollWidth<=dialog.clientWidth,'price controls '+width)
   const columns=getComputedStyle($('dialog .grid')).gridTemplateColumns.split(' ').length
@@ -211,7 +243,7 @@ async function verify(dark,measure,reduced,fallback){
   writes.push(JSON.parse(options.body))
   return Response.json({error:'Test rejection'},{status:409})
  }
- edit('0')
+ await edit('0')
  $('dialog input[name=name]').value='Updated'
  const submitEdit=()=>$('dialog form').onsubmit({preventDefault(){},currentTarget:$('dialog form')})
  await submitEdit()
@@ -220,7 +252,7 @@ async function verify(dark,measure,reduced,fallback){
  await $('dialog [data-act=delete]').onclick()
  check(writes[1].value.length===1&&writes[1].value[0].name==='Daily'&&previous.length===2,'immutable delete')
  await close()
- edit('new')
+ await edit('new')
  $('dialog input[name=name]').value='New'
  await submitEdit()
  await submitEdit()
@@ -241,7 +273,7 @@ async function verify(dark,measure,reduced,fallback){
   }
   return Response.json(updated)
  }
- edit('new')
+ await edit('new')
  $('dialog input[name=name]').value='Hybrid'
  $('dialog input[name=model]').value='A, B'
  await submitEdit()

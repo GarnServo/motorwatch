@@ -74,6 +74,11 @@ pub fn load() -> Result<Plan> {
         serde_json::from_value(cfg)?
     })
 }
+static BACKLOG: Mutex<(usize, Option<std::time::Instant>)> = Mutex::new((0, None));
+pub fn backlog() -> V {
+    let (count, since) = *BACKLOG.lock().unwrap();
+    json!({"count":count,"oldest_seconds":since.map(|t|t.elapsed().as_secs())})
+}
 pub fn worker() {
     let mut pending = VecDeque::new();
     let mut last = String::new();
@@ -91,7 +96,7 @@ pub fn worker() {
                             } else {
                                 format!("{stamp}-{job}")
                             };
-                            pending.push_back((job, names, slot))
+                            pending.push_back((job, names, slot, std::time::Instant::now()))
                         }
                     }
                 }
@@ -99,7 +104,7 @@ pub fn worker() {
             }
         }
         while !*BUSY.lock().unwrap() {
-            let Some((job, names, slot)) = pending.front() else {
+            let Some((job, names, slot, _)) = pending.front() else {
                 break;
             };
             if let Err(e) = start(job, names.clone(), Some(slot.clone())) {
@@ -108,6 +113,7 @@ pub fn worker() {
             }
             pending.pop_front();
         }
+        *BACKLOG.lock().unwrap() = (pending.len(), pending.front().map(|v| v.3));
         let wait = 60 - Local::now().second();
         thread::sleep(Duration::from_secs(
             if pending.is_empty() {
