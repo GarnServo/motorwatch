@@ -77,7 +77,7 @@ async function verify(dark,measure,reduced,fallback){
  await refresh()
  check(!$('#notice').textContent&&$('tbody'),'retry')
  const ids=()=>Array.from($('tbody').rows,tr=>Number(tr.dataset.id))
- const settle=()=>new Promise(resolve=>setTimeout(resolve,0))
+ const settle=()=>new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)))
  const change=(selector,value)=>{
   const el=$(selector)
   el.value=value
@@ -96,6 +96,19 @@ async function verify(dark,measure,reduced,fallback){
  persist('motorwatch.saved',['123'])
  check(preference('rowCount')===50&&preference('motorwatch.saved')[0]==='123','storage round trip')
  Object.defineProperty(window,'localStorage',{value:originalStorage})
+ let finishPreview
+ const delayed=new Promise(resolve=>finishPreview=resolve)
+ window.fetch=(url,options)=>url==='/api/deals'?delayed:fetchDashboard(url,options)
+ const waiting=refresh()
+ await settle()
+ check($('tbody')&&$('#summary article'),'listings visible during pending preview')
+ finishPreview(Response.json({ids:['1'],items:[],channels:[]}))
+ await waiting
+ check($('tbody tr .match'),'late alert badge')
+ window.fetch=fetchDashboard
+ const chart=$('#summary article')
+ await refresh()
+ check(chart===$('#summary article')&&!$('tbody tr .match'),'reuse market and remove obsolete badge')
  const first=$('tbody tr'),head=$('thead tr'),pager=$('#size')
  change('.search input','car')
  await settle()
@@ -210,6 +223,15 @@ async function verify(dark,measure,reduced,fallback){
   check($('fieldset.price-range input')&&dialog.scrollWidth<=dialog.clientWidth,'price controls '+width)
   const columns=getComputedStyle($('dialog .grid')).gridTemplateColumns.split(' ').length
   check(columns===(width<=480?1:2),'filter columns '+width)
+  if(width===320){
+   const slider=$('#floor')
+   const initial=slider.value
+   slider.value=slider.step
+   await close()
+   filter.click()
+   await settle()
+   check($('#floor')===slider&&slider.value===initial,'reuse filters without unsaved edits')
+  }
   await close()
   check(document.activeElement===filter,'filter return focus')
  }

@@ -33,7 +33,31 @@ const btn=(id,text,i='',cls='')=>`<button type="button" class="${cls}" data-act=
 const content=$('#content'),dialog=$('dialog')
 let channels,follow
 let filterChoices,request,listingTotal=0,reviewStart=0,detailToken=0
-let dealIds=new Set()
+let dealIds=new Set(),previewGeneration=0,searchFrame
+async function loadDeals(start=0,signal){
+ ++previewGeneration
+ const previous=deals
+ const data=await api('deals',{start,known:previous?.revision},signal)
+ if(!data.ids)data.ids=previous.ids
+ return data
+}
+function indexDeals(){
+ dealIds=new Set(deals.ids)
+ dealIds.source=deals.ids
+}
+function applyBadges(){
+ const link=$('nav a[href="#alerts"]')
+ if(link){
+  link.querySelector('b')?.remove()
+  if(dealIds.size)link.insertAdjacentHTML('beforeend','<b>'+dealIds.size+'</b>')
+ }
+ for(const tr of document.querySelectorAll('#results tr[data-id]')){
+  const match=tr.querySelector('.match')
+  if(!dealIds.has(tr.dataset.id))match?.remove()
+  else if(!match)tr.querySelector('.title').parentElement.insertAdjacentHTML('beforeend',badge())
+ }
+}
+const badge=()=>'<a class="match" href="#alerts">Alert ready '+icon('open')+'</a>'
 async function loadOptions(){
  if(filterChoices)return filterChoices
  const data=await api('options')
@@ -41,7 +65,7 @@ async function loadOptions(){
  data.models=data.models.map(key=>[key,modelLabel({marketKey:key})])
  return filterChoices=data
 }
-let runs=[],deals,config,view,tab=location.hash==='#saved'?'Saved':'Active',q='',sort='delta',dir=1,page=0,low='',high='',busy=false
+let runs=[],deals={ids:[],items:[],channels:[]},config,view,tab=location.hash==='#saved'?'Saved':'Active',q='',sort='delta',dir=1,page=0,low='',high='',busy=false
 function preference(key){
  try{return JSON.parse(localStorage.getItem(key))}
  catch{return null}
@@ -98,13 +122,26 @@ async function loadDashboard(signal){
  // Read the run marker before pagination, so a scrape finishing during the
  // load cannot appear completed alongside an older set of vehicles.
  const recent=await api('runs',undefined,signal)
- const [settings,pending,destinations]=await Promise.all(['settings','deals','channels'].map(k=>api(k,undefined,signal)))
+ const preview=loadDeals(0,signal).then(value=>({value}),failure=>({failure}))
+ const generation=previewGeneration
+ const [settings,destinations]=await Promise.all(['settings','channels'].map(k=>api(k,undefined,signal)))
  signal.throwIfAborted()
- ;[config,deals,runs,channels]=[settings,pending,recent,destinations]
+ ;[config,runs,channels]=[settings,recent,destinations]
  filterChoices=null
- reviewStart=0
  $('#notice').textContent=''
- await render()
+ const waitForReview=location.hash==='#alerts'
+ const ready=waitForReview?null:render()
+ const {value,failure}=await preview
+ signal.throwIfAborted()
+ if(generation===previewGeneration&&value){
+  deals=value
+  reviewStart=0
+  if(dealIds.source!==deals.ids)indexDeals()
+  if(!waitForReview&&view!=='alerts')applyBadges()
+ }
+ if(waitForReview||view==='alerts')await render()
+ await ready
+ if(failure)throw failure
  performance.clearMeasures('dashboard')
  performance.measure('dashboard',{start})
  await progress()
@@ -117,7 +154,7 @@ async function refreshJobs(){
  const index=previous?latest.findIndex(r=>r.id===previous.id):latest.length
  const changed=latest.slice(0,index+(previous?.result==='running'?1:0))
  if(index<0||(!previous&&latest.length===20)||changed.some(r=>r.job==='scraper'&&r.result!=='running'))return refresh()
- if(changed.some(r=>r.job==='mailer'))deals=await api('deals')
+ if(changed.some(r=>r.job==='mailer'))deals=await loadDeals()
  runs=latest
  await render()
  await progress()
@@ -150,9 +187,10 @@ document.addEventListener('visibilitychange',()=>{
 const clock=s=>[s?.hour??18,s?.minute??0].map(n=>String(n).padStart(2,'0')).join(':')
 function render(){
  if(!config)return
+ cancelAnimationFrame(searchFrame)
  request?.abort()
  detailToken++
- dealIds=new Set(deals.ids)
+ if(dealIds.source!==deals.ids)indexDeals()
  if(!reviewStart||deals.start!==reviewStart)reviewStart=0
  view=Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'listings'
  document.title=pages[view]+' · Motorwatch'
@@ -174,6 +212,7 @@ function render(){
  alerts:btn('edit:new','New rule','plus')+(deals.ids.length&&deliveryNames().length?btn('mailer','Send alerts','mail','primary'):'')
  }[view]||''
  const ready=view==='listings'?list():null
+ if(view==='listings')applyBadges()
  if(['alerts','searches'].includes(view))rules()
  if(view==='settings')settings()
  if(view==='channels')channelPage()
@@ -225,11 +264,18 @@ function photo(c,large=false,first=false){
  return /^\d+\.jpg$/.test(c.photo)?`<img class="${large?'hero':'thumb'}" alt="${large?esc(c.title):''}" loading="${large||first?'eager':'lazy'}" decoding="async" ${large?'':'width="352" height="264"'} referrerpolicy="no-referrer" src="https://trademe.tmcdn.co.nz/photoserver/${large?'1024sq':'352x264c'}/${c.photo}">`:''
 }
 function list(){
+ const previousSummary=$('#summary')
  const specText=describe(specFilter)
  const savedSpecs=config.searches.filter_sets.filter(f=>Object.keys(f.attributes||{}).length).map(f=>f.name+' · '+describe(f.attributes))
  const constrained=savedSpecs.length>0
  const scope=[specText,constrained?(includeOutside?'Including vehicles outside searches':savedSpecs.join(' / ')):''].filter(Boolean).join(' · ')
  const n=[selectedModel,selectedLocation,low||high,includeOutside,...Object.keys(specFilter)].filter(Boolean).length
+ const panelKey=JSON.stringify([scope,n])
+ if(previousSummary?.panelKey===panelKey&&$('#results')){
+  const input=$('.search input')
+  if(input.value!==q)input.value=q
+  return results()
+ }
  const keys=[['delta','vs median'],['year','Year'],['price','Price'],['kilometres','Odometer'],['date_scraped','First seen']]
  content.innerHTML=`${scope?'<div class="scope line"><span>'+esc(scope)+'</span>'+btn('filter','Adjust')+'</div>':''}<div id="summary"></div><div class="list-panel">
  <div class="listing-tools">
@@ -238,8 +284,15 @@ function list(){
  ${btn('filter',n?'Filters · '+n:'Filters','settings')}
  <label class="mobile-sort">Sort<select id="sort" aria-label="Sort listings">${keys.flatMap(([k,v])=>[1,-1].map(d=>`<option value="${k}:${d}" ${sort===k&&dir===d?'selected':''}>${v} ${d===1?'↑':'↓'}</option>`)).join('')}</select></label>
  </div><div id="results"></div></div>`
+ if(previousSummary)$('#summary').replaceWith(previousSummary)
+ $('#summary').panelKey=panelKey
  $('#statusFilter').onchange=e=>{tab=e.target.value;page=0;results()}
- $('.search input').oninput=e=>{q=e.target.value;page=0;results()}
+ $('.search input').oninput=e=>{
+  q=e.target.value;page=0
+  request?.abort()
+  cancelAnimationFrame(searchFrame)
+  searchFrame=requestAnimationFrame(()=>results())
+ }
  $('#sort').onchange=e=>{const [k,d]=e.target.value.split(':');sort=k;dir=+d;page=0;results()}
  return results()
 }
@@ -253,21 +306,35 @@ function comparison(c){
  if(delta===0)return '<small>At median</small>'
  return '<small class="'+(delta<0?'saving':'')+'">'+money(Math.abs(delta))+(delta<0?' below':' above')+'<span class="sr"> model median</span></small>'
 }
-function market(markets){
- const summary=$('#summary'),order=JSON.stringify(markets)
- if(summary.order===order)return
- summary.order=order
- summary.innerHTML=markets.map(({key,bins,count,priced,median,min,max})=>{
+function market(markets,order){
+ const summary=$('#summary')
+ const cards=new Map(Array.from(summary.children,el=>[el.marketKey,el]))
+ const next=order?order.map(key=>cards.get(key)):markets.map(data=>{
+  const {key,bins,count,priced,median,min,max}=data
+  const signature=JSON.stringify(data)
+  if(cards.get(key)?.signature===signature)return cards.get(key)
+  const card=document.createElement('article')
+  card.className='market'
+  card.marketKey=key
+  card.signature=signature
   const label=modelLabel({marketKey:key})
   const position=price=>max===min?50:100*(price-min)/(max-min)
   const dots=bins.map(bin=>'M'+(bin*100/1024)+' 5h0').join('')
-  return `<article class="market">
+  card.innerHTML=`
    <div><small>Active market</small><h2>${esc(label)}</h2><p>${count} active${count===priced?'':' · '+priced+' priced, excluding auctions'}</p></div>
    <div class="median"><small>Model median</small><strong>${money(median)}</strong></div>
    <div class="range">${median?`<div class="scale"><span>Low <b>${money(min)}</b></span><span>High <b>${money(max)}</b></span></div>
    <div class="track" aria-hidden="true"><svg viewBox="0 0 100 10" preserveAspectRatio="none"><path d="${dots}" vector-effect="non-scaling-stroke"/></svg><i class="pin" style="left:${position(median)}%"></i></div>`:'<p>At least two priced listings needed for a median.</p>'}</div>
-  </article>`
- }).join('')
+  `
+  return card
+ })
+ const keep=new Set(next)
+ for(const old of cards.values())if(!keep.has(old))old.remove()
+ let cursor=summary.firstElementChild
+ for(const card of next){
+  if(card===cursor)cursor=cursor.nextElementSibling
+  else summary.insertBefore(card,cursor)
+ }
 }
 function row(c,first){
  const id=esc(c.listing_id),deal=dealIds.has(c.listing_id)
@@ -275,7 +342,7 @@ function row(c,first){
  return `<tr role="row" data-id="${id}">
  <td role="cell" class="name"><div class="vehicle"><div class="picture">${photo(c,false,first)||'<span>No photo</span>'}</div>
  <div><button class="title" type="button" data-act="car:${id}" aria-label="View ${esc(c.title)}, listing ${id}">${esc(c.title||'Untitled listing')}</button>
- <small>${esc(specs||'#'+c.listing_id)}</small>${deal?'<a class="match" href="#alerts">Alert ready '+icon('open')+'</a>':''}</div></div></td>
+ <small>${esc(specs||'#'+c.listing_id)}</small>${deal?badge():''}</div></div></td>
  <td role="cell" class="cost"><b>${c.price?money(c.price):'—'}</b>${comparison(c)}</td>
  <td role="cell" class="distance"><span class="mobile" aria-hidden="true">Odometer</span>${c.kilometres==null?'—':num(c.kilometres)+' km'}</td>
  <td role="cell" class="place"><span class="mobile" aria-hidden="true">Location</span>${esc(c.location||'—')}</td>
@@ -284,11 +351,12 @@ function row(c,first){
 }
 const scope=()=>({specs:specFilter,outside:includeOutside})
 async function results(){
+ cancelAnimationFrame(searchFrame)
  request?.abort()
  const controller=request=new AbortController()
  let data
  try{
-  data=await api('browse',{scope:scope(),saved:[...saved],q:q.trim().toLowerCase(),location:selectedLocation,model:selectedModel,low:+low,high:+high,tab,sort,dir,page,size},controller.signal)
+  data=await api('browse',{known:$('#summary')?.revision,scope:scope(),saved:[...saved],q:q.trim().toLowerCase(),location:selectedLocation,model:selectedModel,low:+low,high:+high,tab,sort,dir,page,size},controller.signal)
  }catch(e){if(!controller.signal.aborted)error(e);return}
  if(controller.signal.aborted||!$('#results'))return
  const {rows,groups,total,markets}=data
@@ -303,7 +371,8 @@ async function results(){
  }
  filter.value=tab
  $('#sort').value=sort+':'+dir
- market(markets)
+ if(markets||data.marketOrder)market(markets,data.marketOrder)
+ $('#summary').revision=data.revision
  const count=Math.ceil(total/size)
  page=Math.max(0,Math.min(page,count-1))
  const start=page*size
@@ -332,10 +401,16 @@ async function results(){
  updateRows(output.querySelector('tbody'),rows)
  updatePager(output.querySelector('.pager'),start,total,count,numbers)
 }
-// list() rebuilds the panel when listing data or market comparisons change.
-// Within that panel, reuse rows across searches, page changes and sorting.
+// A listing can keep its ID across price, detail and eligibility changes.
 function updateRows(body,visible){
- const existing=new Map(Array.from(body.rows,tr=>[tr.dataset.id,tr]))
+ const previous=body.records
+ body.records=new Map(visible.map(c=>[c.listing_id,JSON.stringify(c)]))
+ const existing=new Map()
+ for(const tr of Array.from(body.rows)){
+  const id=tr.dataset.id
+  if(previous?.get(id)===body.records.get(id))existing.set(id,tr)
+  else tr.remove()
+ }
  // Parse a fresh page in one batch when there are no nodes to retain.
  if(!visible.some(c=>existing.has(c.listing_id))){
   body.innerHTML=visible.map((c,i)=>row(c,i===0)).join('')
@@ -372,7 +447,14 @@ function listingFocus(index,selector){
  return rows[Math.min(index,rows.length-1)]?.querySelector(selector)||$('#statusFilter')||$('h1')
 }
 function openSheet(title,body,actions='',submit){
- $('#sheet').innerHTML=`<div class="block line"><h2 id="dialog-title" tabindex="-1">${esc(title)}</h2><button class="icon" aria-label="Close" data-act="close">${icon('close')}</button></div>
+ const sheet=$('#sheet')
+ const reuse=title==='Listing filters'&&sheet.filterBody===body
+ sheet.filterBody=title==='Listing filters'?body:null
+ if(reuse){
+  sheet.querySelector('form').reset()
+  sheet.querySelector('details').open=!!(Object.keys(specFilter).length||includeOutside)
+  sheet.querySelector('.error').textContent=''
+ }else sheet.innerHTML=`<div class="block line"><h2 id="dialog-title" tabindex="-1">${esc(title)}</h2><button class="icon" aria-label="Close" data-act="close">${icon('close')}</button></div>
  <form><div class="block">${body}</div><div class="error" role="alert"></div><div class="bar">${actions}</div></form>`
  let formBusy=false
  $('dialog form').onsubmit=async e=>{
@@ -524,7 +606,7 @@ function rules(){
 async function update(key,value,previous){
  config=await api('settings',{key,value,previous})
  if(key==='searches'){includeOutside=false;loading?.abort();loading=null;await refresh();return}
- deals=await api('deals')
+ deals=await loadDeals()
  await render()
 }
 async function edit(index){
@@ -646,7 +728,7 @@ document.addEventListener('click',async e=>{
  switch(k){
  case 'review':{
  const token=++detailToken
- const next=await api('deals',{start:+v}).catch(error)
+ const next=await loadDeals(+v).catch(error)
  if(next&&token===detailToken){
   deals=next;reviewStart=next.start;render();$('h1').focus()
  }
@@ -807,7 +889,7 @@ function channelEdit(k){
  value.enabled=fd.has('enabled')
  if(email){value.smtp_port=+value.smtp_port;value.starttls=value.transport==='start';delete value.transport}
  channels=await api('channels',{channel:k,value})
- deals=await api('deals')
+ deals=await loadDeals()
  await render()
  })
  if(email){
@@ -825,7 +907,7 @@ function channelEdit(k){
  const remove=$('[data-act="remove"]')
  if(remove)remove.onclick=async()=>{
  if(!confirm('Remove this connection and its saved secret?'))return
- try{channels=await api('channels',{channel:k,value:null});dialog.close();deals=await api('deals');render()}catch(e){error(e)}
+ try{channels=await api('channels',{channel:k,value:null});dialog.close();deals=await loadDeals();render()}catch(e){error(e)}
  }
 }
 

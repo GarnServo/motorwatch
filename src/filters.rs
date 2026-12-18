@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub type Attributes = BTreeMap<String, String>;
 pub const FIELDS: [&str; 10] = [
@@ -131,10 +131,11 @@ pub fn tracked(searches: &[Filter], make: &str, model: &str, attrs: &Attributes)
     !covered
 }
 
+type Groups = HashMap<(String, String, Attributes), Vec<String>>;
 // Shared only within one evaluation, so changed searches cannot leave stale attributes.
 #[derive(Default)]
 pub struct Eligibility {
-    vehicles: Option<Vec<(String, String, String, Attributes)>>,
+    vehicles: Option<Groups>,
     last: Option<(Filter, HashSet<String>)>,
 }
 impl Eligibility {
@@ -151,7 +152,7 @@ impl Eligibility {
         if self.vehicles.is_none() {
             let mut query=c.prepare("SELECT listing_id,make,model,specs,fuel,engine FROM listings WHERE expired_at IS NULL AND price>0 AND make IS NOT NULL AND model IS NOT NULL")?;
             let mut rows = query.query([])?;
-            let mut vehicles = Vec::new();
+            let mut vehicles = Groups::new();
             while let Some(r) = rows.next()? {
                 let make: String = r.get(1)?;
                 let model: String = r.get(2)?;
@@ -164,10 +165,12 @@ impl Eligibility {
                     r.get::<_, Option<String>>(4)?.as_deref(),
                     r.get::<_, Option<String>>(5)?.as_deref(),
                 );
-                if tracked(searches, &make, &model, &attrs) {
-                    vehicles.push((r.get(0)?, make, model, attrs));
-                }
+                vehicles
+                    .entry((make, model, attrs))
+                    .or_default()
+                    .push(r.get(0)?);
             }
+            vehicles.retain(|(make, model, attrs), _| tracked(searches, make, model, attrs));
             self.vehicles = Some(vehicles);
         }
         // Only these fields affect eligibility. Keep one set to bound memory across many rules.
@@ -183,10 +186,10 @@ impl Eligibility {
                 .vehicles
                 .iter()
                 .flatten()
-                .filter(|(_, make, model, attrs)| {
+                .filter(|((make, model, attrs), _)| {
                     rule.covers(make, model) && needed.iter().all(|(k, v)| attrs.get(k) == Some(v))
                 })
-                .map(|(id, ..)| id.clone())
+                .flat_map(|(_, ids)| ids.iter().cloned())
                 .collect();
             self.last = Some((rule.clone(), ids));
         }

@@ -1,52 +1,86 @@
 use super::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
+
+fn fingerprint(value: impl Hash) -> u64 {
+    let mut state = DefaultHasher::new();
+    value.hash(&mut state);
+    state.finish()
+}
+struct Preview {
+    created: Instant,
+    items: Vec<V>,
+    channels: BTreeSet<String>,
+    revision: String,
+}
+impl Preview {
+    fn load(c: &Connection) -> Result<Self> {
+        let V::Array(items) = deals::preview(c)? else {
+            anyhow::bail!("Invalid preview")
+        };
+        let channels = items
+            .iter()
+            .flat_map(|i| i["channels"].as_array().into_iter().flatten())
+            .filter_map(V::as_str)
+            .map(str::to_owned)
+            .collect();
+        let mut hash = DefaultHasher::new();
+        for item in &items {
+            item["listing_id"].as_str().hash(&mut hash)
+        }
+        Ok(Self {
+            created: Instant::now(),
+            items,
+            channels,
+            revision: hash.finish().to_string(),
+        })
+    }
+    fn page(&self, args: &V) -> String {
+        let start = args["start"].as_u64().unwrap_or(0) as usize;
+        let start = start.min(self.items.len().saturating_sub(1) / 50 * 50);
+        let mut page = json!({"start":start,"items":self.items.iter().skip(start).take(50).collect::<Vec<_>>(),"channels":self.channels,"revision":self.revision});
+        if args["known"] != self.revision {
+            page["ids"] = V::Array(self.items.iter().map(|i| i["listing_id"].clone()).collect());
+        }
+        page.to_string()
+    }
+}
 
 #[derive(Default)]
 pub struct Cache {
-    version: (i64, i64),
+    version: (i64, i64, i64),
     index: Option<Index>,
-    preview: Option<(Instant, V)>,
+    preview: Option<Preview>,
 }
+pub static SEARCH_EPOCH: AtomicI64 = AtomicI64::new(0);
 pub static EPOCH: AtomicI64 = AtomicI64::new(0);
 impl Cache {
     pub fn read(&mut self, c: &Connection, route: &str, mut args: V) -> Result<String> {
-        let version = (
-            c.query_row("PRAGMA data_version", [], |r| r.get(0))?,
-            EPOCH.load(Ordering::Acquire),
-        );
+        let (listings, sent) = c.query_row(
+            "SELECT listings,sent FROM cache_revisions WHERE id=1",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )?;
+        let version = if route == "/api/deals" {
+            (listings, sent, EPOCH.load(Ordering::Acquire))
+        } else {
+            (listings, 0, SEARCH_EPOCH.load(Ordering::Acquire))
+        };
         if version != self.version {
-            *self = Self {
-                version,
-                ..Self::default()
-            }
+            self.index = None;
+            self.preview = None;
+            self.version = version;
         }
         if route == "/api/deals" {
             if self
                 .preview
                 .as_ref()
-                .is_none_or(|(t, _)| t.elapsed().as_secs() >= 30)
+                .is_none_or(|p| p.created.elapsed().as_secs() >= 30)
             {
-                self.preview = Some((Instant::now(), deals::preview(c)?));
+                self.preview = Some(Preview::load(c)?);
             }
-            let items = self.preview.as_ref().unwrap().1.as_array().unwrap();
-            let start = args["start"].as_u64().unwrap_or(0) as usize;
-            let start = start.min(items.len().saturating_sub(1) / 50 * 50);
-            let mut channels = BTreeSet::new();
-            let ids: Vec<_> = items
-                .iter()
-                .map(|i| {
-                    channels.extend(
-                        i["channels"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .filter_map(V::as_str),
-                    );
-                    &i["listing_id"]
-                })
-                .collect();
-            return Ok(json!({"start":start,"items":items.iter().skip(start).take(50).collect::<Vec<_>>(),"ids":ids,"channels":channels}).to_string());
+            return Ok(self.preview.as_ref().unwrap().page(&args));
         }
         if self.index.is_none() {
             self.index = Some(Index::load(c)?)
@@ -65,7 +99,7 @@ impl Cache {
             let car = index
                 .rows
                 .iter()
-                .find(|v| v.id == id)
+                .find(|v| &index.strings[v.start..v.text] == id)
                 .context("Listing unavailable")?;
             let mut out = index.vehicle(c, car)?;
             let mut st=c.prepare_cached("SELECT listing_id,price,date_scraped FROM listings WHERE relisted_as=?1 OR listing_id=?2 ORDER BY date_scraped DESC,listing_id")?;
@@ -73,6 +107,7 @@ impl Cache {
             out["related"] = json!(related);
             return Ok(out.to_string());
         }
+        let known = args["known"].take();
         let size = args["size"].take().as_u64().unwrap_or(10).clamp(1, 100) as usize;
         let page = args["page"].take().as_u64().unwrap_or(0) as usize;
         if !args.is_object() {
@@ -90,12 +125,32 @@ impl Cache {
             .take(size)
             .map(|&i| index.vehicle(c, &index.rows[i]))
             .collect::<Result<Vec<_>>>()?;
-        Ok(json!({"total":total,"rows":rows,"groups":index.groups,"markets":index.markets.iter().map(|&i|&index.models[i].summary).collect::<Vec<_>>(),"empty":index.rows.is_empty()}).to_string())
+        let mut page = json!({"total":total,"rows":rows,"groups":index.groups,"revision":index.revision,"empty":index.rows.is_empty()});
+        if known != index.revision {
+            page["markets"] = V::Array(
+                index
+                    .markets
+                    .iter()
+                    .map(|&i| index.models[i].summary.clone())
+                    .collect(),
+            );
+        } else {
+            page["marketOrder"] = json!(
+                index
+                    .markets
+                    .iter()
+                    .map(|&i| &index.models[i].key)
+                    .collect::<Vec<_>>()
+            );
+        }
+        Ok(page.to_string())
     }
 }
 struct Car {
-    id: String,
-    text: String,
+    // Offsets into a single buffer avoid two heap allocations per listing.
+    start: usize,
+    text: usize,
+    end: usize,
     model: usize,
     place: usize,
     attrs: usize,
@@ -117,10 +172,12 @@ struct Market {
     prices: Vec<i64>,
     median: Option<f64>,
     summary: V,
+    signature: u64,
 }
 #[derive(Default)]
 struct Index {
     rows: Vec<Car>,
+    strings: String,
     models: Vec<Market>,
     places: Vec<String>,
     specs: Vec<filters::Attributes>,
@@ -131,6 +188,7 @@ struct Index {
     matches: Vec<usize>,
     groups: V,
     markets: Vec<usize>,
+    revision: String,
 }
 impl Index {
     fn load(c: &Connection) -> Result<Self> {
@@ -146,6 +204,9 @@ impl Index {
         let mut top = 10000;
         let mut date = String::new();
         let mut rank = 0;
+        let count: usize = c.query_row("SELECT count(*) FROM listings", [], |r| r.get(0))?;
+        index.rows.reserve_exact(count);
+        index.strings.reserve_exact(count.saturating_mul(64));
         let mut st=c.prepare("SELECT listing_id,title,make,model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped FROM listings ORDER BY date_scraped DESC,listing_id")?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
@@ -202,9 +263,14 @@ impl Index {
             }
             let price: Option<i64> = r.get(5)?;
             top = top.max(price.unwrap_or_default());
+            let start = index.strings.len();
+            index.strings.push_str(id);
+            let search_start = index.strings.len();
+            index.strings.push_str(&text);
             index.rows.push(Car {
-                id: id.into(),
-                text,
+                start,
+                text: search_start,
+                end: index.strings.len(),
                 model: mid,
                 place: loc,
                 attrs: a,
@@ -266,6 +332,7 @@ impl Index {
                 }
             }
             m.summary = json!({"key":m.key,"median":m.median,"min":p.first(),"max":p.last(),"count":m.count,"priced":n,"bins":bins});
+            m.signature = fingerprint(m.summary.to_string());
         }
         for v in &mut self.rows {
             v.delta = v
@@ -308,7 +375,10 @@ impl Index {
                 || (high > 0 && (p == 0 || p > high))
                 || (!place.is_empty() && self.places[v.place] != place)
                 || (!model.is_empty() && self.models[v.model].key != model)
-                || (!q.is_empty() && finder.find(v.text.as_bytes()).is_none())
+                || (!q.is_empty()
+                    && finder
+                        .find(&self.strings.as_bytes()[v.text..v.end])
+                        .is_none())
             {
                 continue;
             }
@@ -319,7 +389,7 @@ impl Index {
                 active += 1;
                 "Active"
             };
-            let is_saved = !saved.is_empty() && saved.contains(v.id.as_str());
+            let is_saved = !saved.is_empty() && saved.contains(&self.strings[v.start..v.text]);
             marked += usize::from(is_saved);
             if tab == state || tab == "All" || (tab == "Saved" && is_saved) {
                 mask[i] = true
@@ -363,16 +433,63 @@ impl Index {
                 self.markets.push(v.model)
             }
         }
+        // A sort or search can change the order without changing any chart geometry.
+        let mut hash = DefaultHasher::new();
+        for (i, visible) in seen.into_iter().enumerate() {
+            if visible {
+                self.models[i].signature.hash(&mut hash);
+            }
+        }
+        self.revision = hash.finish().to_string();
         self.query = args;
     }
     fn vehicle(&self, c: &Connection, car: &Car) -> Result<V> {
         let mut st = c.prepare_cached("SELECT * FROM listings WHERE listing_id=?")?;
-        let mut out = st.query_row([&car.id], |r| Ok(super::listing(r)))??;
+        let mut out = st.query_row([&self.strings[car.start..car.text]], |r| {
+            Ok(super::listing(r))
+        })??;
         out["delta"] = json!(car.delta);
         out["inScope"] = json!(car.included);
         out["median"] = json!(self.models[car.model].median);
         Ok(out)
     }
+}
+
+#[test]
+fn only_market_changes_rebuild_listings() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    init(&c)?;
+    c.execute_batch(
+        "INSERT INTO listings(listing_id,make,model,price) VALUES('x','a','b',10),('y','a','b',20)",
+    )?;
+    let mut cache = Cache::default();
+    let mut args = json!({"scope":{},"tab":"All"});
+    let get = |cache: &mut Cache, args: &V| -> Result<V> {
+        Ok(serde_json::from_str(&cache.read(
+            &c,
+            "/api/browse",
+            args.clone(),
+        )?)?)
+    };
+    let first = get(&mut cache, &args)?;
+    args["known"] = first["revision"].clone();
+    let version = cache.version;
+    c.execute_batch(
+        "INSERT INTO runs(job) VALUES('mailer'); INSERT INTO sent VALUES('digest/email','x',10);",
+    )?;
+    assert!(get(&mut cache, &args)?.get("markets").is_none());
+    assert_eq!(cache.version, version);
+    c.execute_batch("BEGIN; DELETE FROM listings; ROLLBACK;")?;
+    assert_eq!(get(&mut cache, &args)?["total"], 2);
+    assert_eq!(cache.version, version);
+    c.execute_batch("UPDATE listings SET price=30 WHERE listing_id='x'")?;
+    assert_eq!(get(&mut cache, &args)?["markets"][0]["median"], 25.0);
+    c.execute_batch("DELETE FROM listings WHERE listing_id='x'")?;
+    assert_eq!(get(&mut cache, &args)?["total"], 1);
+    c.execute_batch("INSERT INTO listings(listing_id,title) VALUES('z','中文')")?;
+    args["q"] = json!("中文");
+    assert_eq!(get(&mut cache, &args)?["rows"][0]["listing_id"], "z");
+    Ok(())
 }
 
 #[test]

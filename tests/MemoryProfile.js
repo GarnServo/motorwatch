@@ -61,7 +61,58 @@ function batch(mode,n){
 }
 cdp('HeapProfiler.collectGarbage')
 snapshot('baseline')
-if(process.argv.includes('--replay')){
+if(process.argv.includes('--quick')){
+ console.log('PROFILE initial',js("return performance.getEntriesByName('dashboard')[0].duration"))
+ batch('full',40)
+ batch('dialog',40)
+ const outcome=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
+ ;(async()=>{
+  const input=document.querySelector('.search input')
+  performance.clearResourceTimings()
+  const start=performance.now()
+  for(const char of 'BMW Example 12345'){
+   input.value+=char
+   input.dispatchEvent(new Event('input'))
+  }
+  while(document.querySelector('tbody tr')?.dataset.id!=='12345'){
+   if(performance.now()-start>4000)throw Error('search failed')
+   await new Promise(resolve=>setTimeout(resolve,5))
+  }
+  const burst=[performance.getEntriesByType('resource').filter(r=>r.name.endsWith('/browse')).length,Math.round(performance.now()-start)]
+  q='';await results()
+  const id=document.querySelector('tbody tr').dataset.id
+  await vehicle(id)
+  if(!dialog.open)throw Error('details')
+  dialog.close()
+  const args={scope:scope(),tab:'Active',sort:'price',dir:1,size:10}
+  const initial=await api('browse',args)
+  const reverse=await api('browse',{...args,dir:-1,known:initial.revision})
+  const reference=await api('browse',{...args,dir:-1})
+  if(reverse.markets||JSON.stringify(reverse.marketOrder)!==JSON.stringify(reference.markets.map(m=>m.key)))throw Error('chart order')
+  const current=await api('deals')
+  const next=await api('deals',{start:50,known:current.revision})
+  if(next.ids||!next.revision)throw Error('preview revision')
+  done({burst})
+ })().catch(e=>done(String(e)))`})
+ if(!outcome.burst)throw Error(String(outcome))
+ console.log('PROFILE burst',outcome.burst)
+ const stages=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
+ ;(async()=>{
+ const times=[]
+ for(let i=0;i<5;i++){
+  performance.clearResourceTimings()
+  const start=performance.now()
+  await refresh()
+  const ready=performance.now()
+  q='BMW Example 1';await results();document.body.offsetHeight
+  const search=performance.now()
+  q='';await results();document.body.offsetHeight
+  times.push([ready-start,search-ready,performance.now()-search,...performance.getEntriesByType('resource').filter(e=>e.name.endsWith('/browse')).map(e=>e.duration)].map(Math.round))
+ }
+ done(times)
+ })().catch(e=>done(String(e)))`})
+ console.log('PROFILE stages',JSON.stringify(stages))
+}else if(process.argv.includes('--replay')){
  js(`checkSoon(3000)
  window.replay={n:0,t:performance.now()}
  async function step(){

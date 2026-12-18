@@ -1,7 +1,7 @@
 # Run with PowerShell 7 from the Motorwatch repository root.
 # Requires Docker Desktop with Linux containers. No host data or keys mounted.
 # Default mode reports observations. -Strict fails on premature expiry or missing fields.
-param([switch]$Strict,[switch]$Profile)
+param([switch]$Strict,[switch]$Profile,[switch]$Quick)
 $ErrorActionPreference='Stop'
 $tag="mw-fixtures-"+[guid]::NewGuid().ToString("N")
 $df=Get-Content Dockerfile -Raw
@@ -185,13 +185,15 @@ fn audit_delivery() -> Result<()> {
         }).collect();
         let all=Instant::now();
         let mut sent=Duration::ZERO;
+        let cfg=json!({"discord":{"secret":url},"generic":{"secret":url}});
+        let mut delivery=notify::Delivery::new(&cfg);
         let result=deliver(&c,&items,|k,alerts|{
             let t=Instant::now();
             if k=="email" {
                 let bytes=email::parts("Test",alerts).formatted();
                 eprintln!("AUDIT MIME bytes={}",bytes.len());
             }else{
-                notify::send(k,&json!({"secret":url}),"Test",alerts)?;
+                delivery.send(k,"Test",alerts)?;
             }
             let elapsed=t.elapsed();
             sent+=elapsed;
@@ -236,6 +238,9 @@ cat /tmp/log
 cp "$(sed -n 's/^.*(\(target\/release\/.*\/motors-[a-f0-9]*\))$/\1/p' /tmp/log)" /audit
 END_BUILD
 '@
+if($Quick){
+    $tests=$tests.Replace('(50000,100),(100000,100)','(25000,100)').Replace('queue n=100000','queue n=25000').Replace('131072','8192').Replace('131073','8193')
+}
 $df=$df.Substring(0,$df.IndexOf('RUN --mount'))+$tests+[char]10+$df.Substring($df.IndexOf('FROM debian:')).Replace('/motors','/audit').Replace('["motors"]','["audit"]')
 
 $df | docker build --progress plain -t $tag -f - .

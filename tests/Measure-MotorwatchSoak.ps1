@@ -1,7 +1,9 @@
 # PowerShell 7, Node 20+ and Docker Desktop. Run in the Motorwatch root.
 # No host ports or host volumes. The runtime is disconnected from external networks.
-param([ValidateRange(1000,250000)][int]$Rows=250000,[ValidateRange(1,480)][int]$Minutes=60,[switch]$Benchmark,[switch]$Profile,[switch]$Server,[switch]$Charts,[switch]$Replay)
+param([ValidateRange(1000,250000)][int]$Rows=250000,[ValidateRange(1,480)][int]$Minutes=60,[switch]$Benchmark,[switch]$Profile,[switch]$Server,[switch]$Charts,[switch]$Replay,[switch]$Quick)
 $ErrorActionPreference='Stop'
+if ($Quick -and !$PSBoundParameters.ContainsKey('Rows')){$Rows=25000}
+if ($Quick -and ($Replay -or $Profile -or $Charts -or $Server -or $Benchmark)){throw 'Run -Quick separately'}
 if (($Benchmark -or $Profile -or $Charts -or $Replay) -and $Rows -ne 250000){throw 'Benchmark expects 250000 rows'}
 $tag="mw-soak-"+[guid]::NewGuid().ToString('N')
 $df=Get-Content Dockerfile -Raw
@@ -99,9 +101,10 @@ if(m[5])break
 console.log(js("const a=soak;return [a.peak,a.errors.slice(0,4),...[a.times,a.events].map(v=>{v.sort((a,b)=>a-b);return [v.length,v[0],v[Math.floor(v.length/2)],v[Math.floor(v.length*.95)],v.at(-1)]})]"))
 if(!js("return !!soak.done && soak.errors.length===0 && soak.n>0"))throw Error("Soak failed or timed out")
 '@
- if ($Profile -or $Charts -or $Replay){
+ if ($Profile -or $Charts -or $Replay -or $Quick){
   $probe=$probe.Substring(0,$probe.IndexOf('console.log(js('))+(Get-Content "$PSScriptRoot/MemoryProfile.js" -Raw)
   if ($Replay){$probe="process.argv.push('--replay')"+[char]10+$probe}
+  if ($Quick){$probe="process.argv.push('--quick')"+[char]10+$probe.Replace("250000",[string]$Rows).Replace("12345",$(if($Rows -eq 25000){'12345'}else{[string]$Rows}))}
   if ($Charts){$probe="process.argv.push('--charts')"+[char]10+$probe}
  }elseif ($Benchmark){
   $probe=$probe.Substring(0,$probe.IndexOf('console.log(js('))+(Get-Content "$PSScriptRoot/Chromium250k.js" -Raw)

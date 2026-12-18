@@ -88,6 +88,9 @@ pub fn save(req: &mut tiny_http::Request) -> Result<V> {
     let tmp = path(&format!("{name}.tmp"));
     fs::write(&tmp, serde_json::to_vec_pretty(&v["value"])?)?;
     fs::rename(tmp, path(name))?;
+    if key == "searches" {
+        browse::SEARCH_EPOCH.fetch_add(1, Ordering::Release);
+    }
     load()
 }
 
