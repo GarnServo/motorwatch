@@ -606,10 +606,11 @@ async function update(key,value,previous){
  render()
 }
 function edit(index){
- const alerts=view==='alerts',key=view,prev=config[key],data=structuredClone(prev)
- const items=alerts?data:data.filter_sets,adding=index==='new'
+ const alerts=view==='alerts',key=view,prev=config[key]
+ const items=alerts?prev:prev.filter_sets,adding=index==='new'
  const f=adding?{}:items[index]
- const save=()=>update(key,data,prev)
+ const save=next=>update(key,alerts?next:{...prev,filter_sets:next},prev)
+
  const schedule=config.schedule[alerts?'mailer':'scraper']
  const linked=schedule?.filter_names?.includes(f.name)||schedule?.rows?.some(r=>r.name===f.name&&(r.interval||alerts&&Object.keys(channelNames).some(k=>channels[k]?.enabled&&!r.channels.includes(k))))
  openSheet((adding?'New ':'Edit ')+(alerts?'alert rule':'search'),`<div class="grid">
@@ -625,26 +626,24 @@ function edit(index){
  <div class="grid spec-form">${vehicleFields(f.attributes)}</div></details>
  <small class="wide">Use Trade Me URL names, e.g. bmw and i8. Leave optional limits blank for any value.${linked?' To rename or delete, first save this row as Manual only with all available channels selected in Schedule.':''}</small></div>`,
  (adding||linked?'':btn('delete','Delete','','danger'))+btn('close','Cancel')+submit('Save changes'),async fd=>{
- f.attributes=readAttributes(fd)
+ const draft={...f,attributes:readAttributes(fd)}
  for(const [k,v] of fd){
  if(k.startsWith('spec-'))continue
- if(k==='name')f.name=v.trim()
- else if(k==='make')f.make=v.trim().toLowerCase()||null
+ if(k==='name')draft.name=v.trim()
+ else if(k==='make')draft.make=v.trim().toLowerCase()||null
  else if(k==='model'){
  const a=v.toLowerCase().split(',').map(x=>x.trim()).filter(Boolean)
- f.model=a.length>1?a:a[0]||null
- }else if(k==='classifieds')f[k]=v===''?null:v==='true'
- else f[k]=v===''?null:+v
+ draft.model=a.length>1?a:a[0]||null
+ }else if(k==='classifieds')draft[k]=v===''?null:v==='true'
+ else draft[k]=v===''?null:+v
  }
- if(alerts&&f.min_comps<2)throw Error('Choose at least two comparisons.')
- if(adding)items.push(f)
- try{await save()}catch(e){if(adding)items.pop();throw e}
+ if(alerts&&draft.min_comps<2)throw Error('Choose at least two comparisons.')
+ await save(adding?[...items,draft]:items.with(index,draft))
  })
  const del=$('[data-act="delete"]')
  if(del)del.onclick=async()=>{
  if(!confirm('Delete '+f.name+'? Existing listings will be kept.'))return
- items.splice(index,1)
- try{await save();dialog.close()}catch(e){items.splice(index,0,f);error(e)}
+ try{await save(items.toSpliced(index,1));dialog.close()}catch(e){error(e)}
  }
 }
 function scheduleRow(job,name){
@@ -711,7 +710,7 @@ async function run(job){
 document.addEventListener('click',e=>{
  if(e.target.closest('.skip')){e.preventDefault();$('#main').focus();return}
  if(e.target.closest('a[href^="#"]:not([data-act])'))closeMenu()
- if(!e.target.closest('nav details')&&$('nav details'))$('nav details').open=false
+ else if(!e.target.closest('nav details'))closeSettings()
  const action=e.target.closest('[data-act]')?.dataset.act
  if(!action){
  const tr=e.target.closest('tr[data-id]')
@@ -762,16 +761,35 @@ document.addEventListener('click',e=>{
  case 'clear':selectedLocation=selectedModel=low=high='';specFilter={};includeOutside=false;page=0;calculateMarkets();dialog.close();list();break
  }
 })
-window.onhashchange=()=>{dialog.close();selectedLocation=selectedModel=q=low=high='';page=0;tab=location.hash==='#saved'?'Saved':'Active';render();$('h1').focus();window.scrollTo(0,0)}
+window.onhashchange=()=>{closeMenu();dialog.close();selectedLocation=selectedModel=q=low=high='';page=0;tab=location.hash==='#saved'?'Saved':'Active';render();$('h1').focus();window.scrollTo(0,0)}
+const mainNav=$('#navigation')
+const mobileNav=matchMedia('(max-width:809px)')
 function closeMenu(){
- $('#menu').setAttribute('aria-expanded','false')
- if($('nav details'))$('nav details').open=false
+ if(mainNav.matches(':popover-open'))mainNav.hidePopover()
+ else closeSettings()
 }
-$('#menu').onclick=()=>$('#menu').setAttribute('aria-expanded',String($('#menu').getAttribute('aria-expanded')!=='true'))
+function closeSettings(){
+ const details=mainNav.querySelector('details')
+ if(details)details.open=false
+}
+function syncNavigation(){
+ closeMenu()
+ mainNav.popover=mobileNav.matches?'auto':null
+}
+mainNav.addEventListener('beforetoggle',e=>{
+ if(e.newState==='open'){
+  // Top-layer popovers are positioned relative to the document, not the header.
+  const bottom=mainNav.parentElement.getBoundingClientRect().bottom+scrollY
+  mainNav.style.setProperty('--menu-top',bottom+5+'px')
+ }else closeSettings()
+})
+mobileNav.addEventListener('change',syncNavigation)
+syncNavigation()
 document.addEventListener('keydown',e=>{
- if(e.key!=='Escape'||dialog.open)return
- if($('nav details')?.open){$('nav details').open=false;$('nav summary').focus()}
- else if($('#menu').getAttribute('aria-expanded')==='true'){closeMenu();$('#menu').focus()}
+ if(e.key!=='Escape'||dialog.open||!$('nav details[open]'))return
+ e.preventDefault()
+ $('nav details').open=false
+ $('nav summary').focus()
 })
 document.addEventListener('error',e=>{
  if(e.target.matches?.('img.thumb'))e.target.parentElement.textContent='No photo'

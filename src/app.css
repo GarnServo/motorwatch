@@ -2,6 +2,10 @@
 @font-face{font-family:Geist;src:url('/geist.woff2') format('woff2');font-weight:100 900;font-display:swap}
 :root{
  color-scheme:light dark;
+ --control-hover:color-mix(in srgb,var(--ink) 12%,var(--paper));
+ --shadow-rgb:16 13 11;
+ --backdrop:rgb(var(--shadow-rgb) / 60%);
+ --toast-shadow:rgb(var(--shadow-rgb) / 13.333%);
  --paper:#fff;--soft:#fafaf9;--wash:#efeeed;--line:#e6e4e1;--edge:#918a84;
  --ink:#1c1917;--body:#57534d;--muted:#69635d;--accent:#fe551b;
  --burnt:#ae380e;--tint:#fff3eb;--ring:#b83c0d;
@@ -29,7 +33,7 @@ button,summary,.btn,select{cursor:pointer}
 button,.btn,input,select{border-radius:999px;background:var(--paper);border:1px solid var(--edge);min-height:40px;padding:8px 15px}
 button,.btn,summary,.brand,nav a,.line,.bar,.pager,aside,header,#actions,footer,.vehicle,.scale{display:flex;align-items:center;gap:10px}
 button,.btn{justify-content:center;font-weight:500;line-height:1.35;background:var(--wash);border-color:transparent;letter-spacing:-.015em;overflow-wrap:anywhere}
-button:hover,.btn:hover{background:color-mix(in srgb,var(--ink) 12%,var(--paper));text-decoration:none}
+button:hover,.btn:hover{background:var(--control-hover);text-decoration:none}
 button:disabled{cursor:wait;opacity:.65}
 button.primary,.primary,.pager [aria-current]{background:var(--ink);color:var(--paper);padding-inline:19px}
 .primary:hover{background:var(--body)}
@@ -138,7 +142,7 @@ tr[data-id]:hover,tr:focus-within{background:var(--soft)}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
 .wide{grid-column:1/-1}
 dialog{background:var(--paper);color:var(--body);padding:0;border-radius:20px;width:min(560px,95vw);max-height:90dvh;border:1px solid var(--line)}
-dialog::backdrop{background:#100d0b99}
+dialog::backdrop{background:var(--backdrop)}
 dialog .bar{justify-content:flex-end}
 dialog .danger{margin-inline-end:auto}
 #dialog-title{flex:1}
@@ -171,7 +175,7 @@ progress{accent-color:var(--burnt);width:18%}
  aside{min-height:56px;margin-block-start:14px;padding:6px 10px 6px 16px}
  #menu{display:flex}
  nav{display:none}
- #menu[aria-expanded=true]+nav{position:absolute;top:calc(100% + 6px);left:0;right:0;padding:12px;display:grid;border-radius:18px;background:var(--paper);border:1px solid var(--edge)}
+ nav:popover-open{position:absolute;inset:var(--menu-top) 17px auto;margin:0;width:auto;max-height:calc(100dvh - var(--menu-top) - 8px);overflow:auto;color:inherit;padding:12px;display:grid;border-radius:18px;background:var(--paper);border:1px solid var(--edge)}
  nav a svg{display:block}
  nav details[open] a{position:static;width:auto;border:none!important;border-radius:20px!important;margin-inline-start:24px}
  main{padding-block-start:32px}
@@ -256,7 +260,7 @@ progress{accent-color:var(--burnt);width:18%}
  position:fixed;z-index:5;bottom:max(20px,env(safe-area-inset-bottom));right:24px;
  width:min(410px,calc(100% - 32px));display:flex;gap:12px;align-items:center;
  background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:16px;
- box-shadow:0 6px 28px #100d0b22;padding:15px 14px 15px 20px;
+ box-shadow:0 6px 28px var(--toast-shadow);padding:15px 14px 15px 20px;
 }
 #job div{min-width:0}
 #job b::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--accent);display:inline-block;margin-inline-end:9px}
@@ -306,7 +310,10 @@ progress{accent-color:var(--burnt);width:18%}
 .preferences p,.spec-form label{font-size:13px}
 #sheet .spec-form select{width:100%}
 
-#times .timing{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px 24px;align-items:center}
+#times{container:schedule / inline-size}
+#times .panel{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:24px}
+#times .block{grid-column:1/-1;min-inline-size:0}
+#times .timing{display:grid;grid-template-columns:subgrid;row-gap:12px;align-items:center}
 .timing-name{overflow-wrap:anywhere}
 .cadence,.routes,.routes label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .cadence input{border-radius:10px}
@@ -320,8 +327,7 @@ progress{accent-color:var(--burnt);width:18%}
 .routes input:checked:before{transform:translateX(14px);background:var(--paper)}
 .schedule-save{position:sticky;inset-block-end:0;background:var(--paper);border-block-start:1px solid var(--line);padding:16px 0;margin-block-start:20px}
 #feedback{font-size:14px;color:var(--muted)}
-#times{container:schedule / inline-size}
-@container schedule (max-width:802px){#times .timing{grid-template-columns:minmax(0,1fr)}.cadence label{flex:1 1 160px}.cadence input{flex:auto}.routes{gap:4px 16px}}
+@container schedule (max-width:802px){#times .panel{grid-template-columns:minmax(0,1fr)}.cadence label{flex:1 1 160px}.cadence input{flex:auto}.routes{gap:4px 16px}}
 @media(forced-colors:active){.routes input[type=checkbox]{appearance:auto}.routes input:before{display:none}}
 
 .routes label:has(:disabled),.routes input:disabled{cursor:not-allowed;color:var(--muted)}

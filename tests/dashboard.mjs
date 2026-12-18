@@ -10,15 +10,16 @@ function setup(){
   listing_id:String(i+1),title:'Car '+(i+1),price:10000+i,
   make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null
  }))
- const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'}],schedule:{},searches:{filter_sets:[]}},channels:{},deals:[],runs:[]}
+ const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:[],runs:[]}
  window.fetch=async url=>Response.json(fixtures[url.split('?')[0].slice(5)])
  Object.defineProperty(window,'localStorage',{configurable:true,value:{
   getItem:key=>key==='rowCount'?'-10':'{',
   setItem(){throw Error('Denied')}
  }})
 }
-async function verify(){
+async function verify(dark){
  const check=(ok,label)=>{if(!ok)throw Error(label)}
+ if(dark)check(matchMedia('(prefers-color-scheme: dark)').matches,'dark theme')
  const fetchDashboard=window.fetch
  await refresh()
  clearTimeout(timer)
@@ -105,6 +106,21 @@ async function verify(){
   await resize(width)
   await document.fonts.ready
   const mobile=width<=809
+  const nav=$('#navigation')
+  if(mobile){
+   check(nav.popover==='auto'&&!shown('nav'),'collapsed navigation '+width)
+   $('#menu').click()
+   check(nav.matches(':popover-open')&&shown('nav'),'popover '+width)
+   const box=nav.getBoundingClientRect(),bar=$('aside').getBoundingClientRect()
+   check(Math.abs(box.top-bar.bottom-5)<1&&Math.abs(box.width-bar.width+2)<1,'popover position '+width+' '+JSON.stringify(box))
+   $('nav summary').click()
+   check($('nav details').open,'nested menu')
+   document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}))
+   check(!$('nav details').open&&nav.matches(':popover-open'),'nested escape')
+   $('#menu').click()
+   check(!shown('nav'),'native toggle')
+   if(width===809)$('#menu').click()
+  }else check(nav.popover===null&&shown('nav')&&!shown('#menu'),'desktop navigation '+width)
   check(shown('thead')&&document.querySelectorAll('th[scope=col]').length===6,'headers')
   check(shown('thead button')!==mobile&&shown('.mobile-heading')===mobile&&shown('.mobile-sort')===mobile,'sorting '+width)
   check(document.documentElement.scrollWidth<=width,'listing overflow '+width)
@@ -123,8 +139,58 @@ async function verify(){
  for(const width of [390,1280]){
   await resize(width)
   check(document.documentElement.scrollWidth<=width,'schedule overflow '+width)
-  check(getComputedStyle($('.timing')).gridTemplateColumns.split(' ').length===(width===390?1:2),'schedule columns')
+  const columns=getComputedStyle($('#times .panel:last-of-type')).gridTemplateColumns.split(' ')
+  check(columns.length===(width===390?1:2),'schedule columns '+columns)
+  const [firstRow,secondRow]=document.querySelectorAll('.cadence')
+  check(firstRow.getBoundingClientRect().left===secondRow.getBoundingClientRect().left,'aligned schedules')
+  check(getComputedStyle($('.timing')).gridTemplateColumns.startsWith('subgrid'),'shared schedule tracks')
  }
+ await resize(390)
+ $('#menu').click()
+ const navigated=new Promise(resolve=>window.addEventListener('hashchange',resolve,{once:true}))
+ $('nav a[href="#alerts"]').click()
+ await navigated
+ check(view==='alerts'&&!shown('nav')&&document.activeElement===$('h1'),'route dismissal')
+ const previous=config.alerts
+ const writes=[]
+ window.fetch=async(url,options)=>{
+  writes.push(JSON.parse(options.body))
+  return Response.json({error:'Test rejection'},{status:409})
+ }
+ edit('0')
+ $('dialog input[name=name]').value='Updated'
+ const submitEdit=()=>$('dialog form').onsubmit({preventDefault(){},currentTarget:$('dialog form')})
+ await submitEdit()
+ check(writes[0].value[0].name==='Updated'&&previous[0].name==='Test alert'&&dialog.open,'immutable edit')
+ window.confirm=()=>true
+ await $('dialog [data-act=delete]').onclick()
+ check(writes[1].value.length===1&&writes[1].value[0].name==='Daily'&&previous.length===2,'immutable delete')
+ await close()
+ edit('new')
+ $('dialog input[name=name]').value='New'
+ await submitEdit()
+ await submitEdit()
+ check(writes[3].value.length===3&&previous.length===2,'retry without duplicate insert')
+ await close()
+ const searchesReady=new Promise(resolve=>window.addEventListener('hashchange',resolve,{once:true}))
+ location.hash='searches'
+ await searchesReady
+ const oldSearches=config.searches
+ let updated
+ window.fetch=async(url,options)=>{
+  if(url!=='/api/settings')return fetchDashboard(url)
+  if(options?.body){
+   const payload=JSON.parse(options.body)
+   check(payload.key==='searches'&&payload.previous.filter_sets.length===0,'previous searches')
+   updated={...config,searches:payload.value}
+  }
+  return Response.json(updated)
+ }
+ edit('new')
+ $('dialog input[name=name]').value='Hybrid'
+ $('dialog input[name=model]').value='A, B'
+ await submitEdit()
+ check(!dialog.open&&oldSearches.filter_sets.length===0&&config.searches.filter_sets[0].model.join()==='a,b','save search and reload')
  const car={photo:'123.jpg',title:'Test'}
  check(photo(car).includes('loading="lazy"')&&photo(car).includes('decoding="async"')
   &&photo(car,true).includes('loading="eager"')&&photo(car,false,true).includes('loading="eager"'),'images')
@@ -147,7 +213,7 @@ const report=message=>navigator.sendBeacon('/result',message)
 window.onerror=message=>report('FAIL '+message);
 (${setup})();
 </script><script>${read('app.js')}</script><script>
-(${verify})().then(()=>report('PASS'),e=>report('FAIL '+e.stack))
+(${verify})(${Boolean(process.env.TEST_DARK)}).then(()=>report('PASS'),e=>report('FAIL '+e.stack))
 </script></body>`)
 const browser=process.argv[2]||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 let finish
@@ -171,7 +237,7 @@ const server=createServer(async(req,res)=>{
 })
 server.listen(0,'127.0.0.1',()=>{
  const url='http://127.0.0.1:'+server.address().port
- const child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})
+ const child=spawn(browser,['--headless=new',...(process.env.TEST_DARK?['--force-dark-mode']:[]),'--disable-gpu','--no-first-run','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})
  const timeout=setTimeout(()=>finish('Browser test timed out'),15000)
  finish=result=>{
   clearTimeout(timeout)
