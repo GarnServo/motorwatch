@@ -43,6 +43,7 @@ fn audit_local_navigation() -> Result<()> {
         let seats:Option<String>=c.query_row("SELECT json_extract(specs,'$.Seats') FROM listings WHERE listing_id='8'",[],|r|r.get(0))?;
         eprintln!("AUDIT pass={pass} elapsed={:?} requests={} manual={n} delayed_seats={seats:?} {result}",t.elapsed(),counter.load(Ordering::Relaxed));
         assert_eq!(n,8);
+        assert_eq!(seats.as_deref(),Some("5"));
         assert_eq!(counter.load(Ordering::Relaxed),[8,8,9][pass]);
     }
     Ok(())
@@ -51,12 +52,21 @@ fn audit_local_navigation() -> Result<()> {
 #[test]
 fn audit_delayed_fields_and_empty_state()->Result<()> {
     let server=tiny_http::Server::http("127.0.0.1:18963").unwrap();
+    let mode=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let state=mode.clone();
     thread::spawn(move || {
         for req in server.incoming_requests(){
             let url=req.url();
             let body=if let Some((_,id))=url.split_once("/listing/"){
                 let delay=id.parse::<u32>().unwrap();
                 format!(r#"<tm-vehicle-basic-detail><svg aria-label="Transmission"></svg>Manual</tm-vehicle-basic-detail><script>setTimeout(()=>document.body.insertAdjacentHTML('beforeend','<tm-vehicle-basic-detail><svg aria-label="Seats"></svg>5</tm-vehicle-basic-detail>'),{delay})</script>"#)
+            }else if state.load(Ordering::Relaxed)==1{
+                "<tm-search-header-result-count>2 results</tm-search-header-result-count><a href='https://www.trademe.co.nz/a/motors/cars/bmw/i8/listing/123'>2017 BMW i8<br>41,000 km<br>Asking price $62,000</a>".to_owned()
+            }else if state.load(Ordering::Relaxed)==3{
+                "<tm-search-header-result-count>0 results</tm-search-header-result-count><a href='https://www.trademe.co.nz/a/motors/cars/bmw/i8/listing/123'>2017 BMW i8<br>41,000 km<br>Asking price $62,000</a>".to_owned()
+            }else if state.load(Ordering::Relaxed)>=2{
+                if state.load(Ordering::Relaxed)==2{state.store(3,Ordering::Relaxed);}
+                "<tm-search-header-result-count>0 results</tm-search-header-result-count>".to_owned()
             }else{
                 r#"<tm-search-header-result-count>0 results</tm-search-header-result-count><script>setTimeout(()=>{document.querySelector('tm-search-header-result-count').innerText='1 result';document.body.insertAdjacentHTML('beforeend',"<a href='https://www.trademe.co.nz/a/motors/cars/bmw/i8/listing/123'>2017 BMW i8<br>41,000 km<br>Asking price $62,000</a>")},3000)</script>"#.to_string()
             };
@@ -80,11 +90,19 @@ fn audit_delayed_fields_and_empty_state()->Result<()> {
     init(&c)?;
     c.execute("INSERT INTO listings(listing_id,make,model,year,price) VALUES('123','bmw','i8',2017,62000)",[])?;
     let filter=Filter{make:Some("BMW".into()),model:json!("i8"),..Default::default()};
-    let msg=collect(&mut c,vec![filter],1)?;
+    let msg=collect(&mut c,vec![filter.clone()],1)?;
     let active:i64=c.query_row("SELECT count(*) FROM listings WHERE expired_at IS NULL",[],|r|r.get(0))?;
     eprintln!("AUDIT temporary_zero active={active} result={msg} missed={missed}");
     if std::env::var("AUDIT_STRICT").as_deref()==Ok("1"){
         assert_eq!((missed,active),(0,1),"delayed fields missed or active listing closed");
+    }
+    c.execute("INSERT INTO listings(listing_id,make,model,year,price) VALUES('456','bmw','i8',2017,70000)",[])?;
+    for (step,expected) in [(1,2),(2,2),(4,0)]{
+        mode.store(step,Ordering::Relaxed);
+        let result=collect(&mut c,vec![filter.clone()],1)?;
+        let active:i64=c.query_row("SELECT count(*) FROM listings WHERE expired_at IS NULL",[],|r|r.get(0))?;
+        eprintln!("AUDIT coverage step={step} active={active} {result}");
+        assert_eq!(active,expected);
     }
     Ok(())
 }

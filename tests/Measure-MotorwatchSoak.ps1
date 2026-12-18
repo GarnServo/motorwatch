@@ -1,0 +1,105 @@
+# PowerShell 7, Node 20+ and Docker Desktop. Run in the Motorwatch root.
+# No host ports or host volumes. The runtime is disconnected from external networks.
+param([ValidateRange(1000,250000)][int]$Rows=250000,[ValidateRange(1,480)][int]$Minutes=60,[switch]$Benchmark)
+$ErrorActionPreference='Stop'
+if ($Benchmark -and $Rows -ne 250000){throw 'Benchmark expects 250000 rows'}
+$tag="mw-soak-"+[guid]::NewGuid().ToString('N')
+$df=Get-Content Dockerfile -Raw
+$helper=@'
+fn main(){
+ let db=rusqlite::Connection::open("/data/motorwatch.db").unwrap();
+ for sql in std::env::args().skip(1){
+ if sql.starts_with("EXPLAIN"){let mut s=db.prepare(&sql).unwrap();for row in s.query_map([],|row|row.get::<_,String>(3)).unwrap(){println!("{}",row.unwrap())}}
+ else {db.execute_batch(&sql).unwrap()}
+ }
+}
+'@
+$df=$df.Replace('FROM debian:',"RUN --mount=type=cache,target=/work/target --mount=type=cache,target=/usr/local/cargo/registry mkdir -p src/bin && echo '$($helper.Replace([char]10,[char]32))' > src/bin/sql.rs && cargo build --locked --release --bin sql -j 3 && cp target/release/sql /sql`nFROM debian:").Replace('ENTRYPOINT','COPY --from=build /sql /usr/local/bin/'+[char]10+'ENTRYPOINT')
+
+$df | docker build -t $tag -f - .
+if ($LASTEXITCODE){throw 'Build failed'}
+try{
+ $id=docker run --rm --init --network none --shm-size=512m -d $tag
+ if ($LASTEXITCODE){throw 'Container startup failed'}
+ Start-Sleep -Seconds 1
+ $sql=@'
+WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<10000)
+INSERT INTO listings(listing_id,title,price,kilometres,year,make,model,url,date_scraped,location,specs,listed_as)
+SELECT i,'BMW Example '||i,10000+((i*7919)%10001),10000+i,2019,'BMW','Model'||(i%20),'https://www.trademe.co.nz/a/motors/cars/bmw/example/listing/'||i,datetime('now'),'Auckland',json_object('Transmission','Manual','Body style','Sedan','Fuel type','Petrol'),'classifieds' FROM ids;
+'@
+ $sql=$sql.Replace("i<10000","i<$Rows")
+ docker exec $id sql $sql
+ if ($LASTEXITCODE){throw 'Seeding failed'}
+ docker exec -d $id chromedriver --port=9515
+ Start-Sleep -Seconds 1
+ $probe=@'
+const run=require("child_process").execFileSync
+function req(path,data){
+const body=data?JSON.stringify(data):''
+const raw=run('docker',['exec','-i','mw-active-stress3','bash','-c','exec 3<>/dev/tcp/127.0.0.1/9515; cat >&3; while IFS= read -r line <&3; do if [[ $line == Content-Length:* ]]; then len=${line//[^0-9]/}; fi; if (( ${#line} <= 1 )); then break; fi; done; head -c "$len" <&3'],{input:(data?'POST':'GET')+' /session'+path+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: '+Buffer.byteLength(body)+'\r\n\r\n'+body}).toString()
+const val=JSON.parse(raw).value
+if(val?.error)throw Error(val.message)
+return val}
+const s=req('',{capabilities:{alwaysMatch:{browserName:"chrome","goog:chromeOptions":{binary:"/usr/lib/chromium/chromium-headless-shell",args:["--no-sandbox","--disable-dev-shm-usage","--disable-background-networking","--enable-precise-memory-info"]}}}})
+console.log(s.sessionId)
+const path='/'+s.sessionId
+req(path+'/url',{url:"http://127.0.0.1:5000/"})
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,12000)
+const js=script=>req(path+'/execute/sync',{script,args:[]})
+console.log(js(`if(listingTotal!==DATA_ROWS)throw Error('not ready '+listingTotal)
+performance.setResourceTimingBufferSize(300)
+window.soak={t:performance.now(),n:0,errors:[],times:[],events:[],peak:0}
+const a=window.soak;addEventListener("unhandledrejection",e=>a.errors.push(String(e.reason)));addEventListener('error',e=>a.errors.push(e.message))
+async function cycle(){
+ try{
+ const t=performance.now()
+ await refresh()
+ if(listingTotal!==DATA_ROWS||new Set([...document.querySelectorAll('tbody tr')].map(r=>r.dataset.id)).size!==size)throw Error('incomplete')
+ a.times.push(Math.round(performance.now()-t))
+ const x=performance.now()
+ q='BMW Example 1';page=0;await results();document.body.offsetHeight
+ q='';page=a.n%Math.ceil(DATA_ROWS/size);await results();document.body.offsetHeight
+ await listingFilters();if(!dialog.open)throw Error('filter failed');dialog.close();
+ if(document.querySelector('#notice').textContent)throw Error(document.querySelector('#notice').textContent)
+ a.events.push(Math.round(performance.now()-x))
+ a.n++
+ a.peak=Math.max(a.peak,performance.memory.usedJSHeapSize)
+ performance.clearResourceTimings()
+ }catch(e){a.errors.push(String(e))}
+ if(performance.now()-a.t<720000)setTimeout(cycle,2500)
+ else a.done=true
+}
+setTimeout(cycle,1000)
+return [listingTotal,performance.getEntriesByName('dashboard')[0].duration,document.querySelectorAll('*').length]`))
+req(path+'/goog/cdp/execute',{cmd:'HeapProfiler.collectGarbage',params:{}})
+console.log('seconds, cycles, errors, JS bytes, elements, done / process high-water KiB, RSS KiB, threads, file descriptors, cgroup bytes')
+const start=Date.now()
+for(let i=0;i<Math.ceil(720000/30000)*2+10;i++){
+const wait=start+i*30000-Date.now()
+if(wait>0)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,wait)
+if(i%10===0||js('return !!soak.done'))req(path+'/goog/cdp/execute',{cmd:'HeapProfiler.collectGarbage',params:{}})
+const m=js("const a=window.soak;return [Math.round((performance.now()-a.t)/1000),a.n,a.errors.length,performance.memory.usedJSHeapSize,document.querySelectorAll('*').length,a.done]")
+const p=run("docker",["exec","mw-active-stress3","bash","-c","for t in /proc/[0-9]*;do if grep -qx motors $t/comm;then grep -E 'VmRSS|VmHWM|Threads' $t/status;ls $t/fd | wc -l;fi;done;cat /sys/fs/cgroup/memory.current"]).toString().match(/[0-9]+/g)
+console.log('sample',JSON.stringify([m,p]))
+if(m[5])break
+}
+console.log(js("const a=soak;return [a.peak,a.errors.slice(0,4),...[a.times,a.events].map(v=>{v.sort((a,b)=>a-b);return [v.length,v[0],v[Math.floor(v.length/2)],v[Math.floor(v.length*.95)],v.at(-1)]})]"))
+if(!js("return !!soak.done && soak.errors.length===0 && soak.n>0"))throw Error("Soak failed or timed out")
+'@
+ if ($Benchmark){
+  $probe=$probe.Substring(0,$probe.IndexOf('console.log(js('))+(Get-Content "$PSScriptRoot/Chromium250k.js" -Raw)
+ }
+ $probe.Replace('mw-active-stress3',$id).Replace('DATA_ROWS',[string]$Rows).Replace('720000',[string]($Minutes*60000)) | node
+ if ($LASTEXITCODE){throw 'Browser checks failed'}
+} finally {
+ if ($id){
+  docker stop -t 2 $id
+  # Docker may return from stop before --rm finishes releasing the image.
+  for ($i=0; $i -lt 40; $i++){
+   if (!(docker container ls -aq --filter "id=$id")){break}
+   Start-Sleep -Milliseconds 250
+  }
+ }
+ docker image rm $tag
+ if ($LASTEXITCODE){throw "Could not remove temporary image $tag"}
+}

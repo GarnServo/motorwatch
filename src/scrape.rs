@@ -585,7 +585,15 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
             }
             if terminal && consistent && total == Some(ids.len() as u64) {
                 // Independently confirm an empty search before using it to expire history.
-                if !ids.is_empty() || browser.page(&search(&f, model, 1)?)?["total"] == 0 {
+                let verified = if ids.is_empty() {
+                    let check = browser.page(&search(&f, model, 1)?)?;
+                    check["total"] == 0
+                        && check["next"] != true
+                        && check["cards"].as_array().is_some_and(Vec::is_empty)
+                } else {
+                    true
+                };
+                if verified {
                     scopes.push((f.clone(), model.to_owned()));
                 }
             }
