@@ -1,0 +1,35 @@
+name: Motorwatch checks
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust quality and regression tests
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo test --locked --release
+      - name: Dashboard fixtures
+        run: |
+          for script in src/*.js tests/*.mjs; do node --check "$script"; done
+          node tests/dashboard.mjs google-chrome
+          TEST_DARK=1 node tests/dashboard.mjs google-chrome
+      - name: Deployment, recovery and inventory
+        run: |
+          node tests/deployment.mjs
+          cargo tree --locked --prefix none --no-dedupe | sort -u > target/review/rust.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-image-inventory
+          path: target/review/
+          if-no-files-found: error
+          retention-days: 14

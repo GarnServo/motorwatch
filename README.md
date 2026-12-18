@@ -89,6 +89,14 @@ Motorwatch can reuse vehicle details for seven days when price and mileage stay 
 
 **Back up the data directory and the key volume before removing volumes or changing the Compose project name.** Stop Motorwatch with `docker compose stop` before copying the database. Store the key backup separately. Start the service again with `docker compose start`.
 
+### Back up and restore a Docker installation
+
+1. Run `docker compose stop motorwatch`. Keep the Compose project name and record the image version with the backup.
+2. Copy the entire stopped `data/` directory, including SQLite sidecar files if present. In Docker Desktop, locate the volume mounted at `/keys` on this project's Motorwatch container and export it separately. Protect both backups and keep the key archive in separate encrypted storage. Restart with `docker compose start motorwatch`.
+3. For a recovery rehearsal, use a separate project directory and a fresh project name. Keep the original backups intact. Restore the data copy into its own `data/` directory. Run `docker compose create motorwatch` there to create the new volume without starting the server. Import the matching key archive into that new volume. Verify the application user owns the restored files and `master.key` has mode 0600.
+4. Keep the rehearsal offline to prevent scheduled deliveries. With the regular instance stopped to free port 5000, run `docker compose start motorwatch`. Check the listings, saved searches and configured channel indicators locally. If decryption fails, stop the rehearsal and check the backup pair. Preserve both files. Never replace the key to recover an existing store.
+5. For a real recovery, retain the previous installation until verification succeeds. Reconnect only the intended instance after checking its schedules. Browser bookmarks require separate browser backups.
+
 ## Troubleshooting
 
 | Symptom | What to check |
@@ -110,6 +118,14 @@ docker run --rm --init motorwatch-check --smoke
 The smoke test prints `Browser to SQLite passed` on success. To deploy local changes, run `docker compose up -d --build`.
 
 For native development, install stable Rust, a C compiler, Chrome or Chromium, and a matching ChromeDriver on your path. Run `cargo test --locked` and `cargo run --release --locked`. Native runs use the host timezone and default to `data/` and `.motorwatch/`. Set `DATA_DIR` and `KEY_DIR` to separate development directories if you also use Docker.
+
+### Deployment checks and maintenance
+
+Run `node tests/deployment.mjs` from the repository root with Node.js and Docker Compose installed. The build may download dependencies. Tests use disposable offline containers without host data mounts or published ports. The restricted run exercises a read-only root, dropped capabilities and no new privileges. These settings apply only to the test container.
+
+The command saves the local image ID, Git revision, lockfile hash, Cargo lockfile and Debian package inventory under `target/review/`. Use a clean checkout for release records. The image ID identifies the tested local build. Record the published registry digest separately if distributing an image.
+
+The GitHub workflow also runs Rust tests, Clippy, formatting and dashboard fixtures in both themes. It adds a Rust dependency list to the inventory and retains the report for 14 days. Review weekly Dependabot proposals individually. Check the inventory and test results before merging. Keep the previous image and matching backup available until the new build is verified.
 
 ## Contributing
 
