@@ -10,7 +10,7 @@ function setup(){
   listing_id:String(i+1),title:'Car '+(i+1),price:10000+i,
   make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null
  }))
- const fixtures={listings,settings:{schedule:{},searches:{filter_sets:[]}},channels:{},deals:[],runs:[]}
+ const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'}],schedule:{},searches:{filter_sets:[]}},channels:{},deals:[],runs:[]}
  window.fetch=async url=>Response.json(fixtures[url.split('?')[0].slice(5)])
  Object.defineProperty(window,'localStorage',{configurable:true,value:{
   getItem:key=>key==='rowCount'?'-10':'{',
@@ -18,9 +18,18 @@ function setup(){
  }})
 }
 async function verify(){
+ const check=(ok,label)=>{if(!ok)throw Error(label)}
+ const fetchDashboard=window.fetch
  await refresh()
  clearTimeout(timer)
- const check=(ok,label)=>{if(!ok)throw Error(label)}
+ window.fetch=async()=>{throw new TypeError('Failed to fetch')}
+ config=null
+ await refresh().catch(error)
+ check($('#notice [data-act="retry"]')&&$('#health').textContent==='Disconnected','startup error')
+ window.fetch=fetchDashboard
+ $('#notice button').click()
+ await refresh()
+ check(!$('#notice').textContent&&$('tbody'),'retry')
  const ids=()=>Array.from($('tbody').rows,tr=>Number(tr.dataset.id))
  const change=(selector,value)=>{
   const el=$(selector)
@@ -71,6 +80,51 @@ async function verify(){
  const retained=$('tbody').rows[1]
  $('tbody .bookmark button').click()
  check($('tbody tr')===retained&&ids().length===9,'saved row reuse')
+ check(document.activeElement===$('tbody .bookmark button'),'focus after removal')
+ const close=async()=>{
+  const closed=new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}))
+  dialog.close()
+  await closed
+ }
+ const opener=$('.title')
+ opener.focus()
+ opener.click()
+ check(document.activeElement===$('#dialog-title')&&$('dialog time'),'vehicle focus and time')
+ $('dialog [data-act^="save:"]').click()
+ await close()
+ check(document.activeElement===$('.title'),'focus after dialog removal')
+ change('#statusFilter','Active')
+ check($('tbody time').dateTime==='2025-01-01T00:00:00.000Z','machine-readable date')
+ const resize=async width=>{
+  frameElement.width=width
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+  check(innerWidth===width,'frame width '+width)
+ }
+ const shown=selector=>getComputedStyle($(selector)).display!=='none'
+ for(const width of [320,390,480,809,810,1280]){
+  await resize(width)
+  await document.fonts.ready
+  const mobile=width<=809
+  check(shown('thead')&&document.querySelectorAll('th[scope=col]').length===6,'headers')
+  check(shown('thead button')!==mobile&&shown('.mobile-heading')===mobile&&shown('.mobile-sort')===mobile,'sorting '+width)
+  check(document.documentElement.scrollWidth<=width,'listing overflow '+width)
+  const filter=$('[data-act="filter"]')
+  filter.focus()
+  filter.click()
+  check(document.activeElement===$('dialog select[name=model]'),'filter focus')
+  check($('fieldset.price-range input')&&dialog.scrollWidth<=dialog.clientWidth,'price controls '+width)
+  const columns=getComputedStyle($('dialog .grid')).gridTemplateColumns.split(' ').length
+  check(columns===(width<=480?1:2),'filter columns '+width)
+  await close()
+  check(document.activeElement===filter,'filter return focus')
+ }
+ settings()
+ check($('fieldset.routes legend').textContent.includes('Test alert'),'channel grouping')
+ for(const width of [390,1280]){
+  await resize(width)
+  check(document.documentElement.scrollWidth<=width,'schedule overflow '+width)
+  check(getComputedStyle($('.timing')).gridTemplateColumns.split(' ').length===(width===390?1:2),'schedule columns')
+ }
  const car={photo:'123.jpg',title:'Test'}
  check(photo(car).includes('loading="lazy"')&&photo(car).includes('decoding="async"')
   &&photo(car,true).includes('loading="eager"')&&photo(car,false,true).includes('loading="eager"'),'images')
@@ -88,7 +142,7 @@ async function verify(){
 const read=name=>readFileSync(new URL('../src/'+name,import.meta.url),'utf8')
 const dir=mkdtempSync(join(tmpdir(),'motorwatch-test-'))
 const html=read('index.html').replace(/<link [^>]+>/g,'').replace('<script defer src="/app.js"></script>','')
-const page=html.replace('</body>',()=>`<script>
+const page=html.replace('</head>',()=>`<style>${read('app.css')}</style></head>`).replace('</body>',()=>`<script>
 const report=message=>navigator.sendBeacon('/result',message)
 window.onerror=message=>report('FAIL '+message);
 (${setup})();
@@ -98,7 +152,14 @@ window.onerror=message=>report('FAIL '+message);
 const browser=process.argv[2]||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 let finish
 const server=createServer(async(req,res)=>{
- if(req.url==='/'&&req.method==='GET'){
+ if(req.url==='/'){
+  res.writeHead(200,{'Content-Type':'text/html'})
+  res.end('<iframe src="/dashboard" width="1280" height="800"></iframe>')
+ }else if(req.url==='/inter.woff2'||req.url==='/geist.woff2'){
+  const font=req.url==='/inter.woff2'?'inter':'geist-mono'
+  res.writeHead(200,{'Content-Type':'font/woff2'})
+  res.end(readFileSync(new URL(`../src/fonts/${font}/files/${font}-latin-wght-normal.woff2`,import.meta.url)))
+ }else if(req.url==='/dashboard'){
   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'})
   res.end(page)
  }else if(req.url==='/result'&&req.method==='POST'){

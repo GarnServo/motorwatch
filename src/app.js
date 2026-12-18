@@ -8,11 +8,14 @@ const dateNZ=new Intl.DateTimeFormat('en-NZ',dateOptions)
 const dateTimeNZ=new Intl.DateTimeFormat('en-NZ',{...dateOptions,hour:'2-digit',minute:'2-digit'})
 const num=n=>n==null?'—':numbersNZ.format(n)
 const money=n=>n?'$'+num(n):'—'
-function date(v,time=false){
+function date(v,time=false,markup=false){
  if(!v)return '—'
  const value=new Date(v)
- return Number.isNaN(value.getTime())?'Invalid Date':(time?dateTimeNZ:dateNZ).format(value)
+ if(Number.isNaN(value.getTime()))return 'Invalid Date'
+ const label=(time?dateTimeNZ:dateNZ).format(value)
+ return markup?`<time datetime="${value.toISOString()}">${esc(label)}</time>`:label
 }
+const timestamp=(value,time)=>date(value,time,true)
 const paths={
  listings:'M3 6h18M3 12h18M3 18h18',
  saved:'M6 3h12v18l-6-4-6 4z',
@@ -203,8 +206,8 @@ function render(){
  busy=runs.some(r=>r.result==='running')
  $('h1').textContent=pages[view]
  const last=runs.find(r=>r.job==='scraper')
- $('#subtitle').textContent={
- listings:last?(last.result.startsWith('Error')?'Search failed · ':last.result==='running'?'Searching · ':'Last search · ')+date(last.started,true):'Trade Me Motors · Prices in NZD',
+ $('#subtitle').innerHTML={
+ listings:last?(last.result.startsWith('Error')?'Search failed · ':last.result==='running'?'Searching · ':'Last search · ')+timestamp(last.started,true):'Trade Me Motors · Prices in NZD',
  alerts:'Review matching deals before sending notifications.',
  searches:'Choose which vehicles to collect from Trade Me.',activity:'The last 20 search and notification runs.',settings:'Pacific/Auckland · Search and digest schedules.',channels:'Manage delivery channels and test each connection.'}[view]
  $('#actions').innerHTML={
@@ -217,7 +220,7 @@ function render(){
  if(view==='settings')settings()
  if(view==='channels')channelPage()
  status()
- if(view==='activity')content.innerHTML='<div class="panel">'+(runs.map(r=>`<div class="block"><div class="line"><h3>${r.job==='scraper'?'Vehicle search':r.job==='mailer'?'Deal notifications':esc(r.job)}</h3><small>${date(r.started,true)}</small></div><p>${esc(r.result)}</p></div>`).join('')||empty('No jobs yet.'))+'</div>'
+ if(view==='activity')content.innerHTML='<div class="panel">'+(runs.map(r=>`<div class="block"><div class="line"><h3>${r.job==='scraper'?'Vehicle search':r.job==='mailer'?'Deal notifications':esc(r.job)}</h3><small>${timestamp(r.started,true)}</small></div><p>${esc(r.result)}</p></div>`).join('')||empty('No jobs yet.'))+'</div>'
 }
 const empty=t=>'<div class="empty">'+t+'</div>'
 let specFilter={},includeOutside=false
@@ -339,15 +342,15 @@ function market(rows){
 function row(c,first){
  const id=esc(c.listing_id),deal=dealIds.has(c.listing_id)
  const specs=[c.specs?.Transmission,c.fuel,c.engine].filter(Boolean).join(' · ')
- return `<tr data-id="${id}">
- <td class="name"><div class="vehicle"><div class="picture">${photo(c,false,first)||'<span>No photo</span>'}</div>
+ return `<tr role="row" data-id="${id}">
+ <td role="cell" class="name"><div class="vehicle"><div class="picture">${photo(c,false,first)||'<span>No photo</span>'}</div>
  <div><button class="title" type="button" data-act="car:${id}" aria-label="View ${esc(c.title)}, listing ${id}">${esc(c.title||'Untitled listing')}</button>
  <small>${esc(specs||'#'+c.listing_id)}</small>${deal?'<a class="match" href="#alerts">Alert ready '+icon('open')+'</a>':''}</div></div></td>
- <td class="cost"><b>${c.price?money(c.price):'—'}</b>${comparison(c)}</td>
- <td class="distance"><span class="mobile">Odometer</span>${c.kilometres==null?'—':num(c.kilometres)+' km'}</td>
- <td class="place"><span class="mobile">Location</span>${esc(c.location||'—')}</td>
- <td class="seen"><span class="mobile">First seen</span>${date(c.date_scraped)}</td>
- <td class="bookmark">${mark(c.listing_id)}</td></tr>`
+ <td role="cell" class="cost"><b>${c.price?money(c.price):'—'}</b>${comparison(c)}</td>
+ <td role="cell" class="distance"><span class="mobile" aria-hidden="true">Odometer</span>${c.kilometres==null?'—':num(c.kilometres)+' km'}</td>
+ <td role="cell" class="place"><span class="mobile" aria-hidden="true">Location</span>${esc(c.location||'—')}</td>
+ <td role="cell" class="seen"><span class="mobile" aria-hidden="true">First seen</span>${timestamp(c.date_scraped)}</td>
+ <td role="cell" class="bookmark">${mark(c.listing_id)}</td></tr>`
 }
 function filteredCars(){
  const term=q.trim().toLowerCase()
@@ -399,15 +402,15 @@ function results(){
  function heading(cls,key,label,secondary,caption){
  const active=[key,secondary].includes(sort)
  const control=(k,text)=>`<button type="button" data-act="sort:${k}" aria-label="Sort by ${text} ${sort===k&&dir===1?'descending':'ascending'}">${text}<span aria-hidden="true">${sort===k?(dir===1?'↑':'↓'):'↕'}</span></button>`
- return `<th scope="col" class="${cls}" ${active?'aria-sort="'+(dir===1?'ascending':'descending')+'"':''}>${control(key,label)}${secondary?control(secondary,caption):''}</th>`
+ return `<th role="columnheader" scope="col" class="${cls}" ${active?'aria-sort="'+(dir===1?'ascending':'descending')+'"':''}><span class="mobile-heading">${label}${secondary?` · ${caption}`:''}</span>${control(key,label)}${secondary?control(secondary,caption):''}</th>`
  }
  if(!output.querySelector('table')){
-  output.innerHTML='<table><caption class="sr">Vehicle prices in NZ dollars compared to each active model median</caption><thead></thead><tbody></tbody></table><div class="pager"></div>'
+  output.innerHTML='<table role="table"><caption class="sr">Vehicle prices in NZ dollars compared to each active model median</caption><thead role="rowgroup"></thead><tbody role="rowgroup"></tbody></table><div class="pager"></div>'
  }
  const head=output.querySelector('thead')
  const order=sort+':'+dir
  if(head.dataset.order!==order){
-  head.innerHTML=`<tr>${heading('','year','Vehicle · Year')}${heading('cost','price','Price · NZD','delta','vs median')}${heading('distance','kilometres','Odometer')}<th scope="col" class="place">Location</th>${heading('seen','date_scraped','First seen')}<th scope="col" class="bookmark"><span class="sr">Save</span></th></tr>`
+  head.innerHTML=`<tr role="row">${heading('','year','Vehicle · Year')}${heading('cost','price','Price · NZD','delta','vs median')}${heading('distance','kilometres','Odometer')}<th role="columnheader" scope="col" class="place">Location</th>${heading('seen','date_scraped','First seen')}<th role="columnheader" scope="col" class="bookmark"><span class="sr">Save</span></th></tr>`
   head.dataset.order=order
  }
  updateRows(output.querySelector('tbody'),rows.slice(start,start+size))
@@ -448,8 +451,12 @@ function updatePager(pager,start,total,count,numbers){
  ${count>1?numbers.map((n,i)=>(i&&n>numbers[i-1]+1?'…':'')+`<button aria-label="Page ${n+1}" ${page===n?'aria-current="page"':''} data-act="page:${n}">${n+1}</button>`).join(''):''}`
  $('#size').onchange=e=>{size=+e.target.value;persist('rowCount',size);page=0;results();$('#size').focus()}
 }
+function listingFocus(index,selector){
+ const rows=document.querySelectorAll('#results tbody tr')
+ return rows[Math.min(index,rows.length-1)]?.querySelector(selector)||$('#statusFilter')||$('h1')
+}
 function openSheet(title,body,actions='',submit){
- $('#sheet').innerHTML=`<div class="block line"><h2 id="dialog-title">${esc(title)}</h2><button class="icon" aria-label="Close" data-act="close">${icon('close')}</button></div>
+ $('#sheet').innerHTML=`<div class="block line"><h2 id="dialog-title" tabindex="-1">${esc(title)}</h2><button class="icon" aria-label="Close" data-act="close">${icon('close')}</button></div>
  <form><div class="block">${body}</div><div class="error" role="alert"></div><div class="bar">${actions}</div></form>`
  let formBusy=false
  $('dialog form').onsubmit=async e=>{
@@ -459,9 +466,25 @@ function openSheet(title,body,actions='',submit){
  formBusy=true
  try{await submit(new FormData(form));dialog.close()}catch(err){error(err)}finally{formBusy=false}
  }
- if(!dialog.open)dialog.showModal()
+ const initial=[...dialog.querySelectorAll('form .block :is(input:not([type=hidden]),select,textarea):enabled')]
+  .find(field=>!field.hidden&&!field.closest('details:not([open]),[hidden]'))||
+  (submit?$('#sheet .icon'):$('#dialog-title'))
+ initial.autofocus=true
+ if(!dialog.open){
+  const trigger=document.activeElement
+  const index=trigger.closest('tr')?.sectionRowIndex
+  const action=trigger.dataset.act
+  dialog.addEventListener('close',()=>{
+   // A removed opener can leave focus inside the closed dialog.
+   if(dialog.open||trigger.isConnected||(document.activeElement!==document.body&&!dialog.contains(document.activeElement)))return
+   const replacement=action&&$('main').querySelector('[data-act="'+CSS.escape(action)+'"]')
+   const fallback=index==null?$('h1'):listingFocus(index,'.title')
+   ;(replacement||fallback).focus()
+  },{once:true})
+  dialog.showModal()
+ }
  dialog.scrollTop=0
- $('#sheet .icon').focus()
+ initial.focus({preventScroll:true})
 }
 function listingFilters(){
  // Leave the final tick for an open upper bound, even for a very expensive listing.
@@ -474,14 +497,15 @@ function listingFilters(){
  openSheet('Listing filters',`<div class="grid">
  <label>Model<select name="model"><option value="">All models</option>${[...models].sort().map(([v,label])=>`<option value="${esc(v)}" ${v===selectedModel?'selected':''}>${esc(label)}</option>`).join('')}</select></label>
  <label>Location<select name="location"><option value="">All locations</option>${locations.map(v=>`<option ${v===selectedLocation?'selected':''}>${esc(v)}</option>`).join('')}</select></label></div>
- <h3 class="filter-section">Price range</h3><div class="bounds">
+ <h3 class="filter-section" id="price-range">Price range</h3>
+ <fieldset class="price-range" aria-labelledby="price-range"><div class="bounds">
  <label for="floor">Minimum · NZD<strong id="lower"></strong></label>
  <label for="ceiling">Maximum · NZD<strong id="upper"></strong></label></div>
  <div class="sliders">
  <div class="rail"><div></div></div>
  <input type="range" min="0" max="${last}" step="${step}" id="floor" value="${+low}">
  <input type="range" min="0" max="${last}" step="${step}" id="ceiling" value="${+high||last}">
- </div><div class="scale"><small>$0</small><small>Unlimited</small></div>
+ </div><div class="scale"><small>$0</small><small>Unlimited</small></div></fieldset>
  <details class="preferences filter-section" ${Object.keys(specFilter).length||includeOutside?'open':''}><summary>Vehicle specifications</summary>
  <p>Specifications also filter market medians. Vehicles missing a required detail are excluded.</p>
  <div class="grid spec-form">${vehicleFields(specFilter,true)}</div>
@@ -540,8 +564,8 @@ function vehicleDetails(c){
   ['Registration expires',null],['WoF expires',null]
  ])
  for(const [key,value] of Object.entries(specs))fields.set(key,value)
- const cells=items=>[...items].map(([label,value])=>`<div><dt>${esc(label)}</dt><dd>${value?esc(value):'<span>Not listed</span>'}</dd></div>`).join('')
- const listing=[['Location',c.location],['Type',c.listed_as==='auctions'?'Auction':c.listed_as==='classifieds'?'Classified':null],['Status',c.expired_at?'Expired':'Active'],['First seen',date(c.date_scraped,true)],['Last seen',date(c.last_seen||c.date_scraped,true)]]
+ const cells=items=>[...items].map(([label,value,isTime])=>`<div><dt>${esc(label)}</dt><dd>${isTime?timestamp(value,true):value?esc(value):'<span>Not listed</span>'}</dd></div>`).join('')
+ const listing=[['Location',c.location],['Type',c.listed_as==='auctions'?'Auction':c.listed_as==='classifieds'?'Classified':null],['Status',c.expired_at?'Expired':'Active'],['First seen',c.date_scraped,true],['Last seen',c.last_seen||c.date_scraped,true]]
  return `<h3>Vehicle details</h3><dl class="specifications">${cells(fields)}</dl>
  <h3>Listing history</h3><dl class="specifications">${cells(listing)}</dl>`
 }
@@ -642,10 +666,10 @@ function settings(){
  <div class="timing-name"><h3 id="rule${i}">${esc(f.name)}</h3><small>${esc([f.make,f.model,describe(f.attributes),f.max_price&&'Up to '+money(f.max_price)].filter(Boolean).join(' · ')||'All vehicles')}</small></div>
  <div class="cadence"><label><span class="sr">Frequency for ${esc(f.name)}</span><select name="freq${i}">${options.map(([n,label])=>`<option value="${n}" ${r.interval===n?'selected':''}>${label}</option>`).join('')}</select></label>
  <input type="time" name="time${i}" aria-label="Daily time for ${esc(f.name)}" value="${clock(r)}" required ${r.interval===1440?'':'disabled hidden'}></div>
- ${job==='mailer'?`<div class="routes">${Object.entries(channelNames).map(([k,label])=>{
+ ${job==='mailer'?`<fieldset class="routes"><legend class="sr">Delivery channels for ${esc(f.name)}</legend>${Object.entries(channelNames).map(([k,label])=>{
  const active=channels[k]?.configured&&channels[k].enabled
  return `<label><input type="checkbox" role="switch" name="via${i}" value="${k}" ${active?(r.channels.includes(k)?'checked':''):'disabled'}>${label}${active?'':' <small>Inactive</small>'}</label>`
- }).join('')}</div>`:''}</div>`
+ }).join('')}</fieldset>`:''}</div>`
  }).join('')||`<div class="block"><a class="btn" href="#${job==='scraper'?'searches':'alerts'}">${job==='scraper'?'Manage searches':'Manage alert rules'}</a></div>`}</section>`
  }
  content.innerHTML='<form id="times">'+
@@ -705,6 +729,7 @@ document.addEventListener('click',e=>{
  case 'close':dialog.close();break
  case 'car':vehicle(v);break
  case 'save':
+ const rowIndex=e.target.closest('tr')?.sectionRowIndex
  lastResults=null
  saved.has(v)?saved.delete(v):saved.add(v)
  persist('motorwatch.saved',[...saved])
@@ -718,7 +743,8 @@ document.addEventListener('click',e=>{
   else $('#statusFilter option[value="Saved"]').textContent='Saved · '+filteredCars().filter(c=>saved.has(c.listing_id)).length
  }
  const focusTarget=[...(dialog.open?dialog:content).querySelectorAll('[data-act^="save:"]')].find(b=>b.dataset.act===action)
- ;(focusTarget||$('.search input'))?.focus({preventScroll:true})
+ if(focusTarget)focusTarget.focus({preventScroll:true})
+ else listingFocus(rowIndex,'.bookmark button').focus()
  break
  case 'tab':tab=v;page=0;results();$('#statusFilter').focus({preventScroll:true});break
  case 'page':page=+v;results();$('.title')?.focus();break
@@ -751,11 +777,10 @@ document.addEventListener('error',e=>{
  if(e.target.matches?.('img.thumb'))e.target.parentElement.textContent='No photo'
  if(e.target.matches?.('img.hero'))e.target.remove()
 },true)
-refresh().catch(error).finally(()=>checkSoon(3000))
 function historyLinks(c){
  const related=[...(relatedById.get(c)||[])]
  if(!related.length)return ''
- return '<div class="history"><h3>Likely relistings</h3><p>Matched by photo or similar mileage and price. Identity is estimated.</p>'+related.map(r=>btn('car:'+esc(r.listing_id),esc('#'+r.listing_id)+' · '+money(r.price)+' · '+date(r.date_scraped))).join('')+'</div>'
+ return '<div class="history"><h3>Likely relistings</h3><p>Matched by photo or similar mileage and price. Identity is estimated.</p>'+related.map(r=>btn('car:'+esc(r.listing_id),esc('#'+r.listing_id)+' · '+money(r.price)+' · '+timestamp(r.date_scraped))).join('')+'</div>'
 }
 let toastTimer,hiddenRun
 function dismissToast(){
@@ -842,3 +867,6 @@ function channelEdit(k){
  try{channels=await api('channels',{channel:k,value:null});dialog.close();deals=await api('deals');render()}catch(e){error(e)}
  }
 }
+
+content.innerHTML='<p class="empty" role="status">Loading vehicles…</p>'
+refresh().catch(error).finally(()=>checkSoon(3000))
