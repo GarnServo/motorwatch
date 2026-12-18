@@ -1,0 +1,178 @@
+use super::*;
+use std::collections::{BTreeMap, HashSet};
+
+pub type Attributes = BTreeMap<String, String>;
+pub const FIELDS: [&str; 10] = [
+    "Transmission",
+    "Body style",
+    "Fuel type",
+    "Exterior colour",
+    "Import history",
+    "Seats",
+    "Doors",
+    "Cylinders",
+    "Engine size",
+    "Number of owners",
+];
+
+fn normalize(key: &str, raw: &str) -> String {
+    let lower = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let value = match key {
+        "Transmission" => match lower.as_str() {
+            "auto" | "automatic" => "automatic",
+            "manual" | "manual transmission" => "manual",
+            other => other,
+        },
+        "Exterior colour" => lower.strip_suffix(" exterior").unwrap_or(&lower),
+        "Seats" | "Doors" | "Cylinders" | "Number of owners" | "Engine size" => {
+            let compact = lower.replace([' ', ','], "");
+            let suffixes: &[&str] = match key {
+                "Seats" => &["seats", "seat"],
+                "Doors" => &["doors", "door"],
+                "Cylinders" => &["cylinders", "cylinder"],
+                "Engine size" => &["cc"],
+                _ => &["owners", "owner"],
+            };
+            let value = suffixes
+                .iter()
+                .find_map(|suffix| compact.strip_suffix(suffix))
+                .unwrap_or(&compact);
+            let digits = if key == "Number of owners" {
+                value.strip_suffix('+').unwrap_or(value)
+            } else {
+                value
+            };
+            return if digits.parse::<u32>().is_ok() {
+                value.to_owned()
+            } else {
+                String::new()
+            };
+        }
+        _ => &lower,
+    };
+    value.into()
+}
+
+pub fn attributes(specs: &V, fuel: Option<&str>, engine: Option<&str>) -> Attributes {
+    FIELDS
+        .iter()
+        .filter_map(|&key| {
+            let raw = specs[key].as_str().or(match key {
+                "Fuel type" => fuel,
+                "Engine size" => engine,
+                _ => None,
+            })?;
+            let value = normalize(key, raw);
+            (!value.is_empty()).then(|| (key.to_owned(), value))
+        })
+        .collect()
+}
+
+impl Filter {
+    pub fn check_attributes(&self) -> Result<()> {
+        for (key, value) in &self.attributes {
+            ensure!(
+                FIELDS.contains(&key.as_str())
+                    && value.len() <= 80
+                    && !normalize(key, value).is_empty(),
+                "Invalid vehicle specification: {key}"
+            );
+        }
+        Ok(())
+    }
+    pub fn accepts(&self, attrs: &Attributes) -> bool {
+        self.attributes
+            .iter()
+            .all(|(k, v)| attrs.get(k).is_some_and(|a| *a == normalize(k, v)))
+    }
+    fn covers(&self, make: &str, model: &str) -> bool {
+        self.make
+            .as_deref()
+            .is_none_or(|m| m.is_empty() || m.eq_ignore_ascii_case(make))
+            && self.models().is_ok_and(|models| {
+                models
+                    .iter()
+                    .any(|m| m.is_empty() || m.eq_ignore_ascii_case(model))
+            })
+    }
+}
+
+pub fn searches() -> Result<Vec<Filter>> {
+    let cfg = config(settings::file("searches")?)?;
+    let list: Vec<Filter> =
+        serde_json::from_value(cfg.get("filter_sets").cloned().unwrap_or(json!([])))?;
+    for f in &list {
+        f.check_attributes()?;
+    }
+    Ok(list)
+}
+
+// Search specifications control the visible market. Keep the raw observations
+// for expiry, cache reuse and immediate re-filtering when a rule changes.
+pub fn tracked(searches: &[Filter], make: &str, model: &str, attrs: &Attributes) -> bool {
+    let mut covered = false;
+    for f in searches.iter().filter(|f| f.covers(make, model)) {
+        covered = true;
+        if f.accepts(attrs) {
+            return true;
+        }
+    }
+    !covered
+}
+
+// Normalize each vehicle once per rule, never inside the pairwise price loop.
+pub fn eligible(
+    c: &Connection,
+    rule: &Filter,
+    searches: &[Filter],
+) -> Result<Option<HashSet<String>>> {
+    rule.check_attributes()?;
+    if rule.attributes.is_empty() && searches.iter().all(|s| s.attributes.is_empty()) {
+        return Ok(None);
+    }
+    let mut query=c.prepare("SELECT listing_id,make,model,specs,fuel,engine FROM listings WHERE expired_at IS NULL AND price>0 AND make IS NOT NULL AND model IS NOT NULL")?;
+    let mut rows = query.query([])?;
+    let mut ids = HashSet::new();
+    while let Some(r) = rows.next()? {
+        let make: String = r.get(1)?;
+        let model: String = r.get(2)?;
+        if !rule.covers(&make, &model) {
+            continue;
+        }
+        let data: V = r
+            .get::<_, Option<String>>(3)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let attrs = attributes(
+            &data,
+            r.get::<_, Option<String>>(4)?.as_deref(),
+            r.get::<_, Option<String>>(5)?.as_deref(),
+        );
+        if rule.accepts(&attrs) && tracked(searches, &make, &model, &attrs) {
+            ids.insert(r.get(0)?);
+        }
+    }
+    Ok(Some(ids))
+}
+
+#[test]
+fn normalized_and_missing() {
+    let f:Filter=serde_json::from_value(json!({"make":"mazda","model":"mx-5","attributes":{"Transmission":"manual","Engine size":"1597","Exterior colour":"red","Seats":"2"}})).unwrap();
+    let mut attrs = attributes(
+        &json!({"Transmission":"Manual","Engine size":"1,597 cc","Exterior colour":"Red exterior","Seats":"2 seats"}),
+        None,
+        None,
+    );
+    assert!(f.accepts(&attrs));
+    assert_eq!(normalize("Engine size", "1.6L"), "");
+    assert_eq!(normalize("Number of owners", "5+ owners"), "5+");
+    attrs.remove("Transmission");
+    assert!(!f.accepts(&attrs));
+    assert!(!tracked(std::slice::from_ref(&f), "Mazda", "MX-5", &attrs));
+    assert!(tracked(std::slice::from_ref(&f), "BMW", "i8", &attrs));
+    assert!(tracked(&[f, Filter::default()], "Mazda", "mx-5", &attrs));
+}

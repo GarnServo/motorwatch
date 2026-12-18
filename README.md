@@ -1,191 +1,120 @@
-# Zanes TradeMe Car Deal Scraper
+# Motorwatch
 
-Scrapes new TradeMe car listings, scores them against historical prices in a local database, and emails you the best deals. Comes with a web UI to manage everything from the browser.
+Motorwatch tracks vehicles on Trade Me Motors and sends a digest when asking prices fall below the median for similar vehicles. It runs on your computer with a Rust server, SQLite, and a browser interface.
 
----
+[Quick start](#quick-start) · [First search](#run-your-first-search) · [Deal alerts](#set-up-deal-alerts) · [Local data](#local-data-and-backups) · [Development](#development)
 
-## Setup
+## Features
 
-### 1. Install dependencies
+- Track active, expired, and relisted vehicles. Bookmark listings for later.
+- Filter by model, location, price, and vehicle specifications such as transmission and body style.
+- Compare asking prices in NZD against the active market for each model.
+- Schedule each search and alert rule separately. Receive one digest per channel by email, Discord, or an HTTPS webhook.
 
-```bash
-pip install playwright apscheduler waitress flask
-python -m playwright install chromium
+## Quick start
+
+Install Docker with the Compose plugin and start Docker. Clone the repository or extract the source archive, then open a terminal in the project root.
+
+If the `data` directory already exists, skip the first command.
+
+```sh
+mkdir data
+docker compose up -d --build
 ```
 
-### 2. Configure your email (Gmail recommended)
+Open [Motorwatch at 127.0.0.1:5000](http://127.0.0.1:5000). The first build compiles the server and installs Chromium. The **Listings** page starts empty.
 
-Gmail requires an **App Password** (your real Gmail password will not work because of 2FA). Here is how to get one:
+> [!IMPORTANT]
+> Motorwatch has no login. Keep the port bound to localhost. Searches contact Trade Me, and the browser loads vehicle photos from Trade Me.
 
-1. Go to your Google Account → **Security**
-2. Under "How you sign in to Google", click **2-Step Verification** (enable it if not already)
-3. Scroll to the bottom → **App passwords**
-4. Create a new app password (name it "TradeMe Scraper")
-5. Copy the 16-character password Google gives you
+## Run your first search
 
-Rename `config.example.py` to `config.py`, then fill it in:
+1. Open **Searches** and select **New search**.
+2. Name the search `Manual MX-5s`. Enter `mazda` for **Make** and `mx-5` for **Models**. Use the names from the Trade Me search URL.
+3. Under **Vehicle specifications**, set **Transmission** to `Manual`. Select **Save changes**.
+4. Open **Listings** and select **Run search**. Check **Activity** for the result.
+5. Open a listing to see its photo, specifications, and price comparison. Use **Filters** to narrow the results.
 
-```python
-SMTP_HOST = "smtp.gmail.com"
-SMTP_PORT = 465
+Leave the search price ceiling blank if you want to compare cheap cars against the wider market. Set your budget on the alert rule instead.
 
-SMTP_USER = "example@gmail.com"
-SMTP_PASS = "abcd efgv sfdc pohg"   # app password (spaces are fine)
+## Set up deal alerts
 
-EMAIL_FROM = "example@gmail.com"
-EMAIL_TO   = "example@gmail.com"    # where to receive alerts
-```
+1. Open **Settings → Notifications** and enable a delivery channel. **Send test** sends a simulated deal to the saved destination.
+2. Under **Deal alerts**, select **New rule**. Set the make, model, maximum price, and minimum discount.
+3. If you only want manual vehicles, set **Transmission** to `Manual` on the rule. This keeps automatic vehicles out of the comparison even if another search collects them.
+4. Save the rule. Review the queue and select **Send alerts** for immediate delivery.
 
-### 3. Start the UI
+### Schedule searches and digests
 
-```bash
-python app.py
-```
+Open **Settings → Schedule**. Searches collect listings. Alert rules evaluate the listings already in the database. For example, you can check the full market each morning and watch cheaper cars throughout the day.
 
-Then open **http://localhost:5000** in your browser.
+| Search or rule | Frequency | Delivery |
+| --- | --- | --- |
+| Search for all MX-5s | Daily at 08:00 | — |
+| Search for MX-5s under $10,000 | Every 15 minutes | — |
+| Alert at 10% below median | Daily at 08:00 | Email |
+| Alert under $10,000 and 25% below median | Every 15 minutes | Discord |
 
----
+Choose channels on each alert rule and select **Save schedule**. Inactive channels stay unavailable until you enable them in **Notifications**. Turn off every channel on a rule to mute it.
 
-## Web UI
+Docker uses Auckland time. Intervals start at midnight, and searches run before digests due in the same minute. Keep Motorwatch running for scheduled jobs. **Manual only** turns off automatic runs for that row.
 
-The UI has three pages:
+### Delivery formats
 
-### Dashboard
-- Shows total listings, scraped today, and scraped in the last 7 days
-- **Run Scraper** — manually trigger a scrape right now
-- **Run Mailer** — manually send the email report right now
-- **Automatic Schedule** — set a daily time for the scraper and mailer to run automatically (see below)
+| Channel | What you receive |
+| --- | --- |
+| Email | HTML with a plain-text alternative. Use an SMTP preset or a custom server with TLS. |
+| Discord | An embed with prices and listing links. Large digests include the full list as a text attachment. |
+| HTTPS webhook | JSON with an `event` of `test`, `deal`, or `digest`. A digest contains a `deals` array. |
 
-For both manual runs and the schedule, you can choose which filter sets to include using the checkboxes.
+Each channel receives a listing once at a given price, even when several rules match. If delivery fails, the next run retries deals that still qualify. Check **Activity** for errors.
 
-### Listings
-A searchable, paginated table of everything in the database — title, price, kilometres, year, make, model, listing type, region, and date scraped. Each title links to the original TradeMe listing.
+## How price comparisons work
 
-### Filters
-Two tabs — **Scraper Filters** and **Mailer Filters** — where you can add, edit, and remove filter sets without touching any code. Changes are saved immediately to `scraper_filters.json` and `mailer_filters.json`.
+**Listings** groups active, priced vehicles by make and model and excludes known auctions. Specification filters change the comparison group. Price and location filters narrow the rows you see.
 
----
+**Deal alerts** exclude the vehicle under review. The rule compares other active listings of the same make, model, and sale type within the selected year and mileage limits. At least two comparisons must qualify. A vehicle missing a required specification cannot match that filter.
 
-## Automatic Scheduling
+Motorwatch can reuse vehicle details for seven days when price and mileage stay unchanged. Only a verified search can close missing listings within its coverage. A closed listing may have sold or moved outside the search. Motorwatch estimates relistings from plate, photo, price, and mileage matches.
 
-On the Dashboard under **Automatic Schedule**, you can enable a daily run time for the scraper and mailer independently. The schedule is stored in `schedule_config.json` and applied when the app starts.
+## Local data and backups
 
-> **Note:** The schedule only runs while `app.py` is running. If you restart the app, the saved schedule is automatically re-applied.
+| Location | Contents |
+| --- | --- |
+| `data/motorwatch.db` | Listings, search history, and delivery records |
+| `data/searches.json`, `data/alerts.json`, `data/schedule.json` | Searches, alert rules, and schedules |
+| `data/notifications.enc` | Encrypted notification settings |
+| `motorwatch-key` Docker volume | Encryption key |
+| Browser local storage | Bookmarks and page size |
 
-The last scheduled run result (time, success/failure, and output) is shown on the dashboard.
-
----
-
-## Filter sets
-
-### Scraper filters (`scraper_filters.json`)
-
-Controls what the scraper searches for on TradeMe. Each filter set is one TradeMe search URL. All results are saved to the database.
-
-| Field | Description |
-|-------|-------------|
-| `name` | Label shown in the UI |
-| `make` | TradeMe URL slug, e.g. `mercedes-benz`, `toyota` (blank = any) |
-| `model` | TradeMe URL slug, e.g. `c-200`, `corolla` (blank = any) |
-| `year_min` | Minimum year |
-| `min_price` / `max_price` | Price range |
-| `max_kms` | Maximum odometer |
-| `region_id` | TradeMe region ID (blank = all NZ) |
-| `classifieds` | `true` = classifieds only, `false` = auctions only, blank = both |
-| `max_pages` | How many pages to scrape per filter set (~20 listings per page) |
-
-> **Make vs model format:** The scraper `make` and `model` fields go directly into the TradeMe URL path, so they must use TradeMe's slug format (lowercase, hyphens). For example, `mercedes-benz` not `Mercedes`.
-
-### Mailer filters (`mailer_filters.json`)
-
-Controls which listings from the database are included in each email report. Each filter set generates one email.
-
-| Field | Description |
-|-------|-------------|
-| `name` | Label shown in the UI and email subject |
-| `make` | Matched case-insensitively against extracted make, e.g. `Mercedes` |
-| `model` | Single model or comma-separated list, e.g. `C 200, C 180` |
-| `year_min` | Minimum year |
-| `min_price` / `max_price` | Price range |
-| `max_kms` | Maximum odometer |
-| `region_id` | TradeMe region ID (blank = all) |
-| `classifieds` | `true` = classifieds only, `false` = auctions only, blank = both |
-| `year_window` | Compare against cars within ±this many years (default 2) |
-| `km_window` | Compare against cars within ±this many km (blank = ignore) |
-| `days_back` | Only email listings scraped within this many days |
-
-> **Make format difference:** The mailer `make` is matched against what the scraper extracted from the listing title (e.g. `Mercedes`, not `mercedes-benz`).
-
----
-
-## How deal scoring works
-
-Each listing is compared to the **median price** of similar cars already in the database (same make, same model, year within ±`year_window`, optionally kilometres within ±`km_window`). If fewer than 3 comparable listings exist, it falls back to the overall database median.
-
-The score is **price as a percentage of the median** — lower is better.
-
-| Badge | Score | Meaning |
-|-------|-------|---------|
-| Hot deal | ≤ 80% | Priced well below median |
-| Good deal | ≤ 90% | Below median |
-| New listing | > 90% | At or above median |
-
-Scoring improves over time as more listings accumulate in the database.
-
----
-
-## Running without the UI
-
-You can also run the scraper and mailer directly from the terminal:
-
-```bash
-# Scrape all filter sets
-python scraper.py
-
-# Scrape specific filter sets by name
-python scraper.py --filters "Mercedes C Class,Toyota Corolla"
-
-# Send email for all mailer filter sets
-python mailer.py
-
-# Send email for specific filter sets
-python mailer.py --filters "Mercedes C Class"
-```
-
----
-
-## Files
-
-| File | Purpose |
-|------|---------|
-| `app.py` | Flask web UI + APScheduler |
-| `scraper.py` | Playwright scraper + SQLite storage |
-| `mailer.py` | Deal scorer + HTML email sender |
-| `config.py` | Your email credentials (local only, not committed) |
-| `config.example.py` | Template config to copy |
-| `scraper_filters.json` | Scraper filter sets and max pages setting |
-| `mailer_filters.json` | Mailer filter sets |
-| `schedule_config.json` | Saved automatic schedule |
-| `trademe_cars.db` | SQLite database (created automatically) |
-| `db_view.py` | CLI tool to view recent listings from the database |
-| `templates/` | HTML templates for the web UI |
-
----
+**Back up the data directory and the key volume before removing volumes or changing the Compose project name.** Stop Motorwatch with `docker compose stop` before copying the database. Store the key backup separately. Start the service again with `docker compose start`.
 
 ## Troubleshooting
 
-**No listings found / 0 cards scraped**
-TradeMe may have updated their HTML. To debug, temporarily switch the scraper to headed mode and pause it:
-```python
-browser = await p.chromium.launch(headless=False)
-await page.pause()  # opens the Playwright inspector
+| Symptom | What to check |
+| --- | --- |
+| The page fails to load | Run `docker compose ps` and `docker compose logs motorwatch`. Check whether another service uses port 5000. |
+| SQLite reports a read-only database | Check that the container user (UID 1000) can write to both the database and its parent directory. SQLite creates files beside the database. |
+| A cheap listing has no alert | Check the lookback period, required specifications, minimum comparisons, and enabled channels. |
+| A missing listing stays active | Check **Activity** for incomplete searches. Increase the page limit in **Searches** if the results exceed it. |
+
+## Development
+
+The Docker build runs the Rust tests. To test Chromium and SQLite with a local fixture and no mounted user data, run the following commands.
+
+```sh
+docker build -t motorwatch-check .
+docker run --rm --init motorwatch-check --smoke
 ```
 
-**Blocked / Cloudflare challenge**
-- Increase the sleep delays in `scrape_all_pages()` in `scraper.py`
-- Reduce `max_pages` in the UI
-- Try scheduling the scrape at an off-peak time like 3am
+The smoke test prints `Browser to SQLite passed` on success. To deploy local changes, run `docker compose up -d --build`.
 
-**Email not sending**
-- Double-check your App Password in `config.py`
-- Make sure 2FA is enabled on your Google account
+For native development, install stable Rust, a C compiler, Chrome or Chromium, and a matching ChromeDriver on your path. Run `cargo test --locked` and `cargo run --release --locked`. Native runs use the host timezone and default to `data/` and `.motorwatch/`. Set `DATA_DIR` and `KEY_DIR` to separate development directories if you also use Docker.
+
+## Contributing
+
+Include reproduction steps and the expected result in bug reports. For pull requests, describe the change and the checks you ran. Use synthetic listings in tests and remove personal details from screenshots and logs.
+
+## License
+
+The repository does not specify a license for the application. The bundled fonts have separate licenses for [Inter](src/fonts/inter/LICENSE) and [Geist Mono](src/fonts/geist-mono/LICENSE).

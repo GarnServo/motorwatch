@@ -1,13 +1,17 @@
 services:
-  trademe-scraper:
+  motorwatch:
     build: .
-    container_name: trademe-scraper
+    init: true
     restart: unless-stopped
     ports:
-      - "5000:5000"
+      - 127.0.0.1:5000:5000
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    shm_size: 256mb
     environment:
-      - TZ=Pacific/Auckland
-      - DATA_DIR=/app/data
-      - PYTHONUNBUFFERED=1
+      TZ: Pacific/Auckland
     volumes:
-      - ./data:/app/data
+      - ./data:/data
+      - motorwatch-key:/keys
+volumes:
+  motorwatch-key:

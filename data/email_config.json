@@ -1,8 +1,0 @@
-{
-  "provider": "gmail",
-  "smtp_host": "smtp.gmail.com",
-  "smtp_port": 465,
-  "smtp_user": "example-auth@gmail.com",
-  "email_from": "example-sender+usuallySameAsAuth@gmail.com",
-  "email_to": "example-receiver@gmail.com"
-}

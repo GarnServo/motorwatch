@@ -1,13 +1,30 @@
-# Secrets / local config
-data/
-
-# Legacy config, if you still have it lying around
-config.py
-trademe_cars.db
+# Local state and generated previews
+/data/
+/keys/
+/mail-preview/
+.motorwatch/
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite*
 *.log
- 
-# Virtual envs / caches
-venv/
-.venv/
-__pycache__/
- 
+*.enc
+*.key
+*.enc.tmp
+*_config.json*
+*_filters.json*
+searches.json*
+alerts.json*
+schedule.json*
+*.pem
+*.p12
+*.bak
+*.db.*
+
+# Builds and local tools
+/target/
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db

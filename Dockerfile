@@ -1,22 +1,16 @@
-# Base image already has Chromium + all the OS-level deps Playwright needs.
-# Keep this tag's version in sync with the `playwright` version in requirements.txt.
-FROM mcr.microsoft.com/playwright/python:v1.62.0-jammy
+FROM rust:1-slim-bookworm AS build
+WORKDIR /work
+COPY Cargo.toml Cargo.lock ./
+COPY src src
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/work/target cargo test --locked --release -j 3 && cargo build --locked --release && cp target/release/motors /motors
 
-WORKDIR /app
-
-# Install Python deps first so this layer is cached unless requirements.txt changes
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Belt-and-braces: make sure the Chromium build matches the installed playwright
-# package exactly (the base image is usually already correct, this is just cheap insurance)
-RUN playwright install --with-deps chromium
-
-# App code
-COPY . .
-
-# Config/data files are bind-mounted at runtime (see docker-compose.yml) so they
-# survive image rebuilds and aren't baked into the image. See README for the list.
-EXPOSE 5000
-
-CMD ["python", "app.py"]
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends chromium-headless-shell ca-certificates tzdata fonts-liberation \
+ && cd /tmp && apt-get download chromium-driver="$(dpkg-query -W -f='${Version}' chromium-headless-shell)" \
+ && dpkg-deb -x chromium-driver*.deb /tmp/driver && cp /tmp/driver/usr/bin/chromedriver /usr/local/bin/ \
+ && rm -rf /tmp/driver /tmp/chromium-driver*.deb && rm -rf /var/lib/apt/lists/* && useradd -m motors && install -d -o motors /data /keys
+ENV MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 KEY_DIR=/keys CONTAINER_BROWSER=1 TZ=Pacific/Auckland DATA_DIR=/data BIND=0.0.0.0:5000
+USER motors
+FROM runtime
+COPY --from=build /motors /usr/local/bin/
+ENTRYPOINT ["motors"]

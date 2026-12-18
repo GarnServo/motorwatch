@@ -1,0 +1,285 @@
+use super::*;
+use lettre::{Message, SmtpTransport, Transport, transport::smtp::authentication::Credentials};
+use ring::{
+    aead::*,
+    rand::{SecureRandom, SystemRandom},
+};
+use std::io::{Read, Write};
+
+const FILE: &str = "notifications.enc";
+pub const CHANNELS: [&str; 3] = ["email", "discord", "generic"];
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("Random generator failed"))?;
+    Ok(bytes)
+}
+fn key() -> Result<LessSafeKey> {
+    let dir = env::var_os("KEY_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(".motorwatch"));
+    fs::create_dir_all(&dir)?;
+    let p = dir.join("master.key");
+    if !p.exists() && !path(FILE).exists() {
+        let mut opts = fs::OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&p)?;
+        f.write_all(&random::<32>()?)?;
+        f.sync_all()?;
+    }
+    Ok(LessSafeKey::new(
+        UnboundKey::new(
+            &AES_256_GCM,
+            &fs::read(p).context("Restore the Motorwatch key volume")?,
+        )
+        .map_err(|_| anyhow::anyhow!("Invalid storage key"))?,
+    ))
+}
+fn store(v: &V) -> Result<()> {
+    let iv = random::<12>()?;
+    let mut b = serde_json::to_vec(v)?;
+    key()?
+        .seal_in_place_append_tag(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut b)
+        .map_err(|_| anyhow::anyhow!("Encryption failed"))?;
+    let tmp = path("notifications.enc.tmp");
+    fs::write(&tmp, [iv.as_slice(), &b].concat())?;
+    fs::rename(tmp, path(FILE))?;
+    Ok(())
+}
+pub fn load() -> Result<V> {
+    let mut b = fs::read(path(FILE))?;
+    ensure!(b.len() >= 28, "Invalid notification store");
+    let (iv, body) = b.split_at_mut(12);
+    let clear = key()?
+        .open_in_place(
+            Nonce::assume_unique_for_key(iv.try_into()?),
+            Aad::empty(),
+            body,
+        )
+        .map_err(|_| anyhow::anyhow!("Cannot unlock notifications. Check key volume."))?;
+    Ok(serde_json::from_slice(clear)?)
+}
+pub fn init_store() -> Result<()> {
+    if !path(FILE).exists() {
+        store(&json!({"email":{},"discord":{},"generic":{}}))?;
+    }
+    load()?;
+    Ok(())
+}
+pub fn public() -> Result<V> {
+    let data = load()?;
+    let mut result = json!({});
+    for k in CHANNELS {
+        let cfg = &data[k];
+        for field in [
+            "enabled",
+            "provider",
+            "smtp_host",
+            "smtp_port",
+            "starttls",
+            "smtp_user",
+            "email_from",
+            "email_to",
+        ] {
+            result[k][field] = cfg[field].clone();
+        }
+        result[k]["configured"] = json!(cfg["secret"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+    Ok(result)
+}
+pub fn change(req: &mut tiny_http::Request) -> Result<V> {
+    ensure!(
+        req.headers()
+            .iter()
+            .any(|h| h.field.equiv("X-Local-Run") && h.value.as_str() == "1"),
+        "Local requests only"
+    );
+    let mut bytes = vec![];
+    req.as_reader().take(16385).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 16384, "Request too large");
+    let mut input: V =
+        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("Invalid input"))?;
+    let k = input["channel"].as_str().unwrap_or("").to_owned();
+    ensure!(CHANNELS.contains(&k.as_str()), "Unknown channel");
+    let mut data = load()?;
+    let mut v = input
+        .get_mut("value")
+        .context("Missing channel settings")?
+        .take();
+    if v.is_null() {
+        data[&k] = json!({});
+    } else {
+        ensure!(
+            v.is_object() && v["enabled"].is_boolean(),
+            "Invalid channel"
+        );
+        if v["secret"].as_str().unwrap_or("").is_empty() {
+            if k == "email" {
+                for field in ["smtp_host", "smtp_port", "starttls", "smtp_user"] {
+                    ensure!(
+                        v[field] == data[&k][field],
+                        "Re-enter password when changing SMTP connection"
+                    );
+                }
+            }
+            v["secret"] = data[&k]["secret"].clone();
+        }
+        let secret = v["secret"].as_str().unwrap_or("");
+        ensure!(!secret.is_empty(), "Enter a password or webhook URL");
+        match k.as_str() {
+            "email" => {
+                for field in ["email_from", "email_to"] {
+                    ensure!(
+                        v[field]
+                            .as_str()
+                            .unwrap_or("")
+                            .parse::<lettre::message::Mailbox>()
+                            .is_ok(),
+                        "Check email addresses"
+                    );
+                }
+                ensure!(
+                    v["smtp_port"]
+                        .as_u64()
+                        .is_some_and(|n| (1..=65535).contains(&n))
+                        && v["smtp_host"].as_str().is_some_and(|s| !s.is_empty())
+                        && v["smtp_user"].is_string(),
+                    "Check SMTP settings"
+                );
+            }
+            "discord" => ensure!(
+                secret.starts_with("https://discord.com/api/webhooks/"),
+                "Use a Discord webhook URL"
+            ),
+            _ => ensure!(
+                secret.starts_with("https://")
+                    && secret
+                        .parse::<ureq::http::Uri>()
+                        .ok()
+                        .and_then(|u| u.host().map(str::to_owned))
+                        .is_some(),
+                "Use an HTTPS webhook URL"
+            ),
+        }
+        data[&k] = v;
+    }
+    store(&data)?;
+    public()
+}
+pub fn send(k: &str, v: &V, subject: &str, alerts: &[&alert::Alert]) -> Result<()> {
+    let s = |field: &str| v[field].as_str().unwrap_or("");
+    ensure!(!s("secret").is_empty(), "Configure the channel first");
+    if k == "email" {
+        let msg = Message::builder()
+            .from(s("email_from").parse()?)
+            .to(s("email_to").parse()?)
+            .subject(subject)
+            .multipart(email::parts(subject, alerts))?;
+        let smtp = if v["starttls"] == true {
+            SmtpTransport::starttls_relay(s("smtp_host"))?
+        } else {
+            SmtpTransport::relay(s("smtp_host"))?
+        };
+        smtp.port(v["smtp_port"].as_u64().context("Missing port")? as u16)
+            .timeout(Some(Duration::from_secs(20)))
+            .credentials(Credentials::new(s("smtp_user").into(), s("secret").into()))
+            .build()
+            .send(&msg)
+            .map_err(|_| {
+                anyhow::anyhow!("SMTP failed. Check server, TLS mode and app password.")
+            })?;
+    } else {
+        let (payload, attachment) = alert::digest(k, subject, alerts);
+        let post = ureq::post(s("secret"))
+            .config()
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build();
+        let res = if let Some(file) = attachment {
+                let boundary = format!("motorwatch{:x}",u128::from_le_bytes(random()?));
+                let body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n{payload}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"motorwatch.txt\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{file}\r\n--{boundary}--\r\n");
+                post.header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+                    .send(body.as_bytes())
+            } else {
+                post.send_json(payload)
+            }
+            .map_err(|_| anyhow::anyhow!("Webhook failed. Check URL and permissions."))?;
+        ensure!(
+            res.status().is_success(),
+            "Webhook did not accept the message"
+        );
+    }
+    Ok(())
+}
+pub fn test(k: &str) -> Result<String> {
+    send(
+        k,
+        &load()?[k],
+        "Motorwatch | TEST · Simulated BMW i8 deal",
+        &[&alert::Alert::sample()],
+    )?;
+    Ok(format!("{k} test accepted"))
+}
+#[test]
+fn deliver_simulated_webhooks_locally() -> Result<()> {
+    let receiver = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
+    let url = format!("http://{}/", receiver.server_addr());
+    let server = thread::spawn(move || {
+        for channel in ["discord", "generic", "large"] {
+            let mut req = receiver
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            if channel == "large" {
+                let mut body = String::new();
+                req.as_reader().read_to_string(&mut body).unwrap();
+                assert!(
+                    body.contains("motorwatch.txt")
+                        && body.contains("payload_json")
+                        && body.matches("TEST · Simulated deal").count() == 100
+                );
+                req.respond(tiny_http::Response::empty(204)).unwrap();
+                continue;
+            }
+            let payload: V = serde_json::from_reader(req.as_reader()).unwrap();
+            if channel == "discord" {
+                assert!(
+                    payload["embeds"][0]["author"]["name"]
+                        .as_str()
+                        .unwrap()
+                        .contains("TEST")
+                );
+                assert!(payload["embeds"][0]["url"].is_string());
+            } else {
+                assert_eq!(payload["event"], "test");
+                assert_eq!(payload["vehicle"]["price_nzd"], 79000);
+            }
+            req.respond(tiny_http::Response::empty(204)).unwrap();
+        }
+    });
+    for channel in ["discord", "generic", "large"] {
+        if channel == "large" {
+            send(
+                "discord",
+                &json!({"secret":url}),
+                "Motorwatch | TEST",
+                &[&alert::Alert::sample(); 100],
+            )?;
+            continue;
+        }
+        send(
+            channel,
+            &json!({"secret":url}),
+            "Motorwatch | TEST",
+            &[&alert::Alert::sample()],
+        )?;
+    }
+    server.join().unwrap();
+    Ok(())
+}

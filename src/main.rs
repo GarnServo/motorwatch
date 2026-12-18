@@ -1,0 +1,336 @@
+use anyhow::{Context, Result, ensure};
+use chrono::{Local, Timelike};
+use rusqlite::{Connection, params};
+use serde::Deserialize;
+use serde_json::{Value as V, json};
+use std::{env, fs, path::PathBuf, sync::Mutex, thread, time::Duration};
+mod alert;
+mod deals;
+mod email;
+mod filters;
+mod notify;
+static PROGRESS: Mutex<String> = Mutex::new(String::new());
+mod schedule;
+mod scrape;
+mod settings;
+
+fn path(name: &str) -> PathBuf {
+    PathBuf::from(env::var("DATA_DIR").unwrap_or("data".into())).join(name)
+}
+fn config(name: &str) -> Result<V> {
+    match fs::read(path(name)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).with_context(|| name.to_owned())?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(V::Null),
+        Err(e) => Err(e.into()),
+    }
+}
+#[derive(Clone, Default, Deserialize, Debug)]
+#[serde(default)]
+struct Filter {
+    name: String,
+    attributes: filters::Attributes,
+    make: Option<String>,
+    model: V,
+    year_min: Option<i64>,
+    min_price: Option<i64>,
+    max_price: Option<i64>,
+    max_kms: Option<i64>,
+    region_id: Option<i64>,
+    classifieds: Option<bool>,
+    year_window: Option<u32>,
+    km_window: Option<u32>,
+    days_back: Option<u32>,
+    min_discount: Option<f64>,
+    min_comps: Option<usize>,
+}
+impl Filter {
+    fn models(&self) -> Result<Vec<&str>> {
+        match &self.model {
+            V::Null => Ok(vec![""]),
+            V::String(s) => Ok(vec![s]),
+            V::Array(a) if !a.is_empty() => a
+                .iter()
+                .map(|s| s.as_str().context("Invalid model"))
+                .collect(),
+            _ => anyhow::bail!("Invalid model"),
+        }
+    }
+    fn kind(&self) -> Option<&str> {
+        self.classifieds
+            .map(|b| if b { "classifieds" } else { "auctions" })
+    }
+}
+fn db() -> Result<Connection> {
+    let c = Connection::open(path("motorwatch.db"))?;
+    c.busy_timeout(Duration::from_secs(5))?;
+    Ok(c)
+}
+fn init(c: &Connection) -> Result<()> {
+    c.execute_batch("PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS listings(listing_id TEXT PRIMARY KEY,title TEXT,price INTEGER,kilometres INTEGER,year INTEGER,make TEXT,model TEXT,url TEXT,date_scraped TEXT,is_new INTEGER DEFAULT 1);
+ CREATE INDEX IF NOT EXISTS by_date ON listings(date_scraped DESC,listing_id);
+ CREATE INDEX IF NOT EXISTS market ON listings(make COLLATE NOCASE,model COLLATE NOCASE,year);
+ CREATE TABLE IF NOT EXISTS sent(filter TEXT,id TEXT,price INTEGER,PRIMARY KEY(filter,id,price));
+ CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,job TEXT,started TEXT,result TEXT,slot TEXT UNIQUE);")?;
+    for (col, ty) in [
+        ("listed_as", "TEXT"),
+        ("region_id", "INTEGER"),
+        ("expired_at", "TEXT"),
+        ("last_seen", "TEXT"),
+        ("photo", "TEXT"),
+        ("location", "TEXT"),
+        ("fuel", "TEXT"),
+        ("engine", "TEXT"),
+        ("specs", "TEXT"),
+        ("details_at", "INTEGER"),
+        ("relisted_as", "TEXT"),
+    ] {
+        if c.query_row(
+            "SELECT count(*) FROM pragma_table_info('listings') WHERE name=?",
+            [col],
+            |r| r.get::<_, i64>(0),
+        )? == 0
+        {
+            c.execute_batch(&format!("ALTER TABLE listings ADD COLUMN {col} {ty}"))?;
+        }
+    }
+    Ok(())
+}
+fn run(job: &str, names: &[String]) -> Result<String> {
+    if let Some(k) = job.strip_prefix("test-") {
+        return notify::test(k);
+    }
+    let s = job == "scraper";
+    let cfg = config(settings::file(if s { "searches" } else { "alerts" })?)?;
+    let mut filters: Vec<Filter> = serde_json::from_value(if s {
+        cfg["filter_sets"].clone()
+    } else {
+        cfg.clone()
+    })
+    .context("Check filter configuration")?;
+    filters.retain(|f| names.is_empty() || names.contains(&f.name));
+    ensure!(!filters.is_empty(), "No matching filters configured");
+    let mut c = db()?;
+    if s {
+        scrape::collect(&mut c, filters, cfg["max_pages"].as_u64().unwrap_or(10))
+    } else {
+        deals::notify(&c, filters)
+    }
+}
+use std::sync::atomic::{AtomicI64, Ordering};
+static LAST_RUN: AtomicI64 = AtomicI64::new(0);
+static BUSY: Mutex<bool> = Mutex::new(false);
+fn start(job: &'static str, names: Vec<String>, slot: Option<String>) -> Result<V> {
+    let mut busy = BUSY.lock().unwrap();
+    ensure!(!*busy, "Another job is running");
+    let c = db()?;
+    if c.execute(
+        "INSERT OR IGNORE INTO runs(job,started,result,slot) VALUES(?,?,'running',?)",
+        params![job, Local::now().to_rfc3339(), slot],
+    )? == 0
+    {
+        return Ok(V::Null);
+    }
+    let id = c.last_insert_rowid();
+    *PROGRESS.lock().unwrap() = match job {
+        "scraper" => "Starting Chromium…",
+        "mailer" => "Checking alert rules…",
+        _ => "Sending test notification…",
+    }
+    .into();
+    LAST_RUN.store(id, Ordering::Relaxed);
+    *busy = true;
+    thread::spawn(move || {
+        let result = match std::panic::catch_unwind(|| run(job, &names)) {
+            Ok(Ok(msg)) => msg,
+            Ok(Err(e)) => format!("Error: {e:#}"),
+            Err(_) => "Worker failed".into(),
+        };
+        eprintln!("{job}: {result}");
+        if let Err(e) = c.execute("UPDATE runs SET result=? WHERE id=?", params![result, id]) {
+            eprintln!("{e}")
+        }
+        *BUSY.lock().unwrap() = false;
+    });
+    Ok(json!({"id":id}))
+}
+fn api(req: &mut tiny_http::Request) -> Result<V> {
+    let host = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Host"))
+        .map(|h| h.value.as_str())
+        .unwrap_or("");
+    ensure!(
+        matches!(host.split(':').next(), Some("localhost" | "127.0.0.1")),
+        "Use localhost"
+    );
+    if req.url() == "/api/channels" && req.method().as_str() == "POST" {
+        return notify::change(req);
+    }
+    if req.url() == "/api/settings" {
+        return match req.method().as_str() {
+            "POST" => settings::save(req),
+            "GET" => settings::load(),
+            _ => anyhow::bail!("Invalid method"),
+        };
+    }
+    let (route, q) = req.url().split_once('?').unwrap_or((req.url(), ""));
+    match (req.method().as_str(), route) {
+        ("GET", "/api/channels") => notify::public(),
+        ("GET", "/api/deals") => deals::preview(&db()?),
+        ("GET", "/api/health") => Ok(
+            json!({"busy":*BUSY.lock().unwrap(),"last":LAST_RUN.load(Ordering::Relaxed),"progress":*PROGRESS.lock().unwrap()}),
+        ),
+        ("GET", "/api/runs") | ("GET", "/api/listings") => {
+            let c = db()?;
+            let offset = q.strip_prefix("offset=").unwrap_or("0").parse::<u32>()?;
+            let sql = if route.ends_with("runs") {
+                "SELECT * FROM runs ORDER BY id DESC LIMIT 20 OFFSET ?"
+            } else {
+                "SELECT * FROM listings ORDER BY date_scraped DESC,listing_id LIMIT 100 OFFSET ?"
+            };
+            let mut st = c.prepare(sql)?;
+            let cols: Vec<String> = st.column_names().into_iter().map(String::from).collect();
+            let mut rows = st.query([offset])?;
+            let mut out = vec![];
+            let searches = if route.ends_with("listings") {
+                filters::searches()?
+            } else {
+                Vec::new()
+            };
+            while let Some(row) = rows.next()? {
+                let mut v = json!({});
+                for (i, col) in cols.iter().enumerate() {
+                    use rusqlite::types::Value::*;
+                    v[col] = match row.get(i)? {
+                        Text(s) if col == "specs" => serde_json::from_str(&s).unwrap_or(V::Null),
+                        Text(s) => V::String(s),
+                        Integer(n) => json!(n),
+                        Real(n) => json!(n),
+                        _ => V::Null,
+                    };
+                }
+                if route.ends_with("listings") {
+                    let attrs =
+                        filters::attributes(&v["specs"], v["fuel"].as_str(), v["engine"].as_str());
+                    v["tracked"] = json!(filters::tracked(
+                        &searches,
+                        v["make"].as_str().unwrap_or(""),
+                        v["model"].as_str().unwrap_or(""),
+                        &attrs
+                    ));
+                    v["attributes"] = json!(attrs);
+                }
+                out.push(v);
+            }
+            Ok(V::Array(out))
+        }
+        (
+            "POST",
+            "/api/scraper" | "/api/mailer" | "/api/test-email" | "/api/test-discord"
+            | "/api/test-generic",
+        ) => {
+            ensure!(
+                req.headers()
+                    .iter()
+                    .any(|h| h.field.equiv("X-Local-Run") && h.value.as_str() == "1"),
+                "Missing X-Local-Run"
+            );
+            start(
+                if route == "/api/test-email" {
+                    "test-email"
+                } else if route == "/api/test-discord" {
+                    "test-discord"
+                } else if route == "/api/test-generic" {
+                    "test-generic"
+                } else if route.ends_with("mailer") {
+                    "mailer"
+                } else {
+                    "scraper"
+                },
+                vec![],
+                None,
+            )
+        }
+        _ => anyhow::bail!("Unknown endpoint"),
+    }
+}
+fn main() -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("--smoke") {
+        return scrape::smoke();
+    }
+    fs::create_dir_all(path(""))?;
+    let server = tiny_http::Server::http(env::var("BIND").unwrap_or("127.0.0.1:5000".into()))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    init(&db()?)?;
+    notify::init_store()?;
+    db()?.execute(
+        "UPDATE runs SET result='interrupted' WHERE result='running'",
+        [],
+    )?;
+    LAST_RUN.store(
+        db()?.query_row("SELECT coalesce(max(id),0) FROM runs", [], |r| r.get(0))?,
+        Ordering::Relaxed,
+    );
+    thread::spawn(schedule::worker);
+    for mut req in server.incoming_requests() {
+        let font: Option<&[u8]> = match req.url() {
+            "/inter.woff2" => Some(include_bytes!(
+                "fonts/inter/files/inter-latin-wght-normal.woff2"
+            )),
+            "/geist.woff2" => Some(include_bytes!(
+                "fonts/geist-mono/files/geist-mono-latin-wght-normal.woff2"
+            )),
+            _ => None,
+        };
+        if let Some(bytes) = font {
+            let _ = req.respond(
+                tiny_http::Response::from_data(bytes)
+                    .with_header(
+                        "Content-Type: font/woff2"
+                            .parse::<tiny_http::Header>()
+                            .unwrap(),
+                    )
+                    .with_header(
+                        "Cache-Control: public, max-age=604800"
+                            .parse::<tiny_http::Header>()
+                            .unwrap(),
+                    ),
+            );
+            continue;
+        }
+        let (code, mime, body) = if req.url() == "/app.css" {
+            (200, "text/css", include_str!("app.css").to_owned())
+        } else if req.url() == "/app.js" {
+            (200, "text/javascript", include_str!("app.js").to_owned())
+        } else if req.url() == "/" {
+            (200, "text/html", include_str!("index.html").to_owned())
+        } else {
+            let (code, v) = match api(&mut req) {
+                Ok(v) => (200, v),
+                Err(e) => (400, json!({"error":e.to_string()})),
+            };
+            (code, "application/json", v.to_string())
+        };
+        let _ = req.respond(
+            tiny_http::Response::from_string(body)
+                .with_status_code(code)
+                .with_header(
+                    "Cache-Control: no-store"
+                        .parse::<tiny_http::Header>()
+                        .unwrap(),
+                )
+                .with_header(
+                    "X-Frame-Options: DENY"
+                        .parse::<tiny_http::Header>()
+                        .unwrap(),
+                )
+                .with_header(
+                    tiny_http::Header::from_bytes("Content-Type", format!("{mime}; charset=utf-8"))
+                        .unwrap(),
+                ),
+        );
+    }
+    Ok(())
+}

@@ -1,0 +1,27 @@
+const cards = [];
+for (const a of document.querySelectorAll('a[href*="/listing/"]')) {
+  const url = new URL(a.href);
+  const path = url.pathname.match(/^\/a\/motors\/cars\/([^/]+)\/([^/]+)\/listing\/(\d+)/);
+  if (url.hostname !== 'www.trademe.co.nz' || !path) continue;
+  const root = a.closest('[data-testid="listing-card"],.tm-motors-search-card,tm-motors-search-card,li.o-card') || a;
+  const text = root.innerText.trim();
+  if (!text) continue;
+  const title = text.split('\n').find(l => /\b(19|20)\d\d\b/.test(l) && /[a-z]/i.test(l));
+  if (!title) continue;
+  const amounts = [...text.matchAll(/\$\s*([\d,]+)(?![\d,])(?!\s*(?:\/|per |weekly|p\.?w))/gi)];
+  const amount = text.match(/asking price\s*\$\s*([\d,]+)/i)?.[1] || amounts.at(-1)?.[1];
+  const km = text.match(/([\d,]+)\s*km\b/i)?.[1];
+  const number = s => s ? Number(s.replaceAll(',', '')) : null;
+  const kind = /reserve|\bbids?\b|closes /i.test(text) ? 'auctions' :
+    /asking price|buy now|make offer/i.test(text) ? 'classifieds' : null;
+  const attrs=[...root.querySelectorAll('.tm-search-card-attributes__attribute-text')].map(e=>e.textContent.trim());
+  const photo=root.innerHTML.match(/https:\/\/trademe\.tmcdn\.co\.nz\/photoserver\/[\w-]+\/(\d+\.jpg)/i)?.[1];
+  const location=attrs.find(t=>t.includes(', ')&&!/\b(km|cc)\b/i.test(t))||attrs.find(t=>!/\d|petrol|diesel|electric|hybrid|automatic|manual/i.test(t));
+  const fuel=attrs.find(t=>/petrol|diesel|electric|hybrid|hydrogen/i.test(t));
+  const engine=attrs.find(t=>/\bcc\b/i.test(t));
+  cards.push({id:path[3],url:url.origin+url.pathname,title:title.trim(),make:path[1],model:path[2],
+    year:Number(title.match(/\b(19|20)\d\d\b/)[0]),price:number(amount),km:number(km),kind,photo,location,fuel,engine});
+}
+const heading=document.querySelector('tm-search-header-result-count')?.innerText||'';
+const total=heading.match(/([\d,]+)\s+results?\b/i)?.[1];
+return {cards,total:total?Number(total.replaceAll(',','')):null,next:!!document.querySelector('a[rel="next"],a[aria-label*="next" i],button[aria-label*="next" i]:enabled,.o-pagination__nav--next:not(.is-disabled)')};
