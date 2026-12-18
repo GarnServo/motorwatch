@@ -1,9 +1,18 @@
 'use strict'
 const $=s=>document.querySelector(s)
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
-const num=n=>n==null?'—':n.toLocaleString('en-NZ')
+const numbersNZ=new Intl.NumberFormat('en-NZ')
+const numericOrder=new Intl.Collator('en',{numeric:true})
+const dateOptions={day:'numeric',month:'short',year:'numeric'}
+const dateNZ=new Intl.DateTimeFormat('en-NZ',dateOptions)
+const dateTimeNZ=new Intl.DateTimeFormat('en-NZ',{...dateOptions,hour:'2-digit',minute:'2-digit'})
+const num=n=>n==null?'—':numbersNZ.format(n)
 const money=n=>n?'$'+num(n):'—'
-const date=(v,time=false)=>v?new Date(v).toLocaleString('en-NZ',{day:'numeric',month:'short',year:'numeric',...(time?{hour:'2-digit',minute:'2-digit'}:{})}):'—'
+function date(v,time=false){
+ if(!v)return '—'
+ const value=new Date(v)
+ return Number.isNaN(value.getTime())?'Invalid Date':(time?dateTimeNZ:dateNZ).format(value)
+}
 const paths={
  listings:'M3 6h18M3 12h18M3 18h18',
  saved:'M6 3h12v18l-6-4-6 4z',
@@ -53,13 +62,40 @@ function choicesForListings(){
  return filterChoices
 }
 let cars=[],runs=[],deals=[],config,view,tab=location.hash==='#saved'?'Saved':'Active',q='',sort='delta',dir=1,page=0,low='',high='',busy=false
-const saved=new Set(JSON.parse(localStorage.getItem('motorwatch.saved')||'[]'))
+function preference(key){
+ try{return JSON.parse(localStorage.getItem(key))}
+ catch{return null}
+}
+function persist(key,value){
+ try{localStorage.setItem(key,JSON.stringify(value))}
+ catch{
+  const warning='Browser storage unavailable. Changes may be lost on reload.'
+  $(dialog.open?'dialog .error':'#notice').textContent=warning
+ }
+}
+const storedIds=preference('motorwatch.saved')
+const saved=new Set(Array.isArray(storedIds)?storedIds.filter(id=>typeof id==='string'):[])
+const pageSizes=[10,20,50,100]
+const storedSize=preference('rowCount')
 const mark=id=>`<button class="icon ${saved.has(id)?'on':''}" aria-label="Save listing ${esc(id)}" aria-pressed="${saved.has(id)}" data-act="save:${esc(id)}">${icon('saved')}</button>`
 async function api(route,data,signal){
- const res=await fetch('/api/'+route,data===undefined?{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(15000)]):AbortSignal.timeout(15000)}:{method:'POST',headers:{'X-Local-Run':'1','Content-Type':'application/json'},body:JSON.stringify(data)})
- const value=await res.json()
- if(!res.ok)throw Error(value.error)
- return value
+ const writing=data!==undefined
+ const deadline=AbortSignal.timeout(writing?30000:15000)
+ const options={signal:signal?AbortSignal.any([signal,deadline]):deadline}
+ if(writing){
+  options.method='POST'
+  options.headers={'X-Local-Run':'1','Content-Type':'application/json'}
+  options.body=JSON.stringify(data)
+ }
+ try{
+  const res=await fetch('/api/'+route,options)
+  const value=await res.json()
+  if(!res.ok)throw Error(value.error)
+  return value
+ }catch(e){
+  if(writing&&e.name==='TimeoutError')throw Error('Request timed out. It may have completed. Reload to check before retrying.')
+  throw e
+ }
 }
 function error(e){
  if(dialog.open){$('.error').textContent=e.message;$('.error').scrollIntoView({block:'nearest'});return}
@@ -201,7 +237,7 @@ function vehicleFields(attrs={},local=false){
  return config.attribute_fields.map((key,i)=>{
   const current=attrs[key]||''
   const choices=new Set([...choicesForListings().attributes.get(key),...(suggestions[key]||[]),current].filter(Boolean))
-  const options=[...choices].sort((a,b)=>a.localeCompare(b,'en',{numeric:true})).map(v=>`<option value="${esc(v)}" ${v===current?'selected':''}>${esc(pretty(v))}</option>`).join('')
+  const options=[...choices].sort(numericOrder.compare).map(v=>`<option value="${esc(v)}" ${v===current?'selected':''}>${esc(pretty(v))}</option>`).join('')
   const name='spec-'+key
   const control=local||key==='Transmission'||key==='Import history'?
    `<select name="${name}"><option value="">Any</option>${options}</select>`:
@@ -220,11 +256,11 @@ function readAttributes(fd){
 function inMarket(c){
  return c.inScope
 }
-let selectedLocation='',selectedModel='',size=Number(localStorage.getItem('rowCount'))||10
+let selectedLocation='',selectedModel='',size=pageSizes.includes(storedSize)?storedSize:10
 const modelKey=c=>c.marketKey??=([c.make,c.model].map(s=>(s||'').toUpperCase()).join(' ').trim()||'Unknown model')
 const modelLabel=c=>modelKey(c).replace(/^BMW I(\d)/,'BMW i$1').replace(/^MAZDA /,'Mazda ')
-function photo(c,large=false){
- return /^\d+\.jpg$/.test(c.photo)?`<img class="${large?'hero':'thumb'}" alt="${large?esc(c.title):''}" loading="lazy" referrerpolicy="no-referrer" src="https://trademe.tmcdn.co.nz/photoserver/${large?'1024sq':'352x264c'}/${c.photo}">`:''
+function photo(c,large=false,first=false){
+ return /^\d+\.jpg$/.test(c.photo)?`<img class="${large?'hero':'thumb'}" alt="${large?esc(c.title):''}" loading="${large||first?'eager':'lazy'}" decoding="async" ${large?'':'width="352" height="264"'} referrerpolicy="no-referrer" src="https://trademe.tmcdn.co.nz/photoserver/${large?'1024sq':'352x264c'}/${c.photo}">`:''
 }
 function list(){
  const specText=describe(specFilter)
@@ -300,11 +336,11 @@ function market(rows){
   </article>`
  }).join('')
 }
-function row(c){
+function row(c,first){
  const id=esc(c.listing_id),deal=dealIds.has(c.listing_id)
  const specs=[c.specs?.Transmission,c.fuel,c.engine].filter(Boolean).join(' · ')
  return `<tr data-id="${id}">
- <td class="name"><div class="vehicle"><div class="picture">${photo(c)||'<span>No photo</span>'}</div>
+ <td class="name"><div class="vehicle"><div class="picture">${photo(c,false,first)||'<span>No photo</span>'}</div>
  <div><button class="title" type="button" data-act="car:${id}" aria-label="View ${esc(c.title)}, listing ${id}">${esc(c.title||'Untitled listing')}</button>
  <small>${esc(specs||'#'+c.listing_id)}</small>${deal?'<a class="match" href="#alerts">Alert ready '+icon('open')+'</a>':''}</div></div></td>
  <td class="cost"><b>${c.price?money(c.price):'—'}</b>${comparison(c)}</td>
@@ -336,9 +372,17 @@ function sortedResults(){
  })
  return lastResults={key,groups,rows}
 }
-function results(keepRows=false){
+function results(){
  const {rows,groups}=sortedResults()
- $('#statusFilter').innerHTML=Object.entries(groups).map(([k,a])=>`<option value="${k}" ${tab===k?'selected':''}>${k} · ${a}</option>`).join('')
+ const filter=$('#statusFilter')
+ if(!filter.options.length){
+  for(const key of Object.keys(groups))filter.add(new Option(key,key))
+ }
+ for(const option of filter.options){
+  const label=option.value+' · '+groups[option.value]
+  if(option.text!==label)option.text=label
+ }
+ filter.value=tab
  $('#sort').value=sort+':'+dir
  market(rows)
  const count=Math.ceil(rows.length/size)
@@ -357,22 +401,52 @@ function results(keepRows=false){
  const control=(k,text)=>`<button type="button" data-act="sort:${k}" aria-label="Sort by ${text} ${sort===k&&dir===1?'descending':'ascending'}">${text}<span aria-hidden="true">${sort===k?(dir===1?'↑':'↓'):'↕'}</span></button>`
  return `<th scope="col" class="${cls}" ${active?'aria-sort="'+(dir===1?'ascending':'descending')+'"':''}>${control(key,label)}${secondary?control(secondary,caption):''}</th>`
  }
- const table=`<table><caption class="sr">Vehicle prices in NZ dollars compared to each active model median</caption>
- <thead><tr>${heading('','year','Vehicle · Year')}${heading('cost','price','Price · NZD','delta','vs median')}${heading('distance','kilometres','Odometer')}<th scope="col" class="place">Location</th>${heading('seen','date_scraped','First seen')}<th scope="col" class="bookmark"><span class="sr">Save</span></th></tr></thead>
- <tbody>${rows.slice(start,start+size).map(row).join('')}</tbody></table>
- <div class="pager"><span>${start+1}–${Math.min(rows.length,start+size)} of ${rows.length} vehicles</span>
- <select id="size" aria-label="Listings per page">${[10,20,50,100].map(n=>`<option value="${n}" ${size===n?'selected':''}>${n} per page</option>`).join('')}</select>
- ${count>1?numbers.map((n,i)=>(i&&n>numbers[i-1]+1?'…':'')+`<button aria-label="Page ${n+1}" ${page===n?'aria-current="page"':''} data-act="page:${n}">${n+1}</button>`).join(''):''}</div>`
- if(keepRows&&output.querySelector('tbody')){
-  const visible=rows.slice(start,start+size)
-  const body=output.querySelector('tbody')
-  for(const tr of Array.from(body.rows)){
-   if(!visible.some(c=>c.listing_id===tr.dataset.id))tr.remove()
-  }
-  for(const c of visible.slice(body.rows.length))body.insertAdjacentHTML('beforeend',row(c))
-  output.querySelector('.pager').outerHTML=table.slice(table.indexOf('<div class="pager">'))
- }else output.innerHTML=table
- $('#size').onchange=e=>{size=+e.target.value;localStorage.setItem('rowCount',size);page=0;results();$('#size').focus()}
+ if(!output.querySelector('table')){
+  output.innerHTML='<table><caption class="sr">Vehicle prices in NZ dollars compared to each active model median</caption><thead></thead><tbody></tbody></table><div class="pager"></div>'
+ }
+ const head=output.querySelector('thead')
+ const order=sort+':'+dir
+ if(head.dataset.order!==order){
+  head.innerHTML=`<tr>${heading('','year','Vehicle · Year')}${heading('cost','price','Price · NZD','delta','vs median')}${heading('distance','kilometres','Odometer')}<th scope="col" class="place">Location</th>${heading('seen','date_scraped','First seen')}<th scope="col" class="bookmark"><span class="sr">Save</span></th></tr>`
+  head.dataset.order=order
+ }
+ updateRows(output.querySelector('tbody'),rows.slice(start,start+size))
+ updatePager(output.querySelector('.pager'),start,rows.length,count,numbers)
+}
+// list() rebuilds the panel when listing data or market comparisons change.
+// Within that panel, reuse rows across searches, page changes and sorting.
+function updateRows(body,visible){
+ const existing=new Map(Array.from(body.rows,tr=>[tr.dataset.id,tr]))
+ // Parse a fresh page in one batch when there are no nodes to retain.
+ if(!visible.some(c=>existing.has(c.listing_id))){
+  body.innerHTML=visible.map((c,i)=>row(c,i===0)).join('')
+  return
+ }
+ let cursor=body.firstElementChild
+ for(const c of visible){
+  const tr=existing.get(c.listing_id)
+  const first=c===visible[0]
+  if(tr){
+   existing.delete(c.listing_id)
+   if(tr===cursor)cursor=tr.nextElementSibling
+   else body.insertBefore(tr,cursor)
+   if(first){
+    const image=tr.querySelector('img')
+    if(image)image.loading='eager'
+   }
+  }else if(cursor)cursor.insertAdjacentHTML('beforebegin',row(c,first))
+  else body.insertAdjacentHTML('beforeend',row(c,first))
+ }
+ for(const tr of existing.values())tr.remove()
+}
+function updatePager(pager,start,total,count,numbers){
+ const key=[start,total,size].join(':')
+ if(pager.dataset.key===key)return
+ pager.dataset.key=key
+ pager.innerHTML=`<span>${start+1}–${Math.min(total,start+size)} of ${total} vehicles</span>
+ <select id="size" aria-label="Listings per page">${pageSizes.map(n=>`<option value="${n}" ${size===n?'selected':''}>${n} per page</option>`).join('')}</select>
+ ${count>1?numbers.map((n,i)=>(i&&n>numbers[i-1]+1?'…':'')+`<button aria-label="Page ${n+1}" ${page===n?'aria-current="page"':''} data-act="page:${n}">${n+1}</button>`).join(''):''}`
+ $('#size').onchange=e=>{size=+e.target.value;persist('rowCount',size);page=0;results();$('#size').focus()}
 }
 function openSheet(title,body,actions='',submit){
  $('#sheet').innerHTML=`<div class="block line"><h2 id="dialog-title">${esc(title)}</h2><button class="icon" aria-label="Close" data-act="close">${icon('close')}</button></div>
@@ -633,14 +707,14 @@ document.addEventListener('click',e=>{
  case 'save':
  lastResults=null
  saved.has(v)?saved.delete(v):saved.add(v)
- localStorage.setItem('motorwatch.saved',JSON.stringify([...saved]))
+ persist('motorwatch.saved',[...saved])
  for(const b of document.querySelectorAll('[data-act^="save:"]')){
   if(b.dataset.act!==action)continue
   b.classList.toggle('on',saved.has(v))
   b.setAttribute('aria-pressed',String(saved.has(v)))
  }
  if($('#results')){
-  if(tab==='Saved')results(true)
+  if(tab==='Saved')results()
   else $('#statusFilter option[value="Saved"]').textContent='Saved · '+filteredCars().filter(c=>saved.has(c.listing_id)).length
  }
  const focusTarget=[...(dialog.open?dialog:content).querySelectorAll('[data-act^="save:"]')].find(b=>b.dataset.act===action)

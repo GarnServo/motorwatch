@@ -1,0 +1,128 @@
+// Run with node tests/dashboard.mjs [path-to-Chromium-or-Edge]
+import {readFileSync, mkdtempSync, rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {createServer} from 'node:http'
+import {spawn} from 'node:child_process'
+
+function setup(){
+ const listings=Array.from({length:121},(_,i)=>({
+  listing_id:String(i+1),title:'Car '+(i+1),price:10000+i,
+  make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null
+ }))
+ const fixtures={listings,settings:{schedule:{},searches:{filter_sets:[]}},channels:{},deals:[],runs:[]}
+ window.fetch=async url=>Response.json(fixtures[url.split('?')[0].slice(5)])
+ Object.defineProperty(window,'localStorage',{configurable:true,value:{
+  getItem:key=>key==='rowCount'?'-10':'{',
+  setItem(){throw Error('Denied')}
+ }})
+}
+async function verify(){
+ await refresh()
+ clearTimeout(timer)
+ const check=(ok,label)=>{if(!ok)throw Error(label)}
+ const ids=()=>Array.from($('tbody').rows,tr=>Number(tr.dataset.id))
+ const change=(selector,value)=>{
+  const el=$(selector)
+  el.value=value
+  el.dispatchEvent(new Event(el.type==='search'?'input':'change'))
+ }
+ check(size===10&&!saved.size&&ids().length===10,'invalid preferences')
+ check(money(10500)==='$10,500'&&money(0)==='—','prices')
+ check(date('2025-01-01')===new Date('2025-01-01').toLocaleString('en-NZ',dateOptions),'date')
+ check(numericOrder.compare('2','10')<0,'numeric order')
+ const originalStorage=localStorage
+ const values=new Map()
+ Object.defineProperty(window,'localStorage',{value:{
+  getItem:key=>values.get(key),setItem:(key,value)=>values.set(key,value)
+ }})
+ persist('rowCount',50)
+ persist('motorwatch.saved',['123'])
+ check(preference('rowCount')===50&&preference('motorwatch.saved')[0]==='123','storage round trip')
+ Object.defineProperty(window,'localStorage',{value:originalStorage})
+ const first=$('tbody tr'),head=$('thead tr'),pager=$('#size')
+ change('.search input','car')
+ check(first===$('tbody tr')&&head===$('thead tr')&&pager===$('#size'),'stable nodes')
+ change('.search input','Car 12')
+ check(ids().join()==='12,120','search')
+ change('.search input','missing')
+ check(!$('#size')&&$('#results .empty'),'empty')
+ change('.search input','')
+ for(const n of [20,50,100,10]){
+  change('#size',n)
+  check(ids().length===n&&document.activeElement===$('#size'),'page size '+n)
+ }
+ check($('#notice').textContent.includes('storage'),'blocked storage')
+ change('#sort','price:-1')
+ check(ids()[0]===120,'descending')
+ $('[data-act="sort:price"]').click()
+ check(ids()[0]===1&&$('th.cost').ariaSort==='ascending','ascending')
+ change('#statusFilter','Expired')
+ check(ids().join()==='121','expired')
+ change('#statusFilter','Active')
+ for(const button of document.querySelectorAll('tbody .bookmark button'))button.click()
+ $('[data-act="page:1"]').click()
+ $('tbody .bookmark button').click()
+ change('#statusFilter','Saved')
+ check(saved.size===11&&ids().length===10,'saved')
+ $('[data-act="page:1"]').click()
+ $('tbody .bookmark button').click()
+ check(ids().join()==='1,2,3,4,5,6,7,8,9,10','last page removal')
+ const retained=$('tbody').rows[1]
+ $('tbody .bookmark button').click()
+ check($('tbody tr')===retained&&ids().length===9,'saved row reuse')
+ const car={photo:'123.jpg',title:'Test'}
+ check(photo(car).includes('loading="lazy"')&&photo(car).includes('decoding="async"')
+  &&photo(car,true).includes('loading="eager"')&&photo(car,false,true).includes('loading="eager"'),'images')
+ let calls=0
+ window.fetch=async (url,options)=>{
+  calls++
+  options.signal.throwIfAborted()
+  check(options.method==='POST'&&options.body==='{}'&&options.headers['X-Local-Run']==='1','write')
+  throw new DOMException('timeout','TimeoutError')
+ }
+ await api('runs',undefined,AbortSignal.abort()).then(()=>check(false,'cancel'),e=>check(e.name==='AbortError','abort'))
+ await api('scraper',{}).then(()=>check(false,'timeout'),e=>check(e.message.includes('may have completed'),'write timeout'))
+ check(calls===2,'no automatic retries')
+}
+const read=name=>readFileSync(new URL('../src/'+name,import.meta.url),'utf8')
+const dir=mkdtempSync(join(tmpdir(),'motorwatch-test-'))
+const html=read('index.html').replace(/<link [^>]+>/g,'').replace('<script defer src="/app.js"></script>','')
+const page=html.replace('</body>',()=>`<script>
+const report=message=>navigator.sendBeacon('/result',message)
+window.onerror=message=>report('FAIL '+message);
+(${setup})();
+</script><script>${read('app.js')}</script><script>
+(${verify})().then(()=>report('PASS'),e=>report('FAIL '+e.stack))
+</script></body>`)
+const browser=process.argv[2]||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+let finish
+const server=createServer(async(req,res)=>{
+ if(req.url==='/'&&req.method==='GET'){
+  res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'})
+  res.end(page)
+ }else if(req.url==='/result'&&req.method==='POST'){
+  let result=''
+  for await(const chunk of req)result+=chunk
+  res.end()
+  finish(result)
+ }else res.writeHead(404).end()
+})
+server.listen(0,'127.0.0.1',()=>{
+ const url='http://127.0.0.1:'+server.address().port
+ const child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})
+ const timeout=setTimeout(()=>finish('Browser test timed out'),15000)
+ finish=result=>{
+  clearTimeout(timeout)
+  server.close()
+  server.closeAllConnections()
+  child.kill()
+  console.log(result)
+  process.exitCode=result==='PASS'?0:1
+ }
+ child.on('error',e=>finish(e.message))
+ child.on('close',()=>{
+  try{rmSync(dir,{recursive:true,force:true,maxRetries:4})}
+  catch{console.warn('Temporary browser profile still in use:',dir)}
+ })
+})
