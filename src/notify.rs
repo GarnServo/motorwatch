@@ -207,36 +207,56 @@ pub fn change(req: &mut tiny_http::Request) -> Result<V> {
     store(&data)?;
     public()
 }
-pub fn send(k: &str, v: &V, subject: &str, alerts: &[&alert::Alert]) -> Result<()> {
-    let s = |field: &str| v[field].as_str().unwrap_or("");
-    ensure!(!s("secret").is_empty(), "Configure the channel first");
-    if k == "email" {
-        let msg = Message::builder()
-            .from(s("email_from").parse()?)
-            .to(s("email_to").parse()?)
-            .subject(subject)
-            .multipart(email::parts(subject, alerts))?;
-        let smtp = if v["starttls"] == true {
-            SmtpTransport::starttls_relay(s("smtp_host"))?
-        } else {
-            SmtpTransport::relay(s("smtp_host"))?
-        };
-        smtp.port(v["smtp_port"].as_u64().context("Missing port")? as u16)
-            .timeout(Some(Duration::from_secs(20)))
-            .credentials(Credentials::new(s("smtp_user").into(), s("secret").into()))
-            .build()
-            .send(&msg)
-            .map_err(|_| {
+// One instance per delivery job. Credentials and connections never outlive the job.
+pub struct Delivery<'a> {
+    config: &'a V,
+    smtp: Option<SmtpTransport>,
+    http: ureq::Agent,
+}
+impl<'a> Delivery<'a> {
+    pub fn new(config: &'a V) -> Self {
+        Self {
+            config,
+            smtp: None,
+            http: ureq::Agent::new_with_defaults(),
+        }
+    }
+    pub fn send(&mut self, k: &str, subject: &str, alerts: &[&alert::Alert]) -> Result<()> {
+        let v = &self.config[k];
+        let s = |field: &str| v[field].as_str().unwrap_or("");
+        ensure!(!s("secret").is_empty(), "Configure the channel first");
+        if k == "email" {
+            let msg = Message::builder()
+                .from(s("email_from").parse()?)
+                .to(s("email_to").parse()?)
+                .subject(subject)
+                .multipart(email::parts(subject, alerts))?;
+            if self.smtp.is_none() {
+                let smtp = if v["starttls"] == true {
+                    SmtpTransport::starttls_relay(s("smtp_host"))?
+                } else {
+                    SmtpTransport::relay(s("smtp_host"))?
+                };
+                self.smtp = Some(
+                    smtp.port(v["smtp_port"].as_u64().context("Missing port")? as u16)
+                        .timeout(Some(Duration::from_secs(20)))
+                        .credentials(Credentials::new(s("smtp_user").into(), s("secret").into()))
+                        .build(),
+                );
+            }
+            self.smtp.as_ref().unwrap().send(&msg).map_err(|_| {
                 anyhow::anyhow!("SMTP failed. Check server, TLS mode and app password.")
             })?;
-    } else {
-        let (payload, attachment) = alert::digest(k, subject, alerts);
-        let post = ureq::post(s("secret"))
-            .config()
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(20)))
-            .build();
-        let res = if let Some(file) = attachment {
+        } else {
+            let (payload, attachment) = alert::digest(k, subject, alerts);
+            let post = self
+                .http
+                .post(s("secret"))
+                .config()
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_secs(20)))
+                .build();
+            let res = if let Some(file) = attachment {
                 let boundary = format!("motorwatch{:x}",u128::from_le_bytes(random()?));
                 let body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n{payload}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"motorwatch.txt\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{file}\r\n--{boundary}--\r\n");
                 post.header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
@@ -245,17 +265,22 @@ pub fn send(k: &str, v: &V, subject: &str, alerts: &[&alert::Alert]) -> Result<(
                 post.send_json(payload)
             }
             .map_err(|_| anyhow::anyhow!("Webhook failed. Check URL and permissions."))?;
-        ensure!(
-            res.status().is_success(),
-            "Webhook did not accept the message"
-        );
+            ensure!(
+                res.status().is_success(),
+                "Webhook did not accept the message"
+            );
+        }
+        Ok(())
     }
-    Ok(())
+}
+
+#[cfg(test)]
+pub fn send(k: &str, v: &V, subject: &str, alerts: &[&alert::Alert]) -> Result<()> {
+    Delivery::new(&json!({(k):v})).send(k, subject, alerts)
 }
 pub fn test(k: &str) -> Result<String> {
-    send(
+    Delivery::new(&load()?).send(
         k,
-        &load()?[k],
         "Motorwatch | TEST · Simulated BMW i8 deal",
         &[&alert::Alert::sample()],
     )?;

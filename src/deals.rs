@@ -299,11 +299,11 @@ fn queue(
 pub fn notify(c: &Connection, filters: Vec<Filter>) -> Result<String> {
     let cfg = notify::load()?;
     let items = queue(c, filters, &filters::searches()?, &schedule::load()?, &cfg)?;
+    let mut delivery = notify::Delivery::new(&cfg);
     deliver(c, &items, |k, alerts| {
         *PROGRESS.lock().unwrap() = format!("Sending {} vehicles via {k}", alerts.len());
-        notify::send(
+        delivery.send(
             k,
-            &cfg[k],
             &format!(
                 "Motorwatch | {} matching vehicle{}",
                 alerts.len(),

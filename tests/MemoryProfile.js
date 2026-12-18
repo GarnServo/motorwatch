@@ -1,0 +1,164 @@
+// Run via Measure-MotorwatchSoak.ps1 -Profile. All probes share the same isolated container.
+const id='mw-active-stress3'
+const cdp=(cmd,params={})=>req(path+'/goog/cdp/execute',{cmd,params})
+const sleep=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms)
+function snapshot(label,browser=true){
+ const script=`cd /sys/fs/cgroup
+ cat memory.current
+ grep -E '^(anon|file|kernel|shmem|slab|sock|pagetables) ' memory.stat
+ grep '^usage_usec' cpu.stat
+ for p in /proc/[0-9]*;do
+  read -r name < "$p/comm" || continue
+  case "$name" in motors|chromedriver|chromium*|chrome*) ;; *) continue;; esac
+  type=$(grep -aoE -- '--type=[a-z-]+' "$p/cmdline" | head -1)
+  echo "$name$type" $(awk '/^RssAnon:/{print $2}' "$p/status") $(awk '{print $14+$15}' "$p/stat")
+ done`
+ const [bytes,...pairs]=run('docker',['exec',id,'bash','-c',script]).toString().trim().split('\n')
+ const stat={total:Math.round(+bytes/1048576)}
+ for(const line of pairs){
+  const [name,value,cpu]=line.split(' ')
+  const key=name==='usage_usec'?'cpuMs':name.replace('chromium-headle--type=','')
+  stat[key]=(stat[key]||0)+Math.round(+value/(cpu?1024:key==='cpuMs'?1000:1048576))
+  if(cpu)stat[key+'Ticks']=(stat[key+'Ticks']||0)+Number(cpu)
+ }
+ if(browser){
+  const {nodes,documents,jsEventListeners}=cdp('Memory.getDOMCounters')
+  const {usedSize,embedderHeapUsedSize}=cdp('Runtime.getHeapUsage')
+  Object.assign(stat,{nodes,documents,jsEventListeners,heap:Math.round(usedSize/1024),native:Math.round(embedderHeapUsedSize/1024)})
+ }
+ console.log('PROFILE',label,JSON.stringify(stat))
+}
+req(path+'/timeouts',{script:180000})
+for(let i=0;i<20&&js('return listingTotal')===0;i++)sleep(1000)
+if(js('return listingTotal')!==250000)throw Error('seed '+js("return [listingTotal,document.querySelector('#notice').textContent]"))
+js(`clearTimeout(timer);window.cycle=async(mode,n)=>{
+ const t=performance.now()
+ for(let i=0;i<n;i++){
+  if(mode==='network'){
+   for(const term of ['','bmw example 1',''])await api('browse',{scope:scope(),saved:[],q:term,location:'',model:'',low:0,high:0,tab,sort,dir,page:i,size})
+  }else if(mode==='dialog'){
+   await listingFilters();dialog.close()
+  }else{
+   if(mode!=='search')await refresh()
+   if(mode!=='refresh'){
+    q='BMW Example 1';page=0;await results();document.body.offsetHeight
+    q='';page=window.replay?.n??i;await results();document.body.offsetHeight
+    if(mode==='full'){await listingFilters();dialog.close()}
+   }
+  }
+  performance.clearResourceTimings()
+  if(listingTotal!==250000||document.querySelector('#notice').textContent)throw Error('bad results')
+ }
+ return Math.round(performance.now()-t)
+}`)
+function batch(mode,n){
+ const elapsed=req(path+'/execute/async',{args:[mode,n],script:'const done=arguments[2];cycle(arguments[0],arguments[1]).then(done).catch(e=>done(String(e)))'})
+ if(typeof elapsed!=='number')throw Error(elapsed)
+ console.log('PROFILE elapsed',mode,n,elapsed)
+ snapshot(mode+n)
+ cdp('HeapProfiler.collectGarbage')
+ snapshot(mode+'GC')
+}
+cdp('HeapProfiler.collectGarbage')
+snapshot('baseline')
+if(process.argv.includes('--quick')){
+ console.log('PROFILE initial',js("return performance.getEntriesByName('dashboard')[0].duration"))
+ batch('full',40)
+ batch('dialog',40)
+ const outcome=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
+ ;(async()=>{
+  const input=document.querySelector('.search input')
+  performance.clearResourceTimings()
+  const start=performance.now()
+  for(const char of 'BMW Example 12345'){
+   input.value+=char
+   input.dispatchEvent(new Event('input'))
+  }
+  while(document.querySelector('tbody tr')?.dataset.id!=='12345'){
+   if(performance.now()-start>4000)throw Error('search failed')
+   await new Promise(resolve=>setTimeout(resolve,5))
+  }
+  const burst=[performance.getEntriesByType('resource').filter(r=>r.name.endsWith('/browse')).length,Math.round(performance.now()-start)]
+  q='';await results()
+  const id=document.querySelector('tbody tr').dataset.id
+  await vehicle(id)
+  if(!dialog.open)throw Error('details')
+  dialog.close()
+  const args={scope:scope(),tab:'Active',sort:'price',dir:1,size:10}
+  const initial=await api('browse',args)
+  const reverse=await api('browse',{...args,dir:-1,known:initial.revision})
+  const reference=await api('browse',{...args,dir:-1})
+  if(reverse.markets||JSON.stringify(reverse.marketOrder)!==JSON.stringify(reference.markets.map(m=>m.key)))throw Error('chart order')
+  const current=await api('deals')
+  const next=await api('deals',{start:50,known:current.revision})
+  if(next.ids||!next.revision)throw Error('preview revision')
+  done({burst})
+ })().catch(e=>done(String(e)))`})
+ if(!outcome.burst)throw Error(String(outcome))
+ console.log('PROFILE burst',outcome.burst)
+ const stages=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
+ ;(async()=>{
+ const times=[]
+ for(let i=0;i<5;i++){
+  performance.clearResourceTimings()
+  const start=performance.now()
+  await refresh()
+  const ready=performance.now()
+  q='BMW Example 1';await results();document.body.offsetHeight
+  const search=performance.now()
+  q='';await results();document.body.offsetHeight
+  times.push([ready-start,search-ready,performance.now()-search,...performance.getEntriesByType('resource').filter(e=>e.name.endsWith('/browse')).map(e=>e.duration)].map(Math.round))
+ }
+ done(times)
+ })().catch(e=>done(String(e)))`})
+ console.log('PROFILE stages',JSON.stringify(stages))
+}else if(process.argv.includes('--replay')){
+ js(`checkSoon(3000)
+ window.replay={n:0,t:performance.now()}
+ async function step(){
+  try{
+   page=replay.n
+   await cycle('full',1)
+   replay.n++
+   if(replay.n<1352)setTimeout(step,2500)
+  }catch(e){replay.error=String(e)}
+ }
+ setTimeout(step,1000)`)
+ for(let i=0;i<160;i++){
+  sleep(30000)
+  const {n,error}=js("return replay")
+  if(error)throw Error(error)
+  if(i%10===9||n===1352){
+   snapshot('paced'+n)
+   cdp('HeapProfiler.collectGarbage')
+   snapshot('pacedGC'+n)
+  }
+  if(n===1352)break
+ }
+ if(js('return replay.n')!==1352)throw Error('incomplete')
+ sleep(15000)
+ snapshot('rest')
+}else if(process.argv.includes('--charts')){
+ js('window.drawMarket=market')
+ for(const mode of ['normal','noDots','noCharts','normal','noCharts','noDots']){
+  js("market="+({normal:'window.drawMarket',noDots:'rows=>window.drawMarket(rows.map(r=>({...r,bins:[]})))',noCharts:'()=>{}'})[mode])
+  console.log('PROFILE mode',mode)
+  batch('full',100)
+ }
+}else{
+for(const n of [150,300,450,452])batch('full',n)
+sleep(15000)
+snapshot('settled')
+for(const mode of ['network','refresh','search','dialog'])batch(mode,200)
+}
+cdp('Memory.simulatePressureNotification',{level:'critical'})
+sleep(3000)
+snapshot('pressure')
+req(path+'/url',{url:'about:blank'})
+sleep(4000)
+snapshot('blank')
+req(path,null,'DELETE')
+sleep(5000)
+snapshot('closed',false)
+if(execRunning())throw Error('Chromium did not exit')
+function execRunning(){return run('docker',['exec',id,'bash','-c',"grep -hl '^chromium-headle' /proc/[0-9]*/comm || true"]).length>0}

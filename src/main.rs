@@ -111,6 +111,23 @@ fn init(c: &Connection) -> Result<()> {
         }
     }
     c.execute_batch("CREATE INDEX IF NOT EXISTS listing_history ON listings(relisted_as) WHERE relisted_as IS NOT NULL")?;
+    // Transactional change counters also cover writes from other SQLite connections.
+    // Job history never invalidates listings. Delivery receipts only affect previews.
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS cache_revisions (
+        id INTEGER PRIMARY KEY CHECK(id=1), listings INTEGER NOT NULL, sent INTEGER NOT NULL
+    );
+    INSERT OR IGNORE INTO cache_revisions VALUES(1,0,0);",
+    )?;
+    for table in ["listings", "sent"] {
+        for action in ["INSERT", "UPDATE", "DELETE"] {
+            c.execute_batch(&format!(
+                "CREATE TRIGGER IF NOT EXISTS revision_{table}_{action}
+             AFTER {action} ON {table} BEGIN
+             UPDATE cache_revisions SET {table}={table}+1 WHERE id=1; END;"
+            ))?;
+        }
+    }
     Ok(())
 }
 fn run(job: &str, names: &[String]) -> Result<String> {
@@ -378,8 +395,14 @@ fn main() -> Result<()> {
         return scrape::smoke();
     }
     fs::create_dir_all(path(""))?;
-    let server = tiny_http::Server::http(env::var("BIND").unwrap_or("127.0.0.1:5000".into()))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let listener =
+        std::net::TcpListener::bind(env::var("BIND").unwrap_or("127.0.0.1:5000".into()))?;
+    // Linux inherits this setting on accepted sockets. Avoid waiting for an ACK
+    // between tiny_http's separate writes of headers and short JSON bodies.
+    #[cfg(target_os = "linux")]
+    socket2::SockRef::from(&listener).set_tcp_nodelay(true)?;
+    let server =
+        tiny_http::Server::from_listener(listener, None).map_err(|e| anyhow::anyhow!("{e}"))?;
     let c = db()?;
     init(&c)?;
     notify::init_store()?;
