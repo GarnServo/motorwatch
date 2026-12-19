@@ -186,6 +186,7 @@ document.addEventListener('visibilitychange',()=>{
 })
 const clock=s=>[s?.hour??18,s?.minute??0].map(n=>String(n).padStart(2,'0')).join(':')
 function render(){
+ marketPeek.hide()
  if(!config)return
  cancelAnimationFrame(searchFrame)
  request?.abort()
@@ -306,7 +307,167 @@ function comparison(c){
  if(delta===0)return '<small>At median</small>'
  return '<small class="'+(delta<0?'saving':'')+'">'+money(Math.abs(delta))+(delta<0?' below':' above')+'<span class="sr"> model median</span></small>'
 }
+// One floating card for all markets. Only the selected listing crosses the wire.
+const marketPeek=(()=>{
+ const pop=document.createElement('div')
+ pop.id='market-peek'
+ pop.setAttribute('role','group')
+ pop.setAttribute('aria-label','Listing preview')
+ pop.hidden=true
+ pop.innerHTML=`<div class="peek-info"></div><div class="peek-actions">
+ <button type="button" aria-label="Previous listing">←</button><small></small>
+ <button type="button" aria-label="Next listing">→</button>
+ <button type="button" class="peek-open">View listing</button></div>`
+ document.body.append(pop)
+ const info=pop.firstElementChild
+ const [prev,next,open]=pop.querySelectorAll('button')
+ let active,point,controller,leaveTimer,pending,frame,locked=false,drag=null,lastBin,lastLoad=0
+ function hide(){
+  clearTimeout(leaveTimer)
+  clearTimeout(pending)
+  cancelAnimationFrame(frame)
+  controller?.abort()
+  active?.classList.remove('exploring')
+  active=point=drag=lastBin=null
+  locked=false
+  pop.hidden=true
+ }
+ function position(){
+  if(!active?.isConnected)return hide()
+  const r=active.getBoundingClientRect()
+  const x=r.left+r.width*point.bin/1024
+  const width=pop.offsetWidth,height=pop.offsetHeight
+  const left=Math.max(8,Math.min(x-width/2,document.documentElement.clientWidth-width-8))
+  const above=r.top>height+14||r.top>innerHeight-r.bottom
+  const y=above?r.top-height-10:r.bottom+10
+  pop.style.left=left+'px'
+  pop.style.top=Math.max(8,Math.min(y,innerHeight-height-8))+'px'
+  active.style.setProperty('--point',point.bin*100/1024+'%')
+  active.classList.add('exploring')
+ }
+ async function load(target){
+  lastLoad=performance.now()
+  const ctrl=controller=new AbortController()
+  try{
+   const c=await api('point',{key:active.closest('.market').marketKey,scope:scope(),...target},ctrl.signal)
+   if(ctrl.signal.aborted||!active?.isConnected)return
+   point=c
+   lastBin=c.bin
+   const details=[c.kilometres!=null?num(c.kilometres)+' km':'',c.transmission,c.location].filter(Boolean).join(' · ')
+   const delta=c.delta===0?'At median':money(Math.abs(c.delta))+(c.delta<0?' below':' above')+' median'
+   const title=c.title||'Listing #'+c.listing_id
+   const image=photo(c)
+   info.innerHTML=(image?`<div class="peek-photo">${image}</div>`:'')+`<div><strong>${esc(title)}</strong><p>${esc(details)}</p>
+    <b>${money(c.price)}</b> <small class="${c.delta<0?'saving':''}">${delta}</small></div>`
+   pop.querySelector('.peek-actions small').textContent=(c.rank+1)+' / '+c.total
+   prev.disabled=!c.rank
+   next.disabled=c.rank===c.total-1
+   open.disabled=false
+   active.setAttribute('aria-valuenow',c.rank+1)
+   active.setAttribute('aria-valuetext',[title,money(c.price),details,delta].join(', '))
+   pop.hidden=false
+   position()
+  }catch(e){
+   if(ctrl.signal.aborted)return
+   hide()
+   if(e.name!=='AbortError')error(e)
+  }
+ }
+ function select(track,target,delay=0){
+  if(active!==track){hide();active=track}
+  clearTimeout(leaveTimer)
+  if(target.bin!=null&&lastBin===target.bin&&delay)return
+  lastBin=target.bin
+  controller?.abort()
+  clearTimeout(pending)
+  // Keep updating during a continuous drag, even when every frame hits a new bin.
+  const wait=point?Math.min(delay,lastLoad+55-performance.now()):delay
+  if(wait>0)pending=setTimeout(()=>load(target),wait)
+  else load(target)
+ }
+ function step(d){
+  if(point)select(active,{rank:Math.max(0,Math.min(point.total-1,point.rank+d))})
+ }
+ function inspect(track,x,delay){
+  const r=track.getBoundingClientRect()
+  const value=1024*(x-r.left)/r.width
+  const bins=track.bins
+  let lo=0,hi=bins.length-1
+  while(lo<hi){
+   const mid=(lo+hi)>>1
+   if(value>(bins[mid]+bins[mid+1])/2)lo=mid+1
+   else hi=mid
+  }
+  select(track,{bin:bins[lo]},delay)
+ }
+ function leave(){
+  if(!locked&&active)leaveTimer=setTimeout(hide,220)
+ }
+ function bind(track,bins){
+  track.bins=bins
+  track.onpointerdown=e=>{
+   if(e.button!==0)return
+   cancelAnimationFrame(frame)
+   inspect(track,e.clientX,0)
+   locked=true
+   drag=e.pointerId
+   track.setPointerCapture(drag)
+  }
+  track.onpointermove=e=>{
+   if(e.pointerId!==drag&&(e.pointerType!=='mouse'||locked))return
+   cancelAnimationFrame(frame)
+   frame=requestAnimationFrame(()=>inspect(track,e.clientX,35))
+  }
+  track.onlostpointercapture=()=>{drag=null}
+  track.onpointerup=e=>{
+   if(drag!==e.pointerId)return
+   cancelAnimationFrame(frame)
+   inspect(track,e.clientX,20)
+   drag=null
+  }
+  track.onpointercancel=hide
+  track.onpointerleave=()=>{
+   if(drag==null){cancelAnimationFrame(frame);leave()}
+  }
+  track.onpointerenter=e=>{
+   if(e.pointerType==='mouse'&&!locked)inspect(track,e.clientX,55)
+  }
+  track.onfocus=()=>{
+   if(track.matches(':focus-visible')&&active!==track)select(track,{rank:+track.getAttribute('aria-valuenow')-1})
+  }
+  track.onkeydown=e=>{
+   const k=e.key
+   if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','Enter',' '].includes(k))return
+   e.preventDefault()
+   const max=+track.getAttribute('aria-valuemax')-1
+   const rank=+track.getAttribute('aria-valuenow')-1
+   if(k==='Enter'||k===' '){
+    if(active===track&&point)open.click()
+    else select(track,{rank})
+    return
+   }
+   const d=k==='ArrowRight'||k==='ArrowUp'?1:-1
+   select(track,{rank:k==='Home'?0:k==='End'?max:Math.max(0,Math.min(max,rank+d))})
+   locked=true
+  }
+ }
+ prev.onclick=()=>step(-1)
+ next.onclick=()=>step(1)
+ open.onclick=()=>{if(point){const id=point.listing_id;hide();vehicle(id)}}
+ pop.onpointerenter=()=>clearTimeout(leaveTimer)
+ pop.onpointerleave=leave
+ function outside(e){
+  if(active&&!active.contains(e.target)&&!pop.contains(e.target))hide()
+ }
+ document.addEventListener('pointerdown',outside,true)
+ document.addEventListener('focusin',outside)
+ document.addEventListener('keydown',e=>{if(active&&e.key==='Escape')hide()})
+ window.addEventListener('scroll',hide,{passive:true})
+ window.addEventListener('resize',hide)
+ return {bind,hide}
+})()
 function market(markets,order){
+ marketPeek.hide()
  const summary=$('#summary')
  const cards=new Map(Array.from(summary.children,el=>[el.marketKey,el]))
  const next=order?order.map(key=>cards.get(key)):markets.map(data=>{
@@ -324,8 +485,9 @@ function market(markets,order){
    <div><small>Active market</small><h2>${esc(label)}</h2><p>${count} active${count===priced?'':' · '+priced+' priced, excluding auctions'}</p></div>
    <div class="median"><small>Model median</small><strong>${money(median)}</strong></div>
    <div class="range">${median?`<div class="scale"><span>Low <b>${money(min)}</b></span><span>High <b>${money(max)}</b></span></div>
-   <div class="track" aria-hidden="true"><svg viewBox="0 0 100 10" preserveAspectRatio="none"><path d="${dots}" vector-effect="non-scaling-stroke"/></svg><i class="pin" style="left:${position(median)}%"></i></div>`:'<p>At least two priced listings needed for a median.</p>'}</div>
+   <div class="track" tabindex="0" role="slider" aria-label="${esc(label)} listings by price" aria-valuemin="1" aria-valuemax="${priced}" aria-valuenow="1" aria-description="Use arrow keys to browse, Enter to open a listing and Escape to dismiss."><svg aria-hidden="true" viewBox="0 0 100 10" preserveAspectRatio="none"><path d="${dots}" vector-effect="non-scaling-stroke"/></svg><i class="pin" style="left:${position(median)}%"></i></div>`:'<p>At least two priced listings needed for a median.</p>'}</div>
   `
+  if(median)marketPeek.bind(card.querySelector(".track"),bins)
   return card
  })
  const keep=new Set(next)
@@ -447,6 +609,7 @@ function listingFocus(index,selector){
  return rows[Math.min(index,rows.length-1)]?.querySelector(selector)||$('#statusFilter')||$('h1')
 }
 function openSheet(title,body,actions='',submit){
+ marketPeek.hide()
  const sheet=$('#sheet')
  const reuse=title==='Listing filters'&&sheet.filterBody===body
  sheet.filterBody=title==='Listing filters'?body:null

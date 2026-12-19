@@ -299,7 +299,7 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
     let value = match (req.method().as_str(), route) {
         ("GET", "/api/channels") => notify::public(),
         ("GET", "/api/deals" | "/api/options")
-        | ("POST", "/api/browse" | "/api/vehicle" | "/api/deals") => {
+        | ("POST", "/api/point" | "/api/browse" | "/api/vehicle" | "/api/deals") => {
             let route = route.to_owned();
             let args = if req.method().as_str() == "POST" {
                 ensure!(local_run(req.headers()), "Missing X-Local-Run");
@@ -460,7 +460,7 @@ fn serve(server: &tiny_http::Server, browse: &Queue, preview: &Queue) {
     let tags = [tag(js), tag(css)];
     for req in server.incoming_requests() {
         let lane = match req.url().split('?').next().unwrap() {
-            "/api/browse" | "/api/options" | "/api/vehicle" => Some(browse),
+            "/api/point" | "/api/browse" | "/api/options" | "/api/vehicle" => Some(browse),
             "/api/deals" => Some(preview),
             _ => None,
         };

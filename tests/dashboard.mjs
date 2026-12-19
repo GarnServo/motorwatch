@@ -15,6 +15,10 @@ function setup(){
  const reply=value=>({ok:true,json:async()=>structuredClone(value)})
  window.fetch=async (url,options)=>{
   const args=JSON.parse(options?.body||'{}')
+  if(url==='/api/point'){
+   const rank=args.rank??(args.bin===0?0:119)
+   return reply({...listings[rank],rank,total:120,bin:rank?1024:0,delta:rank-59.5})
+  }
   if(url==='/api/vehicle')return reply({...listings.find(c=>c.listing_id===args.id),related:[],delta:null,inScope:true})
   if(url!=='/api/browse')return reply(fixtures[url.slice(5)])
   const {q,tab,dir,page,size,saved}=args
@@ -109,6 +113,22 @@ async function verify(dark,measure,reduced,fallback){
  const chart=$('#summary article')
  await refresh()
  check(chart===$('#summary article')&&!$('tbody tr .match'),'reuse market and remove obsolete badge')
+ const track=chart.querySelector('.track'),peek=$('#market-peek')
+ const keyPoint=key=>track.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}))
+ keyPoint('End')
+ await settle()
+ check(!peek.hidden&&peek.querySelector('strong').textContent==='Car 120','market keyboard preview')
+ keyPoint('ArrowLeft')
+ await settle()
+ check(peek.querySelector('strong').textContent==='Car 119','market previous listing')
+ keyPoint('Escape')
+ check(peek.hidden,'market escape')
+ const bounds=track.getBoundingClientRect()
+ track.dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse',clientX:bounds.left}))
+ await new Promise(resolve=>setTimeout(resolve,85))
+ check(peek.querySelector('strong').textContent==='Car 1'&&!peek.hidden,'hover market minimum')
+ document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))
+ check(peek.hidden,'dismiss market outside')
  const first=$('tbody tr'),head=$('thead tr'),pager=$('#size')
  change('.search input','car')
  await settle()

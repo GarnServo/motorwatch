@@ -35,6 +35,8 @@ Open [Motorwatch at 127.0.0.1:5000](http://127.0.0.1:5000). The first build comp
 4. Open **Listings** and select **Run search**. Check **Activity** for the result.
 5. Open a listing to see its photo, specifications, and price comparison. Use **Filters** to narrow the results.
 
+Hover over the price line in **Active market** to preview a listing. On a touchscreen, tap the line or slide along it. Use the arrows to browse listings that share a price. Select **View listing** to open the full details. With a keyboard, focus the line and use the arrow keys, Enter, and Escape.
+
 Leave the search price ceiling blank if you want to compare cheap cars against the wider market. Set your budget on the alert rule instead.
 
 ## Set up deal alerts

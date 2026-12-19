@@ -94,6 +94,39 @@ impl Cache {
         if !index.scope.is_object() || scope != index.scope {
             index.reprice(scope)
         }
+        if route == "/api/point" {
+            let m = index
+                .models
+                .iter()
+                .find(|m| args["key"] == m.key)
+                .context("Market unavailable")?;
+            let ids = &m.by_price;
+            let n = ids.len();
+            ensure!(n >= 2, "Market changed");
+            let price = |i: usize| index.rows[i].price.unwrap();
+            let bin = |i: usize| price_bin(price(i), price(ids[0]), price(ids[n - 1]));
+            let rank = if let Some(rank) = args["rank"].as_u64() {
+                rank as usize
+            } else {
+                let target = args["bin"].as_u64().context("Missing point")? as usize;
+                let rank = ids.partition_point(|&i| bin(i) < target);
+                ensure!(rank < n && bin(ids[rank]) == target, "Market changed");
+                rank
+            };
+            let &i = ids.get(rank).context("Listing unavailable")?;
+            let car = &index.rows[i];
+            let id = &index.strings[car.start..car.text];
+            let mut st=c.prepare_cached("SELECT title,photo,location,json_extract(specs,'$.Transmission') FROM listings WHERE listing_id=?")?;
+            let (title, photo, place, transmission) = st.query_row([id], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            return Ok(json!({"rank":rank,"bin":bin(i),"total":n,"listing_id":id,"title":title,"price":car.price,"delta":car.delta,"kilometres":car.km,"photo":photo,"location":place,"transmission":transmission}).to_string());
+        }
         if route == "/api/vehicle" {
             let id = args["id"].as_str().context("Missing listing")?;
             let car = index
@@ -169,7 +202,7 @@ struct Car {
 struct Market {
     key: String,
     count: usize,
-    prices: Vec<i64>,
+    by_price: Vec<usize>,
     median: Option<f64>,
     summary: V,
     signature: u64,
@@ -189,6 +222,13 @@ struct Index {
     groups: V,
     markets: Vec<usize>,
     revision: String,
+}
+fn price_bin(price: i64, min: i64, max: i64) -> usize {
+    if min == max {
+        512
+    } else {
+        ((price - min) as f64 * 1024. / (max - min) as f64).round() as usize
+    }
 }
 impl Index {
     fn load(c: &Connection) -> Result<Self> {
@@ -302,36 +342,35 @@ impl Index {
             .collect();
         for m in &mut self.models {
             m.count = 0;
-            m.prices.clear()
+            m.by_price.clear()
         }
-        for v in &mut self.rows {
+        for (i, v) in self.rows.iter_mut().enumerate() {
             v.included = (outside || v.tracked) && valid[v.attrs];
             if !v.included || v.expired || v.relisted {
                 continue;
             }
             let m = &mut self.models[v.model];
             m.count += 1;
-            if let Some(p) = v.price.filter(|&p| p > 0 && !v.auction) {
-                m.prices.push(p)
+            if !v.auction && v.price.is_some_and(|p| p > 0) {
+                m.by_price.push(i)
             }
         }
         for m in &mut self.models {
-            let p = &mut m.prices;
-            p.sort_unstable();
-            let n = p.len();
-            m.median = (n >= 2).then(|| (p[n / 2] as f64 + p[(n - 1) / 2] as f64) / 2.);
+            let ids = &mut m.by_price;
+            ids.sort_unstable_by_key(|&i| (self.rows[i].price, i));
+            let n = ids.len();
+            let price = |i: usize| self.rows[ids[i]].price.unwrap();
+            let min = (n > 0).then(|| price(0));
+            let max = (n > 0).then(|| price(n - 1));
+            m.median = (n >= 2).then(|| (price(n / 2) as f64 + price((n - 1) / 2) as f64) / 2.);
             let mut bins = Vec::new();
-            for &price in p.iter() {
-                let bin = if p[0] == p[n - 1] {
-                    512
-                } else {
-                    ((price - p[0]) as f64 * 1024. / (p[n - 1] - p[0]) as f64).round() as usize
-                };
+            for i in 0..n {
+                let bin = price_bin(price(i), price(0), price(n - 1));
                 if bins.last() != Some(&bin) {
                     bins.push(bin)
                 }
             }
-            m.summary = json!({"key":m.key,"median":m.median,"min":p.first(),"max":p.last(),"count":m.count,"priced":n,"bins":bins});
+            m.summary = json!({"key":m.key,"median":m.median,"min":min,"max":max,"count":m.count,"priced":n,"bins":bins});
             m.signature = fingerprint(m.summary.to_string());
         }
         for v in &mut self.rows {
@@ -531,5 +570,26 @@ fn scope_counts_order_and_history() -> Result<()> {
     let detail: V =
         serde_json::from_str(&cache.read(&c, "/api/vehicle", json!({"id":"1","scope":{}}))?)?;
     assert_eq!(detail["related"][0]["listing_id"], "4");
+    Ok(())
+}
+
+#[test]
+fn point_lookup_preserves_ties() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    init(&c)?;
+    c.execute_batch("INSERT INTO listings(listing_id,make,model,price,listed_as,expired_at) VALUES ('a','BMW','i8',100,NULL,NULL),('b','BMW','i8',100,NULL,NULL),('c','BMW','i8',40,'auctions',NULL),('d','BMW','i8',20,NULL,'2025');")?;
+    let mut cache = Cache::default();
+    let mut get = |args: V| -> Result<V> {
+        Ok(serde_json::from_str(&cache.read(
+            &c,
+            "/api/point",
+            args,
+        )?)?)
+    };
+    let a = get(json!({"scope":{},"key":"BMW I8","bin":512}))?;
+    assert_eq!(a["total"], 2);
+    let b = get(json!({"scope":{},"key":"BMW I8","rank":1}))?;
+    assert_ne!(a["listing_id"], b["listing_id"]);
+    assert!(get(json!({"scope":{},"key":"BMW I8","rank":2})).is_err());
     Ok(())
 }
