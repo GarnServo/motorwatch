@@ -25,9 +25,30 @@ fn config(name: &str) -> Result<V> {
         Err(e) => Err(e.into()),
     }
 }
+#[derive(Clone, Copy, Default, Deserialize, serde::Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum VehicleType {
+    #[default]
+    Car,
+    Motorcycle,
+}
+
+const BIKE_ROOT: &str = "https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/";
+
+fn vehicle_link(url: &str) -> bool {
+    url.starts_with("https://www.trademe.co.nz/a/motors/cars/") || url.starts_with(BIKE_ROOT)
+}
+
 #[derive(Clone, Default, Deserialize, serde::Serialize, Debug)]
 #[serde(default)]
 struct Filter {
+    vehicle_type: VehicleType,
+    category: Option<String>,
+    district_id: Option<u32>,
+    year_max: Option<i64>,
+    engine_size_min: Option<u32>,
+    engine_size_max: Option<u32>,
+    lams_approved: Option<bool>,
     name: String,
     attributes: filters::Attributes,
     make: Option<String>,
@@ -45,6 +66,10 @@ struct Filter {
     min_comps: Option<usize>,
 }
 impl Filter {
+    fn motorcycle(&self) -> bool {
+        self.vehicle_type == VehicleType::Motorcycle
+    }
+
     fn models(&self) -> Result<Vec<&str>> {
         match &self.model {
             V::Null => Ok(vec![""]),

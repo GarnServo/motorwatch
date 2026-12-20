@@ -418,3 +418,16 @@ th[aria-sort] button span{color:var(--burnt)}
 .peek-actions button:disabled{opacity:.45;cursor:default}
 .peek-actions .peek-open{margin-left:auto;width:100px;background:var(--ink);color:var(--paper);font-size:13px;padding-inline:8px}
 @media(max-width:360px){.peek-actions{gap:4px}.peek-actions .peek-open{padding-inline:7px}.peek-actions small{width:76px;font-size:10px}}
+
+.vehicle-switch{position:relative;display:grid;grid-template-columns:1fr 1fr;background:var(--wash);padding:4px;border-radius:14px}
+.vehicle-switch::before{content:"";position:absolute;inset:4px auto 4px 4px;width:calc(50% - 4px);border-radius:11px;background:var(--ink)}
+.vehicle-switch:has([value="motorcycle"]:checked)::before{transform:translateX(100%)}
+.vehicle-switch label{position:relative;place-items:center;min-height:48px;cursor:pointer;font-size:16px;font-weight:600;border-radius:11px}
+.vehicle-switch label:has(:checked){color:var(--paper)}
+.vehicle-switch label:has(:focus-visible){outline:3px solid var(--accent)}
+@media(prefers-reduced-motion:no-preference){
+ .vehicle-switch::before{transition:transform .18s ease}
+ .vehicle-switch label{transition:color .18s ease}
+}
+.vehicle-fields{display:contents}
+.vehicle-fields:disabled{display:none}

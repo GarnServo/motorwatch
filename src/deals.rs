@@ -123,7 +123,7 @@ impl PriceWindow {
 #[derive(Default)]
 struct Evaluation {
     eligibility: filters::Eligibility,
-    markets: std::collections::HashMap<(String, String, String), Vec<Comparable>>,
+    markets: std::collections::HashMap<(String, String, String, bool), Vec<Comparable>>,
 }
 #[cfg(test)]
 fn evaluate(
@@ -169,10 +169,13 @@ fn calculate(
     } else {
         ""
     };
+    let bike = f.motorcycle() as u8;
+    let latest = f.year_max.unwrap_or(i64::MAX);
     let mut candidates = c.prepare(&format!(
         "SELECT listing_id,title,price,year,kilometres,make,model,url,photo,location,json_extract(specs,'$.Transmission'),coalesce(listed_as,'classifieds'),relisted_as IS NULL,unixepoch(date_scraped) FROM listings l {scan}
  WHERE expired_at IS NULL AND price>0 AND year IS NOT NULL AND make<>'' AND model<>''
- AND unixepoch(date_scraped)>=?1
+ AND (coalesce(url,'') LIKE 'https://www.trademe.co.nz/a/motors/motorbikes/%')={bike}
+ AND year<={latest} AND unixepoch(date_scraped)>=?1
  AND (?2 IS NULL OR make=?2 COLLATE NOCASE) AND (?3 IS NULL OR year>=?3)
  AND (?4 IS NULL OR price>=?4) AND (?5 IS NULL OR price<=?5)
  AND (?6 IS NULL OR kilometres<=?6) AND (?7 IS NULL OR region_id=?7)
@@ -198,7 +201,7 @@ fn calculate(
         args.push(b);
     }
     let mut rows = candidates.query(args.as_slice())?;
-    let mut comps=c.prepare("SELECT listing_id,year,kilometres,price FROM listings WHERE make=?1 COLLATE NOCASE AND model=?2 COLLATE NOCASE AND year IS NOT NULL AND relisted_as IS NULL AND expired_at IS NULL AND price>0 AND coalesce(listed_as,'classifieds')=?3 ORDER BY price")?;
+    let mut comps=c.prepare("SELECT listing_id,year,kilometres,price FROM listings WHERE make=?1 COLLATE NOCASE AND model=?2 COLLATE NOCASE AND year IS NOT NULL AND relisted_as IS NULL AND expired_at IS NULL AND price>0 AND coalesce(listed_as,'classifieds')=?3 AND (coalesce(url,'') LIKE 'https://www.trademe.co.nz/a/motors/motorbikes/%')=?4 ORDER BY price")?;
     let mut previous = None;
     let mut window = PriceWindow::default();
     let mut out = vec![];
@@ -219,6 +222,7 @@ fn calculate(
             r.get::<_, String>(5)?.to_ascii_lowercase(),
             model.to_ascii_lowercase(),
             r.get::<_, String>(11)?,
+            f.motorcycle(),
         );
         let year: i64 = r.get(3)?;
         let km: Option<i64> = r.get(4)?;
@@ -230,9 +234,9 @@ fn calculate(
             let market = match cache.markets.entry(cohort.0.clone()) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    let (make, model, kind) = e.key();
+                    let (make, model, kind, bike) = e.key();
                     let group = comps
-                        .query_map(params![make, model, kind], |row| {
+                        .query_map(params![make, model, kind, bike], |row| {
                             Ok(Comparable {
                                 id: row.get(0)?,
                                 year: row.get(1)?,
@@ -550,6 +554,47 @@ fn review_and_delivery_keep_their_rule_evidence() -> Result<()> {
         sent,
         [("email".into(), 100., 3), ("discord".into(), 120., 5)]
     );
+    Ok(())
+}
+
+#[test]
+fn motorcycle_comparisons_exclude_cars_and_out_of_range_engines() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    init(&c)?;
+    for (id, price, engine) in [
+        ("1", 3000, "321cc"),
+        ("2", 4900, "321cc"),
+        ("3", 5100, "321cc"),
+        ("4", 9000, "900cc"),
+        ("5", 8000, "321cc"),
+    ] {
+        let url = if id == "5" {
+            "car".to_owned()
+        } else {
+            format!("{BIKE_ROOT}sports/yamaha/listing/{id}")
+        };
+        c.execute(
+            "INSERT INTO listings(listing_id,title,make,model,year,price,url,engine,date_scraped)
+            VALUES(?1,'R3','yamaha','R3',2018,?2,?3,?4,?5)",
+            params![
+                id,
+                price,
+                url,
+                engine,
+                Local::now().naive_local().to_string()
+            ],
+        )?;
+    }
+    let mut cache = Evaluation::default();
+    assert!(evaluate(&c, &Filter::default(), &[], &mut cache)?.is_empty());
+    let mut rule: Filter =
+        serde_json::from_value(json!({"vehicle_type":"motorcycle","engine_size_max":750}))?;
+    let found = evaluate(&c, &rule, &[], &mut cache)?;
+    assert_eq!(found[0].id, "1");
+    assert_eq!(found[0].alert.comparisons, 2);
+    assert_eq!(found[0].alert.median, 5000.);
+    rule.engine_size_max = Some(300);
+    assert!(evaluate(&c, &rule, &[], &mut cache)?.is_empty());
     Ok(())
 }
 

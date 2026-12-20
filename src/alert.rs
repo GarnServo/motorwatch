@@ -53,9 +53,7 @@ impl Alert {
             .then(|| format!("https://trademe.tmcdn.co.nz/photoserver/1024sq/{id}.jpg"))
     }
     pub fn link(&self) -> Option<&str> {
-        self.url
-            .starts_with("https://www.trademe.co.nz/a/motors/cars/")
-            .then_some(&self.url)
+        crate::vehicle_link(&self.url).then_some(&self.url)
     }
     pub fn specs(&self) -> String {
         [

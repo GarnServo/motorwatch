@@ -123,10 +123,7 @@ impl Browser {
         Ok(b)
     }
     fn navigate_detail(&self, url: &str) -> Result<()> {
-        ensure!(
-            url.starts_with("https://www.trademe.co.nz/a/motors/cars/"),
-            "Invalid listing link"
-        );
+        ensure!(vehicle_link(url), "Invalid listing link");
         self.post(&format!("{}/url", self.session), json!({"url":url}))?;
         Ok(())
     }
@@ -188,7 +185,7 @@ impl Browser {
             thread::sleep(Duration::from_millis(ms));
             let v = self.post(
                 &format!("{}/execute/sync", self.session),
-                json!({"script":include_str!("cards.js"),"args":[]}),
+                json!({"script":include_str!("cards.js"),"args":[url.starts_with(BIKE_ROOT)]}),
             )?;
             let ready = v["cards"][0].is_object();
             let complete = v["next"] == true
@@ -210,8 +207,25 @@ impl Browser {
     }
 }
 pub(super) fn search(f: &Filter, model: &str, page: u64) -> Result<String> {
-    let mut url = "https://www.trademe.co.nz/a/motors/cars".to_string();
-    for slug in [f.make.as_deref().unwrap_or(""), model] {
+    let make = f.make.as_deref().unwrap_or("");
+    let (root, slugs) = if f.motorcycle() {
+        ensure!(
+            !matches!((f.engine_size_min,f.engine_size_max),(Some(a),Some(b)) if a>b),
+            "Minimum engine size exceeds maximum"
+        );
+        ensure!(
+            !matches!((f.year_min,f.year_max),(Some(a),Some(b)) if a>b),
+            "Earliest year exceeds latest year"
+        );
+        (
+            BIKE_ROOT.trim_end_matches('/'),
+            [f.category.as_deref().unwrap_or(""), make],
+        )
+    } else {
+        ("https://www.trademe.co.nz/a/motors/cars", [make, model])
+    };
+    let mut url = root.to_string();
+    for slug in slugs {
         ensure!(
             slug.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_ ".contains(c)),
@@ -232,6 +246,31 @@ pub(super) fn search(f: &Filter, model: &str, page: u64) -> Result<String> {
     ] {
         if let Some(n) = val {
             url += &format!("&{key}={n}")
+        }
+    }
+    if f.motorcycle() {
+        if !model.is_empty() {
+            url += "&search_string=";
+            for b in model.bytes() {
+                if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                    url.push(b as char);
+                } else {
+                    url += &format!("%{b:02X}");
+                }
+            }
+        }
+        for (key, val) in [
+            ("year_max", f.year_max),
+            ("engine_size_min", f.engine_size_min.map(i64::from)),
+            ("engine_size_max", f.engine_size_max.map(i64::from)),
+            ("user_district", f.district_id.map(i64::from)),
+        ] {
+            if let Some(n) = val {
+                url += &format!("&{key}={n}");
+            }
+        }
+        if f.lams_approved == Some(true) {
+            url += "&lams_approved=true";
         }
     }
     if let Some(k) = f.kind() {
@@ -274,10 +313,22 @@ fn reconcile(
     let mut inherit =
         tx.prepare("INSERT OR IGNORE INTO sent SELECT filter,?1,price FROM sent WHERE id=?2")?;
     let mut q=tx.prepare("SELECT listing_id,year,kilometres,price,location,photo,make,model,json_extract(specs,'$.\"Number plate\"') FROM listings
- WHERE expired_at IS NULL AND (?1='' OR make=?1 COLLATE NOCASE) AND (?2='' OR model=?2 COLLATE NOCASE)
+ WHERE expired_at IS NULL AND coalesce(url,'') NOT LIKE 'https://www.trademe.co.nz/a/motors/motorbikes/%' AND (?1='' OR make=?1 COLLATE NOCASE) AND (?2='' OR model=?2 COLLATE NOCASE)
  AND (?3 IS NULL OR year>=?3) AND (?4 IS NULL OR price>=?4) AND (?5 IS NULL OR price<=?5)
  AND (?6 IS NULL OR kilometres<=?6) AND (?7 IS NULL OR region_id=?7) AND (?8 IS NULL OR listed_as=?8)")?;
     for (f, model) in scopes {
+        // A keyword or LAMS search cannot be reconstructed from listing columns.
+        // Only expire bikes previously seen in this exact completed search.
+        if f.motorcycle() {
+            let mut prior = tx.prepare("SELECT listing_id FROM bike_results WHERE search=?")?;
+            for id in prior.query_map([search(f, model, 1)?], |r| r.get::<_, String>(0))? {
+                let id = id?;
+                if !cars.contains_key(&id) {
+                    closed += expire.execute(params![now, Option::<String>::None, id])?;
+                }
+            }
+            continue;
+        }
         let make = f.make.as_deref().unwrap_or("");
         // Completed searches can differ in name or attributes but cover the same SQL scope.
         if !seen.insert((
@@ -336,7 +387,8 @@ fn reconcile(
                 .into_iter()
                 .map(|id| (id, &cars[id]))
                 .filter(|(_, v)| {
-                    if year != v["year"].as_i64()
+                    if v["url"].as_str().is_some_and(|u| u.starts_with(BIKE_ROOT))
+                        || year != v["year"].as_i64()
                         || !make.eq_ignore_ascii_case(v["make"].as_str().unwrap_or(""))
                         || !model.eq_ignore_ascii_case(v["model"].as_str().unwrap_or(""))
                     {
@@ -463,6 +515,19 @@ fn save(
                 } else {
                     update.execute(values)?;
                 }
+            }
+        }
+    }
+    if scopes.iter().any(|(f, _)| f.motorcycle()) || cars.values().any(|v| v["searches"].is_array())
+    {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS bike_results(
+            search TEXT, listing_id TEXT, PRIMARY KEY(search,listing_id)) WITHOUT ROWID",
+        )?;
+        let mut add = tx.prepare("INSERT OR IGNORE INTO bike_results VALUES(?,?)")?;
+        for (id, card) in &cars {
+            for query in card["searches"].as_array().into_iter().flatten() {
+                add.execute(params![query.as_str(), id])?;
             }
         }
     }
@@ -639,11 +704,26 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
                     scopes.push((f.clone(), model.to_owned()));
                 }
             }
-            source_filters.push((f.clone(), ids));
+            source_filters.push((f.clone(), ids, model.to_owned()));
         }
     }
     let pages_done = std::time::Instant::now();
     let (fresh, missing) = enrich(&browser, c, &mut cars)?;
+    for (f, ids, model) in &source_filters {
+        if f.motorcycle() {
+            let query = search(f, model, 1)?;
+            for id in ids {
+                let card = cars.get_mut(id).unwrap();
+                if card["searches"].is_null() {
+                    card["searches"] = json!([]);
+                }
+                card["searches"].as_array_mut().unwrap().push(json!(query));
+                if card["specs"]["Model"].is_string() {
+                    card["model"] = card["specs"]["Model"].clone();
+                }
+            }
+        }
+    }
     let enriched = std::time::Instant::now();
     drop(browser);
     let matched = cars
@@ -656,7 +736,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
             );
             source_filters
                 .iter()
-                .any(|(f, ids)| ids.contains(id.as_str()) && f.accepts(&attrs))
+                .any(|(f, ids, _)| ids.contains(id.as_str()) && f.accepts(&attrs))
         })
         .count();
     let cached = cars.len() - fresh - missing;
@@ -694,6 +774,45 @@ mod tests {
     fn car(id: &str, model: &str) -> V {
         json!({"id":id,"year":2015,"make":"bmw","model":model,"price":89500,"km":33500,"title":"Car","url":"test"})
     }
+    #[test]
+    fn motorcycle_search_and_history() -> Result<()> {
+        let f: Filter = serde_json::from_value(json!({
+            "vehicle_type":"motorcycle","make":"Yamaha","category":"sports",
+            "engine_size_min":50,"engine_size_max":750,"year_min":1999,"year_max":2026,
+            "min_price":500,"max_price":20000,"region_id":2,"district_id":13,"lams_approved":true
+        }))?;
+        let url = search(&f, "R3", 2)?;
+        assert_eq!(
+            url,
+            format!(
+                "{BIKE_ROOT}sports/yamaha/search?auto_category_jump=false&page=2&year_min=1999&price_min=500&price_max=20000&user_region=2&search_string=R3&year_max=2026&engine_size_min=50&engine_size_max=750&user_district=13&lams_approved=true"
+            )
+        );
+        assert!(search(&f, "R3 & MT", 1)?.contains("search_string=R3%20%26%20MT"));
+        let mut c = Connection::open_in_memory()?;
+        init(&c)?;
+        let bike = json!({"id":"1","make":"yamaha","model":"R3","title":"Yamaha R3 2018",
+            "year":2018,"price":4900,"engine":"321cc","url":format!("{BIKE_ROOT}sports/yamaha/listing/1"),
+            "searches":[search(&f,"R3",1)?]});
+        save(&mut c, HashMap::from([("1".to_owned(), bike)]), &[])?;
+        let active = |db: &Connection| {
+            db.query_row(
+                "SELECT expired_at IS NULL FROM listings WHERE listing_id='1'",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+        };
+        save(
+            &mut c,
+            HashMap::new(),
+            &[(Filter::default(), String::new()), (f.clone(), "MT".into())],
+        )?;
+        assert!(active(&c)?);
+        save(&mut c, HashMap::new(), &[(f, "R3".into())])?;
+        assert!(!active(&c)?);
+        Ok(())
+    }
+
     #[test]
     fn bulk_saves_bound_the_journal_and_restore_external_tracking() -> Result<()> {
         let mut c = Connection::open_in_memory()?;

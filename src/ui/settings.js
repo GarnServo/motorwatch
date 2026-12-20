@@ -5,13 +5,20 @@ import { describe, loadOptions, readAttributes, vehicleFields } from './filters.
 import { api } from './api.js'
 import { openSheet } from './dialogs.js'
 
+function vehicleSummary(f){
+ const bike=f.vehicle_type==='motorcycle'
+ return [bike?'Motorcycle':'Car',f.category,f.make,f.model,
+  f.engine_size_min&&'From '+f.engine_size_min+' cc',f.engine_size_max&&'Up to '+f.engine_size_max+' cc',
+  f.lams_approved&&'LAMS approved',f.year_min&&f.year_min+'+',f.year_max&&'Through '+f.year_max].filter(Boolean).join(' · ')
+}
+
 export function createSettings({refresh,render}){
  function rules(){
   const alerts=appState.view==='alerts'
   const items=alerts?appState.config.alerts:appState.config.searches.filter_sets
-  content.innerHTML=(alerts?`<div class="panel"><div class="block"><h2>Ready to send · ${alertState.deals.total}</h2><p>Alert rules compare each vehicle with similar cars, excluding the vehicle itself.</p>${deliveryNames().length?'<p>Up to 500 vehicles per digest · '+deliveryNames().join(', ')+'</p>':'<p><a class="btn" href="#channels">Set up notifications</a></p>'}</div>${alertState.deals.items.map(review).join('')||empty('No pending deals for the enabled channels.')}${alertState.deals.total>50?reviewPager():''}</div>`:'')+
+  content.innerHTML=(alerts?`<div class="panel"><div class="block"><h2>Ready to send · ${alertState.deals.total}</h2><p>Alert rules compare each vehicle with similar vehicles, excluding the vehicle itself.</p>${deliveryNames().length?'<p>Up to 500 vehicles per digest · '+deliveryNames().join(', ')+'</p>':'<p><a class="btn" href="#channels">Set up notifications</a></p>'}</div>${alertState.deals.items.map(review).join('')||empty('No pending deals for the enabled channels.')}${alertState.deals.total>50?reviewPager():''}</div>`:'')+
   `<div class="panel"><div class="block line"><h2>${alerts?'Alert rules':'Vehicle searches'}</h2>${alerts?'':btn('pages',appState.config.searches.max_pages+' pages per search','settings')}</div>
-  ${items.map((f,i)=>`<div class="line block"><div><h3>${esc(f.name)}</h3><p>${esc([f.make,f.model,describe(f.attributes),f.year_min&&f.year_min+'+',f.max_price&&'Up to '+money(f.max_price),f.max_kms&&num(f.max_kms)+' km max',alerts&&'Last '+(f.days_back??3)+' days'].filter(Boolean).join(' · ')||'All vehicles')}</p></div>${btn('edit:'+i,'Edit<span class="sr"> '+esc(f.name)+'</span>')}</div>`).join('')||empty('Create your first rule to get started.')}</div>`
+  ${items.map((f,i)=>`<div class="line block"><div><h3>${esc(f.name)}</h3><p>${esc([vehicleSummary(f),describe(f.attributes),f.max_price&&'Up to '+money(f.max_price),f.max_kms&&num(f.max_kms)+' km max',alerts&&'Last '+(f.days_back??3)+' days'].filter(Boolean).join(' · ')||'All vehicles')}</p></div>${btn('edit:'+i,'Edit<span class="sr"> '+esc(f.name)+'</span>')}</div>`).join('')||empty('Create your first rule to get started.')}</div>`
  }
  async function update(key,value,previous){
   appState.config=await api('settings',{key,value,previous})
@@ -31,33 +38,58 @@ export function createSettings({refresh,render}){
 
   const schedule=appState.config.schedule[alerts?'mailer':'scraper']
   const linked=schedule?.filter_names?.includes(f.name)||schedule?.rows?.some(r=>r.name===f.name&&(r.interval||alerts&&Object.keys(channelNames).some(k=>appState.channels[k]?.enabled&&!r.channels.includes(k))))
+  const bike=f.vehicle_type==='motorcycle'
   openSheet((adding?'New ':'Edit ')+(alerts?'alert rule':'search'),`<div class="grid">
+  <div class="wide vehicle-switch" role="radiogroup" aria-label="Vehicle type">
+   <label><input class="sr" type="radio" name="vehicle_type" value="car" ${bike?'':'checked'}>Car</label>
+   <label><input class="sr" type="radio" name="vehicle_type" value="motorcycle" ${bike?'checked':''}>Motorcycle</label>
+  </div>
   ${field('Name','name',f.name,'text','required maxlength="80"'+(linked?' readonly':''))}
   <label>Listing type<select name="classifieds"><option value="">Any</option><option value="true" ${f.classifieds===true?'selected':''}>Classified</option><option value="false" ${f.classifieds===false?'selected':''}>Auction</option></select></label>
-  ${field('Make','make',f.make,'text')}${field('Models, comma separated','model',f.model,'text')}
+  <fieldset class="vehicle-fields" data-vehicle="car" ${bike?'disabled':''}>
+  ${field('Make','make',bike?'':f.make,'text')}${field('Models, comma separated','model',bike?'':f.model,'text')}
+  </fieldset>
+  <fieldset class="vehicle-fields" data-vehicle="motorcycle" ${bike?'':'disabled'}>
+  ${alerts?'':field('Category','category',f.category,'text','placeholder="sports"')}
+  ${field('Make','make',bike?f.make:'','text','placeholder="yamaha"')}
+  ${field(alerts?'Exact model':'Search keywords','model',bike?f.model:'','text','placeholder="R3"')}
+  ${field('Latest year','year_max',f.year_max)}
+  ${field('Minimum engine size (cc)','engine_size_min',f.engine_size_min)}
+  ${field('Maximum engine size (cc)','engine_size_max',f.engine_size_max)}
+  ${alerts?'':field('Trade Me district ID','district_id',f.district_id)+`<label>LAMS approval<select name="lams_approved"><option value="">Any</option><option value="true" ${f.lams_approved?'selected':''}>Approved only</option></select></label>`}
+  </fieldset>
   ${field('Minimum price','min_price',f.min_price)}${field('Maximum price','max_price',f.max_price)}
   ${field('Earliest year','year_min',f.year_min)}${field('Maximum km','max_kms',f.max_kms)}
   ${field('Trade Me region ID','region_id',f.region_id)}
   ${alerts?field('Lookback in days','days_back',f.days_back??3)+field('Year difference ±','year_window',f.year_window??2)+field('Mileage difference ± km','km_window',f.km_window)+field('Minimum discount %','min_discount',f.min_discount??0,'number','max="100" step="0.1"')+field('Minimum comparisons','min_comps',f.min_comps??2,'number','required') :''}
+  <fieldset class="vehicle-fields" data-vehicle="car" ${bike?'disabled':''}>
   <details class="wide preferences" ${Object.keys(f.attributes||{}).length?'open':''}><summary>Vehicle specifications</summary>
   <p>${alerts?'Only vehicles meeting these specifications qualify, both as deals and as price comparisons.':'Apply after fetching details. Unmatched vehicles stay in history and outside the default market.'} Each selected field must match. Use exact values and enter engine size in cc.</p>
   <div class="grid spec-form">${vehicleFields(f.attributes)}</div></details>
-  <small class="wide">Use Trade Me URL names, e.g. bmw and i8. Leave optional limits blank for any value.${linked?' To rename or delete, first save this row as Manual only with all available channels selected in Schedule.':''}</small></div>`,
+  </fieldset>
+  <small class="wide">Use Trade Me URL names for makes and categories. Leave optional limits blank for any value.${linked?' To rename or delete, first save this row as Manual only with all available channels selected in Schedule.':''}</small></div>`,
   (adding||linked?'':btn('delete','Delete','','danger'))+btn('close','Cancel')+submit('Save changes'),async fd=>{
-  const draft={...f,attributes:readAttributes(fd)}
+  const draft={...f,attributes:readAttributes(fd),vehicle_type:fd.get('vehicle_type')}
+  if(draft.vehicle_type==='car'){
+   for(const key of ['category','year_max','engine_size_min','engine_size_max','district_id','lams_approved'])delete draft[key]
+  }
   for(const [k,v] of fd){
-  if(k.startsWith('spec-'))continue
+  if(k.startsWith('spec-')||k==='vehicle_type')continue
   if(k==='name')draft.name=v.trim()
-  else if(k==='make')draft.make=v.trim().toLowerCase()||null
+  else if(k==='make'||k==='category')draft[k]=v.trim().toLowerCase()||null
+  else if(k==='model'&&draft.vehicle_type==='motorcycle')draft.model=v.trim()||null
   else if(k==='model'){
   const a=v.toLowerCase().split(',').map(x=>x.trim()).filter(Boolean)
   draft.model=a.length>1?a:a[0]||null
-  }else if(k==='classifieds')draft[k]=v===''?null:v==='true'
+  }else if(k==='classifieds'||k==='lams_approved')draft[k]=v===''?null:v==='true'
   else draft[k]=v===''?null:+v
   }
   if(alerts&&draft.min_comps<2)throw Error('Choose at least two comparisons.')
   await save(adding?[...items,draft]:items.with(index,draft))
   })
+  $('.vehicle-switch').onchange=e=>{
+   for(const group of dialog.querySelectorAll('[data-vehicle]'))group.disabled=group.dataset.vehicle!==e.target.value
+  }
   const del=$('[data-act="delete"]')
   if(del)del.onclick=async()=>{
   if(!confirm('Delete '+f.name+'? Existing listings will be kept.'))return
@@ -80,7 +112,7 @@ export function createSettings({refresh,render}){
   const r=scheduleRow(job,f.name),i=rows.length
   rows.push({job,r})
   return `<div class="block timing" role="group" aria-labelledby="rule${i}">
-  <div class="timing-name"><h3 id="rule${i}">${esc(f.name)}</h3><small>${esc([f.make,f.model,describe(f.attributes),f.max_price&&'Up to '+money(f.max_price)].filter(Boolean).join(' · ')||'All vehicles')}</small></div>
+  <div class="timing-name"><h3 id="rule${i}">${esc(f.name)}</h3><small>${esc([vehicleSummary(f),describe(f.attributes),f.max_price&&'Up to '+money(f.max_price)].filter(Boolean).join(' · ')||'All vehicles')}</small></div>
   <div class="cadence"><label><span class="sr">Frequency for ${esc(f.name)}</span><select name="freq${i}">${options.map(([n,label])=>`<option value="${n}" ${r.interval===n?'selected':''}>${label}</option>`).join('')}</select></label>
   <input type="time" name="time${i}" aria-label="Daily time for ${esc(f.name)}" value="${clock(r)}" required ${r.interval===1440?'':'disabled hidden'}></div>
   ${job==='mailer'?`<fieldset class="routes"><legend class="sr">Delivery channels for ${esc(f.name)}</legend>${Object.entries(channelNames).map(([k,label])=>{

@@ -740,7 +740,7 @@ impl Index {
             // Date order can jump between distant pages on every row.
             "NOT INDEXED"
         };
-        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,make,model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped FROM listings {restrict}"))?;
+        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,make,model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,url FROM listings {restrict}"))?;
         let mut rows = if let Some(ids) = ids {
             st.query([serde_json::to_string(ids)?])?
         } else {
@@ -758,6 +758,9 @@ impl Index {
             name.push_str(make);
             name.push(' ');
             name.push_str(model);
+            if s(15).starts_with(BIKE_ROOT) {
+                name.push_str(" · Motorcycle");
+            }
             if name.is_ascii() {
                 name.make_ascii_uppercase();
             } else {
@@ -838,7 +841,13 @@ impl Index {
                     buffer.push_str(value);
                 }
             }
-            let tracked = filters::tracked(&searches, make, model, &index.specs[attrs]);
+            let tracked = filters::tracked(
+                &searches,
+                s(15).starts_with(BIKE_ROOT),
+                make,
+                model,
+                &index.specs[attrs],
+            );
             let date = r.get_ref(14)?.as_str().ok();
             let rank = last_date
                 .filter(|&i| index.dates[i].as_deref() == date)

@@ -22,6 +22,14 @@ for (const node of document.querySelectorAll('.tm-motors-vehicle-attributes__tag
   if (text.toLowerCase().startsWith(key.trim().toLowerCase())) text = text.slice(key.trim().length).replace(/^[:\s]+/,'');
   add(key, text);
 }
+if (location.pathname.startsWith('/a/motors/motorbikes/motorbikes/')) {
+  for (const term of document.querySelectorAll('dt,th')) {
+    const key = term.textContent.trim().replace(/:$/, '');
+    if (['Model','Engine size','LAMS approved','Type'].includes(key)) {
+      add(key, term.nextElementSibling?.textContent);
+    }
+  }
+}
 // Some pages publish more vehicle fields in their structured data.
 for (const script of document.querySelectorAll('tm-motors-listing-json-ld script[type="application/ld+json"]')) {
   let car;

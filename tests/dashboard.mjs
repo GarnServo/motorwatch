@@ -98,6 +98,10 @@ async function verify(dark,measure,reduced,fallback){
  const check=(ok,label)=>{if(!ok)throw Error(label)}
  if(reduced)check(matchMedia('(prefers-reduced-motion: reduce)').matches,'reduced motion')
  if(dark)check(matchMedia('(prefers-color-scheme: dark)').matches,'dark theme')
+ const doc=new DOMParser().parseFromString('<a href="https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/sports/yamaha/listing/123">Yamaha R3 2018&#10;321cc 25,500km&#10;Asking price $4,900</a>','text/html')
+ const [bike]=extractCards(true,doc).cards
+ check(bike?.make==='yamaha'&&bike.model==='R3'&&bike.id==='123'&&bike.engine==='321cc'&&bike.km===25500&&bike.price===4900,'motorcycle card')
+ check(!extractCards(false,doc).cards.length,'car search ignores motorcycle cards')
  const fetchDashboard=window.fetch
  await refresh()
  clearTimeout(timer)
@@ -524,6 +528,14 @@ async function verify(dark,measure,reduced,fallback){
  await edit('new')
  $('dialog input[name=name]').value='Hybrid'
  $('dialog input[name=model]').value='A, B'
+ $('dialog [value=motorcycle]').click()
+ $('dialog [name=category]').value='sports'
+ $('dialog [name=model]:enabled').value='R3'
+ $('dialog [name=lams_approved]').value='true'
+ const bikeForm=new FormData($('dialog form'))
+ check(bikeForm.get('model')==='R3'&&bikeForm.get('lams_approved')==='true'&&bikeForm.get('name')==='Hybrid','motorcycle fields')
+ $('dialog [value=car]').click()
+ check(!new FormData($('dialog form')).has('category'),'car excludes bike fields')
  await submitEdit()
  check(!dialog.open&&oldSearches.filter_sets.length===0&&config.searches.filter_sets[0].model.join()==='a,b','save search and reload')
  const car={photo:'123.jpg',title:'Test'}
@@ -551,6 +563,9 @@ const html=read('index.html').replace(/<link [^>]+>/g,'').replace('<script type=
 const page=html.replace('</head>',()=>`<style>${read('app.css')}</style></head>`).replace('</body>',()=>`<script>
 const report=message=>navigator.sendBeacon('/result',message)
 window.onerror=message=>report('FAIL '+message);
+function extractCards(bike,document){
+${read("cards.js")}
+}
 function extractVehicle(id,document,location){
 ${read('details.js')}
 }

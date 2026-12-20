@@ -75,6 +75,12 @@ Hover over the price line in **Active market** to preview a listing. On a touchs
 
 Leave the search price ceiling blank if you want to compare cheap cars against the wider market. Set your budget on the alert rule instead.
 
+### Search for motorcycles
+
+In **New search**, switch to **Motorcycle** above **Name**. For a Yamaha R3 search, enter `sports` for **Category**, `yamaha` for **Make**, and `R3` for **Search keywords**. Category and make come from the Trade Me URL. Keywords go into `search_string`. You can limit engine size in cc, set the latest year, enter region and district IDs, and select LAMS approval.
+
+Choose **Motorcycle** on the alert rule too. Alerts use the exact model shown in the listing and compare motorcycles separately from cars. Existing searches and rules default to **Car**.
+
 ## Set up deal alerts
 
 1. Open **Settings → Notifications** and enable a delivery channel. **Send test** sends a simulated deal to the saved destination.

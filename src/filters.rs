@@ -139,9 +139,24 @@ pub fn searches() -> Result<Vec<Filter>> {
 
 // Search specifications control the visible market. Keep the raw observations
 // for expiry, cache reuse and immediate re-filtering when a rule changes.
-pub fn tracked(searches: &[Filter], make: &str, model: &str, attrs: &Attributes) -> bool {
+pub fn tracked(
+    searches: &[Filter],
+    bike: bool,
+    make: &str,
+    model: &str,
+    attrs: &Attributes,
+) -> bool {
     let mut covered = false;
-    for f in searches.iter().filter(|f| f.covers(make, model)) {
+    for f in searches.iter().filter(|f| {
+        f.motorcycle() == bike
+            && (if bike {
+                f.make
+                    .as_deref()
+                    .is_none_or(|m| m.is_empty() || m.eq_ignore_ascii_case(make))
+            } else {
+                f.covers(make, model)
+            })
+    }) {
         covered = true;
         if f.accepts(attrs) {
             return true;
@@ -150,7 +165,7 @@ pub fn tracked(searches: &[Filter], make: &str, model: &str, attrs: &Attributes)
     !covered
 }
 
-type Groups = HashMap<(String, String, Attributes), Vec<String>>;
+type Groups = HashMap<(bool, String, String, Attributes), Vec<String>>;
 // Shared only within one evaluation, so changed searches cannot leave stale attributes.
 #[derive(Default)]
 pub struct Eligibility {
@@ -165,11 +180,15 @@ impl Eligibility {
         searches: &[Filter],
     ) -> Result<Option<&HashSet<String>>> {
         rule.check_attributes()?;
-        if rule.attributes.is_empty() && searches.iter().all(|s| s.attributes.is_empty()) {
+        if rule.engine_size_min.is_none()
+            && rule.engine_size_max.is_none()
+            && rule.attributes.is_empty()
+            && searches.iter().all(|s| s.attributes.is_empty())
+        {
             return Ok(None);
         }
         if self.vehicles.is_none() {
-            let mut query=c.prepare("SELECT listing_id,make,model,specs,fuel,engine FROM listings WHERE expired_at IS NULL AND price>0 AND make IS NOT NULL AND model IS NOT NULL")?;
+            let mut query=c.prepare("SELECT listing_id,make,model,specs,fuel,engine,url FROM listings WHERE expired_at IS NULL AND price>0 AND make IS NOT NULL AND model IS NOT NULL")?;
             let mut rows = query.query([])?;
             let mut vehicles = Groups::new();
             while let Some(r) = rows.next()? {
@@ -185,16 +204,29 @@ impl Eligibility {
                     r.get::<_, Option<String>>(5)?.as_deref(),
                 );
                 vehicles
-                    .entry((make, model, attrs))
+                    .entry((
+                        r.get::<_, Option<String>>(6)?
+                            .is_some_and(|u| u.starts_with(BIKE_ROOT)),
+                        make,
+                        model,
+                        attrs,
+                    ))
                     .or_default()
                     .push(r.get(0)?);
             }
-            vehicles.retain(|(make, model, attrs), _| tracked(searches, make, model, attrs));
+            vehicles.retain(|(bike, make, model, attrs), _| {
+                tracked(searches, *bike, make, model, attrs)
+            });
             self.vehicles = Some(vehicles);
         }
         // Only these fields affect eligibility. Keep one set to bound memory across many rules.
         if self.last.as_ref().is_none_or(|(f, _)| {
-            f.make != rule.make || f.model != rule.model || f.attributes != rule.attributes
+            f.vehicle_type != rule.vehicle_type
+                || f.engine_size_min != rule.engine_size_min
+                || f.engine_size_max != rule.engine_size_max
+                || f.make != rule.make
+                || f.model != rule.model
+                || f.attributes != rule.attributes
         }) {
             let needed: Attributes = rule
                 .attributes
@@ -205,8 +237,17 @@ impl Eligibility {
                 .vehicles
                 .iter()
                 .flatten()
-                .filter(|((make, model, attrs), _)| {
-                    rule.covers(make, model) && needed.iter().all(|(k, v)| attrs.get(k) == Some(v))
+                .filter(|((bike, make, model, attrs), _)| {
+                    let cc = attrs.get("Engine size").and_then(|n| n.parse::<u32>().ok());
+                    *bike == rule.motorcycle()
+                        && rule
+                            .engine_size_min
+                            .is_none_or(|min| cc.is_some_and(|v| v >= min))
+                        && rule
+                            .engine_size_max
+                            .is_none_or(|max| cc.is_some_and(|v| v <= max))
+                        && rule.covers(make, model)
+                        && needed.iter().all(|(k, v)| attrs.get(k) == Some(v))
                 })
                 .flat_map(|(_, ids)| ids.iter().cloned())
                 .collect();
@@ -229,7 +270,25 @@ fn normalized_and_missing() {
     assert_eq!(normalize("Number of owners", "5+ owners"), "5+");
     attrs.remove("Transmission");
     assert!(!f.accepts(&attrs));
-    assert!(!tracked(std::slice::from_ref(&f), "Mazda", "MX-5", &attrs));
-    assert!(tracked(std::slice::from_ref(&f), "BMW", "i8", &attrs));
-    assert!(tracked(&[f, Filter::default()], "Mazda", "mx-5", &attrs));
+    assert!(!tracked(
+        std::slice::from_ref(&f),
+        false,
+        "Mazda",
+        "MX-5",
+        &attrs
+    ));
+    assert!(tracked(
+        std::slice::from_ref(&f),
+        false,
+        "BMW",
+        "i8",
+        &attrs
+    ));
+    assert!(tracked(
+        &[f, Filter::default()],
+        false,
+        "Mazda",
+        "mx-5",
+        &attrs
+    ));
 }
