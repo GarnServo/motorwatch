@@ -1,15 +1,14 @@
 services:
   motorwatch:
-    build: .
-    init: true
+    image: imgarnservo/motorwatch:latest
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-    container_name: motorwatch
+    init: true
     restart: unless-stopped
     ports:
-      - 127.0.0.1:5000:5000
+      - "127.0.0.1:5000:5000"
     volumes:
       - ./data:/data
       - motorwatch-key:/keys

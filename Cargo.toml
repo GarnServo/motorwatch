@@ -1,29 +1,31 @@
 [package]
-name="motors"
-version="0.1.0"
-edition="2024"
+name = "motors"
+version = "0.1.0"
+edition = "2024"
+description = "Self-hosted Trade Me Motors listing tracker and price alerts"
+repository = "https://github.com/GarnServo/motorwatch"
 
 [dependencies]
-socket2="0.6"
-memchr="2"
-flate2="1"
-ring="0.17"
-zeroize="1"
-anyhow="1"
-tiny_http="0.12"
-rusqlite={version="0.37",features=["bundled"]}
-serde_json="1"
-serde={version="1",features=["derive"]}
-chrono="0.4"
-ureq={version="3",features=["json"]}
-lettre={version="0.11",default-features=false,features=["builder","smtp-transport","rustls-tls"]}
+anyhow = "1"
+chrono = "0.4"
+flate2 = "1"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls-tls"] }
+memchr = "2"
+ring = "0.17"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = "0.6"
+tiny_http = "0.12"
+ureq = { version = "3", features = ["json"] }
+zeroize = "1"
 
 [profile.release]
-strip=true
-opt-level="s"
-lto="thin"
-codegen-units=1
+strip = true
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
 
 # Optimise application hot loops for speed while keeping dependencies compact.
 [profile.release.package.motors]
-opt-level=3
+opt-level = 3

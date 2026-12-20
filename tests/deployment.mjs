@@ -1,28 +1,40 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs'
+import {appendFileSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 
 const docker = (args, input) => execFileSync('docker', args, {
   encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'inherit']
 }).trim()
 
-const config = JSON.parse(docker(['compose', 'config', '--format', 'json']))
-const service = config.services.motorwatch
-assert.notEqual(service.network_mode, 'host')
-assert.equal(service.privileged ?? false, false)
-assert.deepEqual(service.cap_drop, ['ALL'])
-assert.equal(service.cap_add?.length ?? 0, 0)
-assert.ok(service.security_opt?.includes('no-new-privileges:true'))
-assert.equal(service.ports.length, 1)
-const [port] = service.ports
-assert.equal(port.host_ip, '127.0.0.1')
-assert.equal(String(port.published), '5000')
-assert.equal(port.target, 5000)
-assert.equal(port.protocol, 'tcp')
+for (const file of ['docker-compose.yml', 'docker-compose.local.yml']) {
+  const config = JSON.parse(docker(['compose', '-f', file, 'config', '--format', 'json']))
+  const service = config.services.motorwatch
+  assert.notEqual(service.network_mode, 'host')
+  assert.equal(service.privileged ?? false, false)
+  assert.deepEqual(service.cap_drop, ['ALL'])
+  assert.equal(service.cap_add?.length ?? 0, 0)
+  assert.ok(service.security_opt?.includes('no-new-privileges:true'))
+  assert.equal(service.ports.length, 1)
+  const [port] = service.ports
+  assert.equal(port.host_ip, '127.0.0.1')
+  assert.equal(String(port.published), '5000')
+  assert.equal(port.target, 5000)
+  assert.equal(port.protocol, 'tcp')
+  assert.equal(service.init, true)
+  if (file === 'docker-compose.yml') {
+    assert.equal(service.image, 'imgarnservo/motorwatch:latest')
+    assert.equal(service.build, undefined)
+  } else {
+    assert.ok(service.build.context)
+    assert.notEqual(service.image, 'imgarnservo/motorwatch:latest')
+  }
+}
 console.log('Loopback publication passed')
 
-const image = docker(['build', '--quiet', '.'])
+const revision = execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim()
+if (process.env.GITHUB_SHA) assert.equal(revision, process.env.GITHUB_SHA)
+const image = docker(['build', '--quiet', '--label', `org.opencontainers.image.revision=${revision}`, '.'])
 assert.match(image, /^sha256:[a-f0-9]{64}$/)
 const script = readFileSync('tests/runtime.sh', 'utf8').replaceAll('\r\n', '\n')
 const isolated = ['run', '--rm', '--init', '--network', 'none', '--shm-size', '256m',
@@ -43,7 +55,7 @@ for (const mode of ['standard', 'restricted']) {
 const packages = docker([...isolated, '--entrypoint', 'dpkg-query', image, '-W'])
 const lock = readFileSync('Cargo.lock')
 const report = {
-  revision: execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim(),
+  revision,
   imageId: image,
   lockSha256: createHash('sha256').update(lock).digest('hex')
 }
@@ -52,3 +64,4 @@ writeFileSync('target/review/image.json', JSON.stringify(report, null, 2) + '\n'
 writeFileSync('target/review/debian.tsv', packages + '\n')
 writeFileSync('target/review/Cargo.lock', lock)
 console.log('Build inventory saved in target/review')
+if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `image=${image}\n`)

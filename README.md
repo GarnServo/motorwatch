@@ -1,9 +1,11 @@
 # Motorwatch
 
+[![Motorwatch CI](https://github.com/GarnServo/motorwatch/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/GarnServo/motorwatch/actions/workflows/checks.yml) · [Docker Hub](https://hub.docker.com/r/imgarnservo/motorwatch) · [Contributing](CONTRIBUTING.md)
+
 Motorwatch tracks vehicles on Trade Me Motors and sends a digest when asking prices fall below the median for similar vehicles. It runs on your computer with a Rust server, SQLite, and a browser interface.
 
 [Quick start](#quick-start) · [First search](#run-your-first-search) · [Deal alerts](#set-up-deal-alerts) · [Local data](#local-data-and-backups) · [Development](#development)
- 
+
 ## Features
 
 - Track active, expired, and relisted vehicles. Bookmark listings for later.
@@ -13,16 +15,48 @@ Motorwatch tracks vehicles on Trade Me Motors and sends a digest when asking pri
 
 ## Quick start
 
-Install Docker with the Compose plugin and start Docker. Clone the repository or extract the source archive, then open a terminal in the project root.
+Start Docker and choose one of the following options. The [public image](https://hub.docker.com/r/imgarnservo/motorwatch) includes Chromium and the compiled server. Build locally to run changes from your checkout.
 
-If the `data` directory already exists, skip the first command.
+### Use the public image with Compose
+
+Save [docker-compose.yml](docker-compose.yml) in a dedicated folder and open a terminal there. You only need this file. Create `data` if it does not exist. On Linux, make sure UID 1000 can write to it.
 
 ```sh
 mkdir data
-docker compose up -d --build
+docker compose up -d --pull always
 ```
 
-Open [Motorwatch at 127.0.0.1:5000](http://127.0.0.1:5000). The first build compiles the server and installs Chromium. The **Listings** page starts empty.
+Run the second command again to update. To stay on a tested release, replace `latest` in the Compose file with the full commit SHA from a successful publication.
+
+### Build locally with Compose
+
+Clone the repository or extract the source archive. From the project root, create `data` if needed and start [docker-compose.local.yml](docker-compose.local.yml).
+
+```sh
+mkdir data
+docker compose -f docker-compose.local.yml up -d --build
+```
+
+Repeat the second command after editing the source. Use `docker compose -f docker-compose.local.yml` in place of `docker compose` for the maintenance commands below. Both files share the same data and key when run from the same directory with the same Compose project name.
+
+### Run with Docker alone
+
+For the public image, run the following command. For a local build, first run `docker build -t motorwatch:local .` from the project root, then replace `imgarnservo/motorwatch:latest` with `motorwatch:local`.
+
+```sh
+docker run -d --name motorwatch --init --restart unless-stopped \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --shm-size 256m --tmpfs /tmp:size=256m,mode=1777 \
+  -p 127.0.0.1:5000:5000 \
+  -v motorwatch-data:/data -v motorwatch-key:/keys \
+  imgarnservo/motorwatch:latest
+```
+
+This command uses two named volumes separate from Compose storage. Stop the container with `docker stop motorwatch` and back up both volumes before replacing it.
+
+### Open the dashboard
+
+Open [Motorwatch at 127.0.0.1:5000](http://127.0.0.1:5000). The **Listings** page starts empty on a fresh installation.
 
 > [!IMPORTANT]
 > Motorwatch has no login. Keep the port bound to localhost. Searches contact Trade Me, and the browser loads vehicle photos from Trade Me.
@@ -121,21 +155,19 @@ docker build -t motorwatch-check .
 docker run --rm --init motorwatch-check --smoke
 ```
 
-The smoke test prints `Browser to SQLite passed` on success. To deploy local changes, run `docker compose up -d --build`.
+The smoke test prints `Browser to SQLite passed` on success. To deploy local changes, run `docker compose -f docker-compose.local.yml up -d --build`.
 
 For native development, install stable Rust, a C compiler, Chrome or Chromium, and a matching ChromeDriver on your path. Run `cargo test --locked` and `cargo run --release --locked`. Native runs use the host timezone and default to `data/` and `.motorwatch/`. Set `DATA_DIR` and `KEY_DIR` to separate development directories if you also use Docker.
 
-### Deployment checks and maintenance
+### Tests and releases
 
-Compose drops all Linux capabilities and enables `no-new-privileges`. Run `node tests/deployment.mjs` from the repository root with Node.js and Docker Compose installed to verify both settings. The build may download dependencies. Tests use disposable offline containers without host data mounts or published ports. Only the restricted test adds a read-only root filesystem.
+Run `node tests/deployment.mjs` with Docker Compose and Node.js 24 to check both Compose files and test a local image. The [contributor guide](CONTRIBUTING.md) covers Rust tests, dashboard fixtures and release verification.
 
-The command saves the local image ID, Git revision, lockfile hash, Cargo lockfile and Debian package inventory under `target/review/`. Use a clean checkout for release records. The image ID identifies the tested local build. Record the published registry digest separately if distributing an image.
-
-The GitHub workflow also runs Rust tests, Clippy, formatting and dashboard fixtures in both themes. It adds a Rust dependency list to the inventory and retains the report for 14 days. Review weekly Dependabot proposals individually. Check the inventory and test results before merging. Keep the previous image and matching backup available until the new build is verified.
+GitHub Actions builds the image after the Rust and dashboard checks pass. On pushes to `main`, it publishes the same image that passed the container tests to Docker Hub under the full commit SHA and `latest`.
 
 ## Contributing
 
-Include reproduction steps and the expected result in bug reports. For pull requests, describe the change and the checks you ran. Use synthetic listings in tests and remove personal details from screenshots and logs.
+See [Contributing](CONTRIBUTING.md) for bug reports and pull requests. Keep credentials, databases and encryption keys out of public issues.
 
 ## License
 

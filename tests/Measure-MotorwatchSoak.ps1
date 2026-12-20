@@ -24,7 +24,7 @@ if ($Replay){
   $df=$df.Replace("COPY src src","COPY src src`nCOPY <<'END_ASSET' src/$asset`n"+($original -join "`n")+"`nEND_ASSET")
  }
 }
-$helper=Get-Content "$PSScriptRoot/SqlProbe.rs" -Raw
+$helper=Get-Content "$PSScriptRoot/profiling/SqlProbe.rs" -Raw
 $df=$df.Replace('FROM debian:',"COPY <<'RUST_PROBE' src/bin/sql.rs`n$helper`nRUST_PROBE`nRUN --mount=type=cache,target=/work/target --mount=type=cache,target=/usr/local/cargo/registry cargo build --locked --release --bin sql -j 3 && cp target/release/sql /sql`nFROM debian:").Replace('ENTRYPOINT','COPY --from=build /sql /usr/local/bin/'+[char]10+'ENTRYPOINT')
 
 $df | docker build -t $tag -f - .

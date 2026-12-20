@@ -1,35 +1,106 @@
-name: Motorwatch checks
-on: [push, pull_request]
+name: Motorwatch CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
 
+concurrency:
+  group: motorwatch-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  verify:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up stable Rust
+        run: |
+          rustup default stable
+          rustup component add rustfmt clippy
+          rustc --version
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Lint all targets
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run debug tests
+        run: cargo test --locked
+      - name: Run release tests
+        run: cargo test --locked --release
+      - name: Record dependencies
+        run: cargo tree --locked --prefix none --no-dedupe | sort -u > rust.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: rust-dependencies
+          path: rust.txt
+          retention-days: 14
+
+  dashboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Check JavaScript syntax
+        run: |
+          for script in src/*.js src/ui/*.js tests/*.js tests/*.mjs; do
+            node --check "$script"
+          done
+      - name: Test light theme
+        run: node tests/dashboard.mjs google-chrome
+      - name: Test dark theme
+        run: TEST_DARK=1 node tests/dashboard.mjs google-chrome
+
+  container:
+    needs: [rust, dashboard]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Rust quality and regression tests
-        run: |
-          rustup component add rustfmt clippy
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-          cargo test --locked --release
-      - name: Dashboard fixtures
-        run: |
-          for script in src/*.js tests/*.mjs; do node --check "$script"; done
-          node tests/dashboard.mjs google-chrome
-          TEST_DARK=1 node tests/dashboard.mjs google-chrome
-      - name: Deployment, recovery and inventory
-        run: |
-          node tests/deployment.mjs
-          cargo tree --locked --prefix none --no-dedupe | sort -u > target/review/rust.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build and test the checked-out revision
+        id: deployment
+        run: node tests/deployment.mjs
+      - uses: actions/upload-artifact@v6
         with:
           name: tested-image-inventory
           path: target/review/
           if-no-files-found: error
           retention-days: 14
+
+      # Keep the tested image on this runner. Never rebuild from a moving branch.
+      - name: Publish tested image to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'GarnServo/motorwatch'
+        env:
+          IMAGE: imgarnservo/motorwatch
+          TESTED_ID: ${{ steps.deployment.outputs.image }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # An older run can be rerun after main has advanced.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "Skipping publication because main has advanced."
+            exit 0
+          fi
+          echo "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          trap 'docker logout' EXIT
+          docker tag "$TESTED_ID" "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker tag "$TESTED_ID" "$IMAGE:latest"
+          docker push "$IMAGE:latest"

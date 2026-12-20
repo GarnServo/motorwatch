@@ -280,7 +280,7 @@ cat /tmp/log
 cp "$(sed -n 's/^.*(\(target\/release\/.*\/motors-[a-f0-9]*\))$/\1/p' /tmp/log)" /audit
 END_BUILD
 '@
-$tests="COPY <<'END_PROJECTION' /tmp/projection_tests`n"+(Get-Content "$PSScriptRoot/ProjectionProfile.rs" -Raw)+"`nEND_PROJECTION`n"+$tests
+$tests="COPY <<'END_PROJECTION' /tmp/projection_tests`n"+(Get-Content "$PSScriptRoot/profiling/ProjectionProfile.rs" -Raw)+"`nEND_PROJECTION`n"+$tests
 if($Quick){
     $tests=$tests.Replace('(50000,100),(100000,100)','(25000,100)').Replace('queue n=100000','queue n=25000').Replace('131072','8192').Replace('131073','8193')
 }
