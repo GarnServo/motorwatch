@@ -15,6 +15,11 @@ for (const node of document.querySelectorAll('.tm-motors-vehicle-attributes__tag
   const label = node.querySelector('.tm-motors-vehicle-attributes__attribute-name');
   const key = label?.textContent || node.querySelector('[alt]')?.getAttribute('alt') ||
     node.querySelector('svg[aria-label]')?.getAttribute('aria-label');
+  // Trade Me renders LAMS as a standalone badge without an icon or label.
+  if (/^lams approved$/i.test(node.textContent.trim())) {
+    add('LAMS approved', 'Yes');
+    continue;
+  }
   if (!key) continue;
   const clone = node.cloneNode(true);
   clone.querySelectorAll('tg-icon,svg,.tm-motors-vehicle-attributes__attribute-name').forEach(el=>el.remove());

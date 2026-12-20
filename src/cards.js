@@ -24,7 +24,7 @@ for (const a of document.querySelectorAll('a[href*="/listing/"]')) {
   const km = text.match(/([\d,]+)\s*km\b/i)?.[1];
   const number = s => s ? Number(s.replaceAll(',', '')) : null;
   const kind = /reserve|\bbids?\b|closes /i.test(text) ? 'auctions' :
-    /asking price|buy now|make offer/i.test(text) ? 'classifieds' : null;
+    /asking price|buy now|make offer|or near offer/i.test(text) ? 'classifieds' : null;
   const attrs=[...root.querySelectorAll('.tm-search-card-attributes__attribute-text')].map(e=>e.textContent.trim());
   const photo=root.innerHTML.match(/https:\/\/trademe\.tmcdn\.co\.nz\/photoserver\/[\w-]+\/(\d+\.jpg)/i)?.[1];
   const location=attrs.find(t=>t.includes(', ')&&!/\b(km|cc)\b/i.test(t))||attrs.find(t=>!/\d|petrol|diesel|electric|hybrid|automatic|manual/i.test(t));

@@ -102,6 +102,12 @@ async function verify(dark,measure,reduced,fallback){
  const [bike]=extractCards(true,doc).cards
  check(bike?.make==='yamaha'&&bike.model==='R3'&&bike.id==='123'&&bike.engine==='321cc'&&bike.km===25500&&bike.price===4900,'motorcycle card')
  check(!extractCards(false,doc).cards.length,'car search ignores motorcycle cards')
+ doc.querySelector('a').textContent='Yamaha YZF R3 2020\n34,800 km\n321 cc\nOr near offer\n$4,650'
+ const [offer]=extractCards(true,doc).cards
+ check(offer.kind==='classifieds'&&offer.price===4650,'near offer classified')
+ const details=new DOMParser().parseFromString('<div class="tm-motors-vehicle-attributes__tag--content"><span> LAMS approved </span></div>','text/html')
+ const specs=extractVehicle('123',{readyState:'complete',querySelector:details.querySelector.bind(details),querySelectorAll:details.querySelectorAll.bind(details)},new URL(offer.url))
+ check(specs?.['LAMS approved']==='Yes','standalone LAMS badge')
  const fetchDashboard=window.fetch
  await refresh()
  clearTimeout(timer)
