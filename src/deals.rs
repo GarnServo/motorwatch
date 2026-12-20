@@ -230,7 +230,7 @@ fn calculate(
             continue;
         }
         let cohort = (key, year);
-        if previous.as_ref() != Some(&cohort) {
+        if !f.all_matches && previous.as_ref() != Some(&cohort) {
             let market = match cache.markets.entry(cohort.0.clone()) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
@@ -251,18 +251,23 @@ fn calculate(
             window.reset(market, year, f, allowed);
             previous = Some(cohort.clone());
         }
-        let Some((n, median)) = window.median(
-            km.zip(f.km_window),
-            price as f64,
-            r.get(12)?,
-            f.min_comps.unwrap_or(2),
-        ) else {
-            continue;
+        let (n, median) = if f.all_matches {
+            (0, price as f64)
+        } else {
+            let Some((n, median)) = window.median(
+                km.zip(f.km_window),
+                price as f64,
+                r.get(12)?,
+                f.min_comps.unwrap_or(2),
+            ) else {
+                continue;
+            };
+            let discount = 100. * (1. - price as f64 / median);
+            if discount <= 0. || discount + 1e-9 < f.min_discount.unwrap_or(0.) {
+                continue;
+            }
+            (n, median)
         };
-        let discount = 100. * (1. - price as f64 / median);
-        if discount <= 0. || discount + 1e-9 < f.min_discount.unwrap_or(0.) {
-            continue;
-        }
         let title: String = r.get(1)?;
         let url: String = r.get(7)?;
         let alert = alert::Alert {
@@ -593,6 +598,11 @@ fn motorcycle_comparisons_exclude_cars_and_out_of_range_engines() -> Result<()> 
     assert_eq!(found[0].id, "1");
     assert_eq!(found[0].alert.comparisons, 2);
     assert_eq!(found[0].alert.median, 5000.);
+    rule.all_matches = true;
+    rule.max_price = Some(found[0].alert.price);
+    let matched = evaluate(&c, &rule, &[], &mut cache)?;
+    assert_eq!(matched[0].alert.comparisons, 0);
+    assert!(!matched[0].alert.plain().contains("median"));
     rule.engine_size_max = Some(300);
     assert!(evaluate(&c, &rule, &[], &mut cache)?.is_empty());
     Ok(())
@@ -797,6 +807,18 @@ fn transmission_is_required_for_candidates_and_every_comparison() -> Result<()> 
     }
     manual.min_comps = Some(3);
     assert!(matches(&c, &manual, &[])?.is_empty());
+    manual.all_matches = true;
+    let all = matches(&c, &manual, &[])?;
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().all(|d| d.id.starts_with('m')));
+    let alert = &all[0].alert;
+    assert_eq!(alert.webhook("generic", "test")["event"], "match");
+    assert!(
+        !alert
+            .webhook("discord", "test")
+            .to_string()
+            .contains("median")
+    );
     Ok(())
 }
 

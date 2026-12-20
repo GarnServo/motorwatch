@@ -16,9 +16,9 @@ export function createSettings({refresh,render}){
  function rules(){
   const alerts=appState.view==='alerts'
   const items=alerts?appState.config.alerts:appState.config.searches.filter_sets
-  content.innerHTML=(alerts?`<div class="panel"><div class="block"><h2>Ready to send · ${alertState.deals.total}</h2><p>Alert rules compare each vehicle with similar vehicles, excluding the vehicle itself.</p>${deliveryNames().length?'<p>Up to 500 vehicles per digest · '+deliveryNames().join(', ')+'</p>':'<p><a class="btn" href="#channels">Set up notifications</a></p>'}</div>${alertState.deals.items.map(review).join('')||empty('No pending deals for the enabled channels.')}${alertState.deals.total>50?reviewPager():''}</div>`:'')+
+  content.innerHTML=(alerts?`<div class="panel"><div class="block"><h2>Ready to send · ${alertState.deals.total}</h2><p>Choose all matching listings or only deals below the median for similar vehicles.</p>${deliveryNames().length?'<p>Up to 500 vehicles per digest · '+deliveryNames().join(', ')+'</p>':'<p><a class="btn" href="#channels">Set up notifications</a></p>'}</div>${alertState.deals.items.map(review).join('')||empty('No pending deals for the enabled channels.')}${alertState.deals.total>50?reviewPager():''}</div>`:'')+
   `<div class="panel"><div class="block line"><h2>${alerts?'Alert rules':'Vehicle searches'}</h2>${alerts?'':btn('pages',appState.config.searches.max_pages+' pages per search','settings')}</div>
-  ${items.map((f,i)=>`<div class="line block"><div><h3>${esc(f.name)}</h3><p>${esc([vehicleSummary(f),describe(f.attributes),f.max_price&&'Up to '+money(f.max_price),f.max_kms&&num(f.max_kms)+' km max',alerts&&'Last '+(f.days_back??3)+' days'].filter(Boolean).join(' · ')||'All vehicles')}</p></div>${btn('edit:'+i,'Edit<span class="sr"> '+esc(f.name)+'</span>')}</div>`).join('')||empty('Create your first rule to get started.')}</div>`
+  ${items.map((f,i)=>`<div class="line block"><div><h3>${esc(f.name)}</h3><p>${esc([vehicleSummary(f),describe(f.attributes),f.max_price&&'Up to '+money(f.max_price),f.max_kms&&num(f.max_kms)+' km max',alerts&&f.all_matches&&'All matches',alerts&&'Last '+(f.days_back??3)+' days'].filter(Boolean).join(' · ')||'All vehicles')}</p></div>${btn('edit:'+i,'Edit<span class="sr"> '+esc(f.name)+'</span>')}</div>`).join('')||empty('Create your first rule to get started.')}</div>`
  }
  async function update(key,value,previous){
   appState.config=await api('settings',{key,value,previous})
@@ -61,6 +61,7 @@ export function createSettings({refresh,render}){
   ${field('Minimum price','min_price',f.min_price)}${field('Maximum price','max_price',f.max_price)}
   ${field('Earliest year','year_min',f.year_min)}${field('Maximum km','max_kms',f.max_kms)}
   ${field('Trade Me region ID','region_id',f.region_id)}
+  ${alerts?'<label class="wide"><input type="checkbox" name="all_matches" value="1" '+(f.all_matches?'checked':'')+'> All matching listings (ignore comparison and discount limits)</label>':''}
   ${alerts?field('Lookback in days','days_back',f.days_back??3)+field('Year difference ±','year_window',f.year_window??2)+field('Mileage difference ± km','km_window',f.km_window)+field('Minimum discount %','min_discount',f.min_discount??0,'number','max="100" step="0.1"')+field('Minimum comparisons','min_comps',f.min_comps??2,'number','required') :''}
   <fieldset class="vehicle-fields" data-vehicle="car" ${bike?'disabled':''}>
   <details class="wide preferences" ${Object.keys(f.attributes||{}).length?'open':''}><summary>Vehicle specifications</summary>
@@ -84,6 +85,7 @@ export function createSettings({refresh,render}){
   }else if(k==='classifieds'||k==='lams_approved')draft[k]=v===''?null:v==='true'
   else draft[k]=v===''?null:+v
   }
+  if(alerts)draft.all_matches=fd.has('all_matches')
   if(alerts&&draft.min_comps<2)throw Error('Choose at least two comparisons.')
   await save(adding?[...items,draft]:items.with(index,draft))
   })
@@ -160,10 +162,16 @@ export function createSettings({refresh,render}){
  }
 
  function channelPage(){
-  content.innerHTML='<div class="panel">'+Object.entries(channelNames).map(([k,label])=>{
+  const enabled=appState.config.mcp??false
+  content.innerHTML=`<div class="panel line block"><div><h2>AI access (MCP)</h2><p>Allow local AI clients to read listings, create and run searches, and schedule alerts on enabled channels. Only enable on a trusted localhost installation.</p><code>${location.origin}/mcp</code></div><label><input type="checkbox" role="switch" id="mcp" aria-label="Enable AI access (MCP)" ${enabled?'checked':''}> Enabled</label></div>`+'<div class="panel">'+Object.entries(channelNames).map(([k,label])=>{
   const v=appState.channels[k]
   return `<div class="line block"><div><h2>${label} <span class="tag ${v.enabled?'good':''}">${v.enabled?'Enabled':v.configured?'Off':'Not set up'}</span></h2><p>${k==='email'?esc(v.email_to||'Send through your email provider'):k==='discord'?'Post to a Discord channel':'Deliver a JSON payload over HTTPS'}</p></div><div class="line">${v.configured?btn('test:'+k,'Send test'):''}${btn('channel:'+k,v.configured?'Edit':'Set up','',v.configured?'':'primary')}</div></div>`
   }).join('')+'</div><p>Passwords and webhook URLs are encrypted on the server. Tests use the saved connection, even if automatic delivery is off.</p>'
+  $('#mcp').onchange=async ({target})=>{
+   target.disabled=true
+   try{appState.config=await api('settings',{key:'mcp',previous:enabled,value:target.checked});if(target.isConnected)channelPage()}
+   catch(e){target.disabled=false;target.checked=enabled;error(e)}
+  }
  }
  function channelEdit(k){
   const v=appState.channels[k],email=k==='email'

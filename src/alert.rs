@@ -67,6 +67,15 @@ impl Alert {
         .join(" · ")
     }
     pub fn plain(&self) -> String {
+        if self.comparisons == 0 {
+            return format!(
+                "{}\nNZ${}\n{}\n{}",
+                self.title,
+                self.price,
+                self.specs(),
+                self.link().unwrap_or("")
+            );
+        }
         let prefix = if self.simulated {
             "TEST · Simulated deal\n"
         } else {
@@ -84,6 +93,9 @@ impl Alert {
         )
     }
     pub fn webhook(&self, channel: &str, subject: &str) -> Value {
+        if self.comparisons == 0 && channel != "discord" {
+            return json!({"event":"match","title":subject,"message":self.plain(),"vehicle":{"title":self.title,"price_nzd":self.price,"url":self.link(),"image":self.image(),"kilometres":self.kilometres,"transmission":self.transmission,"location":self.location}});
+        }
         if channel != "discord" {
             return json!({"event":if self.simulated{"test"}else{"deal"},"title":subject,"message":self.plain(),
  "vehicle":{"title":self.title,"price_nzd":self.price,"url":self.link(),"image":self.image(),"kilometres":self.kilometres,"transmission":self.transmission,"location":self.location},
@@ -99,6 +111,11 @@ impl Alert {
         {"name":"Comparisons","value":self.comparisons.to_string(),"inline":true}],
         "footer":{"text":subject.chars().take(180).collect::<String>()}
         });
+        if self.comparisons == 0 {
+            embed["author"]["name"] = json!("Motorwatch  /  Listing match");
+            embed["description"] = json!(self.specs());
+            embed["fields"].as_array_mut().unwrap().truncate(1);
+        }
         if let Some(url) = self.link() {
             embed["url"] = json!(url)
         }
@@ -156,12 +173,16 @@ pub fn digest(k: &str, subject: &str, alerts: &[&Alert]) -> (Value, Option<Strin
             .link()
             .map(|u| format!("[{title}]({})", u.replace(')', "%29")))
             .unwrap_or(title);
-        let line = format!(
-            "{link}\n**NZ${}** · {:.1}% below NZ${} median\n\n",
-            number(a.price),
-            a.discount(),
-            number(a.median.round() as i64)
-        );
+        let line = if a.comparisons == 0 {
+            format!("{link}\n**NZ${}** · {}\n\n", number(a.price), a.specs())
+        } else {
+            format!(
+                "{link}\n**NZ${}** · {:.1}% below NZ${} median\n\n",
+                number(a.price),
+                a.discount(),
+                number(a.median.round() as i64)
+            )
+        };
         if lines.encode_utf16().count() + line.encode_utf16().count() > 4000 {
             lines.push_str("Full digest attached as motorwatch.txt");
             file = Some(

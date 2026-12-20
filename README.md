@@ -61,6 +61,31 @@ Open [Motorwatch at 127.0.0.1:5000](http://127.0.0.1:5000). The **Listings** pag
 > [!IMPORTANT]
 > Motorwatch has no login. Keep the port bound to localhost. Searches contact Trade Me, and the browser loads vehicle photos from Trade Me.
 
+## Connect an AI client with MCP
+
+Open **Settings → Notifications → AI access (MCP)** and enable the switch. Add the displayed URL (normally `http://127.0.0.1:5000/mcp`) as a **Streamable HTTP** server in a local MCP client. Use a native client that supports protocol version `2025-06-18`. Browser-origin requests are rejected.
+
+**Keep Motorwatch on localhost.** The endpoint is off by default and has no login. Any local client with access can read stored listings, create and run searches, and schedule notifications. Review tool approvals and treat listing text as untrusted. Switching MCP off blocks future calls. Existing searches and schedules keep running until you change them in the dashboard.
+
+Try asking your AI to do either of the following.
+
+- “Find manual Nissan 350Zs under NZ$20,000. Run the search, wait for completion and show me the listings with links.”
+- “Check Trade Me hourly for manual Holden Commodores under NZ$5,000 with fewer than 250,000 km. Notify me on Discord about every match.”
+
+Set up and enable the destination in **Notifications** first. MCP can select Discord, email or a generic webhook. It cannot set credentials or change destinations.
+
+The client translates your prompt into tool calls. Motorwatch runs no AI model and adds no listener, worker or polling loop. Calls use the existing server and SQLite database. Scrapes and scheduled deliveries cost the same work as dashboard jobs. The page limit and Trade Me availability still determine coverage.
+
+| Tool | Behaviour |
+| --- | --- |
+| `configuration` | Inspect saved searches, alert rules, schedule, supported specifications and active channel names. |
+| `create_search` | Save a new named search. Prices and kilometres are inclusive, so use `max_price: 4999`, `max_kms: 249999` and `attributes: {"Transmission":"Manual"}` for the Commodore example. |
+| `run_search` and `status` | Start one named search, then check its run ID and result. |
+| `listings` and `vehicle` | Query stored data with the same filters, pass `next` as `after` for another page of up to 25 vehicles, or get details by ID. |
+| `create_notification` | Copy a saved search to a new alert of the same name. Set its channel and both schedules with `interval` in minutes. This replaces that search’s previous cadence. |
+
+Omit `min_discount` to receive all matching active, priced vehicles with a known year, make and model in the default three-day lookback. Set it to zero or more for below-median deals only. Both modes use the same delivery receipts, so unchanged listings do not repeat on every run. Edit or remove rules in the dashboard.
+
 ## Run your first search
 
 1. Open **Searches** and select **New search**.
@@ -164,6 +189,10 @@ docker run --rm --init motorwatch-check --smoke
 The smoke test prints `Browser to SQLite passed` on success. To deploy local changes, run `docker compose -f docker-compose.local.yml up -d --build`.
 
 For native development, install stable Rust, a C compiler, Chrome or Chromium, and a matching ChromeDriver on your path. Run `cargo test --locked` and `cargo run --release --locked`. Native runs use the host timezone and default to `data/` and `.motorwatch/`. Set `DATA_DIR` and `KEY_DIR` to separate development directories if you also use Docker.
+
+### MCP smoke test
+
+Run `docker build --target build -t motorwatch-mcp-check .` followed by `node tests/mcp.mjs`. The test starts and stops an isolated container with a dummy Discord destination and an ephemeral localhost port.
 
 ### Tests and releases
 

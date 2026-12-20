@@ -23,6 +23,11 @@ impl Alert {
             String::new()
         };
         let price = number(self.price);
+        if self.comparisons == 0 {
+            return format!(
+                "{photo}<h1>{title}</h1><p>{specs}</p><strong>NZ${price}</strong>{cta}"
+            );
+        }
         let median = number(self.median.round() as i64);
         let saving = number(self.saving());
         let discount = self.discount();
@@ -71,6 +76,14 @@ pub fn parts(subject: &str, alerts: &[&Alert]) -> MultiPart {
                 )
             })
             .unwrap_or(title);
+        if a.comparisons == 0 {
+            content.push_str(&format!(
+                "<p>{link} · NZ${} · {}</p>",
+                number(a.price),
+                escape(&a.specs())
+            ));
+            continue;
+        }
         content.push_str(&format!(r##"<div style="padding:16px 0;border-top:1px solid #a8a29e"><b>{link}</b><p class="muted" style="font-size:13px;margin:5px 0 10px">{}</p><strong>NZ${}</strong> &nbsp; <span class="badge" style="color:#ae380e;background:#fff3eb;padding:4px 8px;border-radius:12px">{:.1}% below</span><p class="muted" style="margin:8px 0 0;font-size:13px">Median NZ${} · {} comparisons</p></div>"##,escape(&a.specs()),number(a.price),a.discount(),number(a.median.round() as i64),a.comparisons));
     }
     let html = format!(

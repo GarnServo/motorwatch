@@ -9,6 +9,7 @@ mod browse;
 mod deals;
 mod email;
 mod filters;
+mod mcp;
 mod notify;
 static PROGRESS: Mutex<String> = Mutex::new(String::new());
 mod schedule;
@@ -63,6 +64,7 @@ struct Filter {
     km_window: Option<u32>,
     days_back: Option<u32>,
     min_discount: Option<f64>,
+    all_matches: bool,
     min_comps: Option<usize>,
 }
 impl Filter {
@@ -550,6 +552,7 @@ fn main() -> Result<()> {
     let c = db()?;
     init(&c)?;
     notify::init_store()?;
+    settings::init_mcp()?;
     c.execute(
         "UPDATE runs SET result='interrupted' WHERE result='running'",
         [],
@@ -636,7 +639,7 @@ fn serve(server: &tiny_http::Server, browse: &Queue, preview: &Queue) {
     let html = &assets::SITE.html;
     for req in server.incoming_requests() {
         let lane = match req.url().split('?').next().unwrap() {
-            "/api/point" | "/api/browse" | "/api/options" | "/api/vehicle" => Some(browse),
+            "/api/point" | "/api/browse" | "/api/options" | "/api/vehicle" | "/mcp" => Some(browse),
             "/api/deals" => Some(preview),
             _ => None,
         };
@@ -758,6 +761,9 @@ fn serve(server: &tiny_http::Server, browse: &Queue, preview: &Queue) {
 fn respond(mut req: tiny_http::Request, reader: &mut Reader, wait: Option<Duration>) {
     let started = std::time::Instant::now();
     let (code, mime, body) = {
+        if req.url() == "/mcp" {
+            return mcp::respond(req, reader);
+        }
         let result = api(&mut req, reader);
         let (code, v) = match result {
             Ok(v) => (200, v),

@@ -1,5 +1,17 @@
 use super::*;
 use serde::de::DeserializeOwned;
+use std::sync::atomic::AtomicBool;
+
+static MCP: AtomicBool = AtomicBool::new(false);
+
+pub fn init_mcp() -> Result<()> {
+    MCP.store(config(Section::Mcp.file())? == true, Ordering::Release);
+    Ok(())
+}
+
+pub fn mcp_enabled() -> bool {
+    MCP.load(Ordering::Acquire)
+}
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -7,6 +19,7 @@ enum Section {
     Searches,
     Alerts,
     Schedule,
+    Mcp,
 }
 
 impl Section {
@@ -14,6 +27,7 @@ impl Section {
         match self {
             Self::Searches => "searches.json",
             Self::Alerts => "alerts.json",
+            Self::Mcp => "mcp.json",
             Self::Schedule => "schedule.json",
         }
     }
@@ -31,6 +45,7 @@ pub fn file(key: &str) -> Result<&'static str> {
 
 #[derive(Hash, Serialize)]
 pub struct Settings {
+    mcp: V,
     searches: V,
     alerts: V,
     schedule: V,
@@ -42,6 +57,7 @@ impl Settings {
         match key {
             Section::Searches => &self.searches,
             Section::Alerts => &self.alerts,
+            Section::Mcp => &self.mcp,
             Section::Schedule => &self.schedule,
         }
     }
@@ -58,6 +74,7 @@ fn load_section(key: Section, default: impl FnOnce() -> V) -> Result<V> {
 
 pub fn load() -> Result<Settings> {
     Ok(Settings {
+        mcp: json!(mcp_enabled()),
         searches: load_section(
             Section::Searches,
             || json!({"filter_sets": [], "max_pages": 10}),
@@ -92,6 +109,10 @@ struct SearchSettings {
 #[derive(Deserialize)]
 #[serde(tag = "key", rename_all = "lowercase")]
 enum Mutation {
+    Mcp {
+        previous: V,
+        value: bool,
+    },
     Searches {
         previous: V,
         value: Document<SearchSettings>,
@@ -109,6 +130,7 @@ enum Mutation {
 impl Mutation {
     fn update(self, settings: &mut Settings) -> Result<Section> {
         let (key, previous) = match &self {
+            Self::Mcp { previous, .. } => (Section::Mcp, previous),
             Self::Searches { previous, .. } => (Section::Searches, previous),
             Self::Alerts { previous, .. } => (Section::Alerts, previous),
             Self::Schedule { previous, .. } => (Section::Schedule, previous),
@@ -118,6 +140,7 @@ impl Mutation {
             "Settings changed. Reload before editing."
         );
         match self {
+            Self::Mcp { value, .. } => settings.mcp = json!(value),
             Self::Searches { value, .. } => {
                 ensure!(
                     (1..=100).contains(&value.parsed.max_pages),
@@ -165,14 +188,22 @@ pub fn save(req: &mut tiny_http::Request) -> Result<Settings> {
     let mutation: Mutation = serde_json::from_slice(&buf)?;
     let mut settings = load()?;
     let key = mutation.update(&mut settings)?;
+    persist(&settings, key)?;
+    Ok(settings)
+}
+
+fn persist(settings: &Settings, key: Section) -> Result<()> {
     let name = key.file();
     let tmp = path(&format!("{name}.tmp"));
     fs::write(&tmp, serde_json::to_vec_pretty(settings.section(key))?)?;
     fs::rename(tmp, path(name))?;
+    if key == Section::Mcp {
+        MCP.store(settings.mcp == true, Ordering::Release);
+    }
     if key == Section::Searches {
         browse::SEARCH_EPOCH.fetch_add(1, Ordering::Release);
     }
-    Ok(settings)
+    Ok(())
 }
 
 #[test]
@@ -187,6 +218,7 @@ fn reject_invalid_filters() {
 #[test]
 fn edits_preserve_config_content_and_check_previous() -> Result<()> {
     let mut settings = Settings {
+        mcp: json!(false),
         searches: json!({"filter_sets": [], "max_pages": 10}),
         alerts: json!([]),
         schedule: json!({}),
@@ -212,5 +244,111 @@ fn edits_preserve_config_content_and_check_previous() -> Result<()> {
     serde_json::from_value::<Mutation>(json!({"key":"schedule","previous":{},"value":value}))?
         .update(&mut settings)?;
     assert_eq!(settings.schedule, value);
+    Ok(())
+}
+
+pub fn add_search(rule: V) -> Result<()> {
+    let mut s = load()?;
+    let rules = s.searches["filter_sets"]
+        .as_array_mut()
+        .context("Invalid searches")?;
+    rules.push(rule);
+    validate_filters(&serde_json::from_value::<Vec<Filter>>(V::Array(
+        rules.clone(),
+    ))?)?;
+    check_edit_size(&s.searches)?;
+    persist(&s, Section::Searches)?;
+    browse::EPOCH.fetch_add(1, Ordering::Release);
+    Ok(())
+}
+
+// Dashboard edits send both the previous and updated section in a 64 KiB request.
+fn check_edit_size(section: &V) -> Result<()> {
+    ensure!(
+        serde_json::to_vec(section)?.len() <= 32000,
+        "Settings too large to edit in the dashboard"
+    );
+    Ok(())
+}
+
+fn schedule_row(job: &mut V, rules: &[V], row: V) -> Result<()> {
+    // Preserve daily jobs from installations predating per-rule schedules.
+    if !job["rows"].is_array() {
+        let mut rows = vec![];
+        if job["enabled"] == true {
+            for rule in rules {
+                let name = &rule["name"];
+                if job["filter_names"]
+                    .as_array()
+                    .is_none_or(|a| a.is_empty() || a.contains(name))
+                {
+                    rows.push(
+                        json!({"name":name,"interval":1440,"hour":job["hour"].as_u64().unwrap_or(0),
+                        "minute":job["minute"].as_u64().unwrap_or(0),"channels":notify::CHANNELS}),
+                    );
+                }
+            }
+        }
+        *job = json!({"rows":rows});
+    }
+    let rows = job["rows"].as_array_mut().unwrap();
+    rows.retain(|r| r["name"] != row["name"]);
+    rows.push(row);
+    Ok(())
+}
+
+pub fn subscribe(
+    name: &str,
+    channel: &str,
+    interval: u32,
+    hour: u32,
+    minute: u32,
+    discount: Option<f64>,
+) -> Result<()> {
+    let mut s = load()?;
+    let searches = s.searches["filter_sets"]
+        .as_array()
+        .context("Invalid searches")?;
+    let mut rule = searches
+        .iter()
+        .find(|r| r["name"] == name)
+        .context("Unknown search")?
+        .clone();
+    let alerts = s.alerts.as_array_mut().context("Invalid alerts")?;
+    ensure!(
+        !alerts.iter().any(|r| r["name"] == name),
+        "Alert already exists. Edit it in Motorwatch."
+    );
+    rule["all_matches"] = json!(discount.is_none());
+    rule["min_discount"] = json!(discount);
+    let row =
+        json!({"name":name,"interval":interval,"hour":hour,"minute":minute,"channels":[channel]});
+    schedule_row(&mut s.schedule["scraper"], searches, row.clone())?;
+    schedule_row(&mut s.schedule["mailer"], alerts, row)?;
+    alerts.push(rule);
+    validate_filters(&serde_json::from_value::<Vec<Filter>>(s.alerts.clone())?)?;
+    let plan: schedule::Plan = serde_json::from_value(s.schedule.clone())?;
+    plan.scraper.validate_edit()?;
+    plan.mailer.validate_edit()?;
+    check_edit_size(&s.alerts)?;
+    check_edit_size(&s.schedule)?;
+    // Publish routing first so a new alert can never default to all channels.
+    persist(&s, Section::Schedule)?;
+    browse::EPOCH.fetch_add(1, Ordering::Release);
+    persist(&s, Section::Alerts)
+        .context("Schedule saved but alert write failed. Retry or review Schedule.")
+}
+
+#[test]
+fn keeps_legacy_daily_routes() -> Result<()> {
+    let mut job = json!({"enabled":true,"hour":8,"minute":30,"filter_names":["old"]});
+    schedule_row(
+        &mut job,
+        &[json!({"name":"old"}), json!({"name":"manual"})],
+        json!({"name":"new"}),
+    )?;
+    assert_eq!(job["rows"][0]["interval"], 1440);
+    assert_eq!(job["rows"][0]["channels"], json!(notify::CHANNELS));
+    assert_eq!(job["rows"].as_array().unwrap().len(), 2);
     Ok(())
 }

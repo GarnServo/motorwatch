@@ -50,7 +50,7 @@ function ruleEvidence(d){
  const rule=d.comparisonRule||d.filter
  const evidence=Number.isFinite(d.median)&&d.comparisons>=2&&Number.isFinite(d.discount)
  return `<div class="deal-evidence"><b>${money(d.price)} asking</b>${evidence?`<span>${money(d.median)} median</span><span class="saving">${money(d.median-d.price)} below (${d.discount.toFixed(1)}%)</span>`:''}</div>
- <small>${evidence?num(d.comparisons)+' other vehicles · '+esc([rule,describe(appState.config.alerts.find(f=>f.name===rule)?.attributes)].filter(Boolean).join(' · ')):'Comparison unavailable'}</small>`
+ <small>${evidence?num(d.comparisons)+' other vehicles · '+esc([rule,describe(appState.config.alerts.find(f=>f.name===rule)?.attributes)].filter(Boolean).join(' · ')) :d.comparisons===0?'All matching listings':'Comparison unavailable'}</small>`
 }
 function review(d){
  const channels=d.channels.map(k=>channelNames[k]||k).join(' + ')
