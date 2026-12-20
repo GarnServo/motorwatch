@@ -1,13 +1,34 @@
 # Run with PowerShell 7 from the Motorwatch repository root.
 # Requires Docker Desktop with Linux containers. No host data or keys mounted.
 # Default mode reports observations. -Strict fails on premature expiry or missing fields.
-param([switch]$Strict,[switch]$Profile,[switch]$Quick)
+param([switch]$Markets,[switch]$Strict,[switch]$Writes,[switch]$Profile,[switch]$Quick)
 $ErrorActionPreference='Stop'
 $tag="mw-fixtures-"+[guid]::NewGuid().ToString("N")
 $df=Get-Content Dockerfile -Raw
 $tests=@'
 COPY <<'END_SCRAPE' /tmp/scrape_tests
 
+#[test]
+fn audit_listing_writes()->Result<()>{
+    let file=std::env::temp_dir().join("writes.db");
+    let mut c=Connection::open(&file)?;
+    init(&c)?;
+    c.execute_batch("PRAGMA wal_autocheckpoint=0;")?;
+    for pass in 0..4 {
+        if pass>0 {c.execute_batch("UPDATE listings SET last_seen='yesterday',is_new=0")?;}
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        let cars=(1..=5000).map(|i|(i.to_string(),json!({"title":"Example","make":"bmw","model":format!("model{}",i%20),"year":2020,"price":10000+i+if pass==3 { 2 } else { i32::from(pass==2&&i==1) },"km":1000,"kind":"classifieds","url":"link"}))).collect();
+        let before=c.total_changes();
+        let start=std::time::Instant::now();
+        save(&mut c,cars,&[])?;
+        let elapsed=start.elapsed();
+        let bytes=std::fs::metadata(file.with_extension("db-wal"))?.len();
+        eprintln!("WRITES pass={pass} elapsed={elapsed:?} changes={} wal={bytes}",c.total_changes()-before);
+        let (n,price):(i64,i64)=c.query_row("SELECT count(*),min(price) FROM listings WHERE last_seen<>'yesterday'",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        assert_eq!((n,price),(5000,10001+[0,0,1,2][pass]));
+    }
+    Ok(())
+}
 #[test]
 fn audit_local_navigation() -> Result<()> {
     use std::time::Instant;
@@ -155,6 +176,10 @@ fn audit_markets() -> Result<()> {
         let t=Instant::now();
         let items=queue(&c,vec![Filter{min_discount:Some(10.),..Default::default()}],&[],&Default::default(),&cfg)?;
         eprintln!("AUDIT queue n=100000 older90pct={age} items={} elapsed={:?}",items.len(),t.elapsed());
+        let repeat=Instant::now();
+        let cached=queue(&c,vec![Filter{min_discount:Some(10.),..Default::default()}],&[],&Default::default(),&cfg)?;
+        eprintln!("AUDIT persisted n=100000 older90pct={age} elapsed={:?}",repeat.elapsed());
+        assert!(items.iter().map(Item::id).eq(cached.iter().map(Item::id)));
     }
     Ok(())
 }
@@ -180,8 +205,8 @@ fn audit_delivery() -> Result<()> {
         let c=Connection::open_in_memory()?;
         init(&c)?;
         let items:Vec<_>=(1..=n).map(|i|Item{
-            deal:Deal{id:i.to_string(),alert:alert::Alert::sample()},rules:vec!["cars".into()],
-            channels:vec!["email","discord","generic"],comparisons:["email","discord","generic"].into_iter().map(|k|(k,(88250.,2))).collect()
+            expires:i64::MAX,deal:Deal{market:Default::default(),scraped:0,id:i.to_string(),alert:alert::Alert::sample()},rules:vec!["cars".into()],
+            channels:vec!["email","discord","generic"],overrides:vec![]
         }).collect();
         let all=Instant::now();
         let mut sent=Duration::ZERO;
@@ -246,6 +271,16 @@ $df=$df.Substring(0,$df.IndexOf('RUN --mount'))+$tests+[char]10+$df.Substring($d
 $df | docker build --progress plain -t $tag -f - .
 if($LASTEXITCODE){throw 'Fixture build failed'}
 try {
+    if ($Markets){
+        docker run --rm --init --network none $tag --test-threads=1 --nocapture audit_markets
+        if($LASTEXITCODE){throw 'Market probe failed'}
+        return
+    }
+    if ($Writes){
+        docker run --rm --init --network none $tag --test-threads=1 --nocapture audit_listing_writes
+        if($LASTEXITCODE){throw 'Write probe failed'}
+        return
+    }
     if ($Profile){
         $runner=@'
 set -eu

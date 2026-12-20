@@ -1,9 +1,10 @@
 # PowerShell 7, Node 20+ and Docker Desktop. Run in the Motorwatch root.
 # No host ports or host volumes. The runtime is disconnected from external networks.
-param([ValidateRange(1000,250000)][int]$Rows=250000,[ValidateRange(1,480)][int]$Minutes=60,[switch]$Benchmark,[switch]$Profile,[switch]$Server,[switch]$Charts,[switch]$Replay,[switch]$Quick)
+param([ValidateRange(1000,250000)][int]$Rows=250000,[ValidateRange(1,480)][int]$Minutes=60,[switch]$Benchmark,[switch]$Profile,[switch]$Server,[switch]$Changes,[switch]$History,[switch]$Charts,[switch]$Replay,[switch]$Quick)
 $ErrorActionPreference='Stop'
+if ($History -and !$Changes){throw 'Use -History with -Changes'}
 if ($Quick -and !$PSBoundParameters.ContainsKey('Rows')){$Rows=25000}
-if ($Quick -and ($Replay -or $Profile -or $Charts -or $Server -or $Benchmark)){throw 'Run -Quick separately'}
+if ($Quick -and ($Replay -or $Profile -or $Charts -or $Server -or $Changes -or $Benchmark)){throw 'Run -Quick separately'}
 if (($Benchmark -or $Profile -or $Charts -or $Replay) -and $Rows -ne 250000){throw 'Benchmark expects 250000 rows'}
 $tag="mw-soak-"+[guid]::NewGuid().ToString('N')
 $df=Get-Content Dockerfile -Raw
@@ -38,10 +39,15 @@ INSERT INTO listings(listing_id,title,price,kilometres,year,make,model,url,date_
 SELECT i,'BMW Example '||i,10000+((i*7919)%10001),10000+i,2019,'BMW','Model'||(i%20),'https://www.trademe.co.nz/a/motors/cars/bmw/example/listing/'||i,datetime('now'),'Auckland',json_object('Transmission','Manual','Body style','Sedan','Fuel type','Petrol'),'classifieds' FROM ids;
 '@
  $sql=$sql.Replace("i<10000","i<$Rows")
+ # Exercise unique plates, mixed transmissions, multiple dates and expired inventory.
+ if($History){
+  $sql=$sql.Replace("location,specs,listed_as)","location,specs,listed_as,expired_at)").Replace("datetime('now'),'Auckland'","datetime('now',printf('-%d days',i%365)),'Auckland'").Replace("'Transmission','Manual'","'Number plate',printf('NZ%d',i),'Transmission',CASE WHEN i%2=0 THEN 'Manual' ELSE 'Automatic' END").Replace("'classifieds' FROM ids","'classifieds',CASE WHEN i%100<90 THEN datetime('now') END FROM ids")
+ }
  docker exec $id sql $sql
  if ($LASTEXITCODE){throw 'Seeding failed'}
- if ($Server){
-  Get-Content "$PSScriptRoot/ServerProfile.js" -Raw | node - $id
+ if ($Server -or $Changes){
+  if($Changes){ $mode="changes" } else { $mode="idle" }
+  Get-Content "$PSScriptRoot/ServerProfile.js" -Raw | node - $id $mode
   if($LASTEXITCODE){throw 'Server profile failed'}
   return
  }

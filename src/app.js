@@ -36,22 +36,39 @@ let filterChoices,request,listingTotal=0,reviewStart=0,detailToken=0
 let dealIds=new Set(),previewGeneration=0,searchFrame
 async function loadDeals(start=0,signal){
  ++previewGeneration
- const previous=deals
- const data=await api('deals',{start,known:previous?.revision},signal)
- if(!data.ids)data.ids=previous.ids
- return data
+ return api('deals',{start},signal)
 }
-function indexDeals(){
- dealIds=new Set(deals.ids)
- dealIds.source=deals.ids
-}
-function applyBadges(){
+let badgeRequest
+async function applyBadges(){
+ badgeRequest?.abort()
+ const controller=badgeRequest=new AbortController()
+ const snapshot=deals
+ const rows=document.querySelectorAll('#results tr[data-id]')
+ let ids
+ if(rows.length&&snapshot.total>snapshot.items.length){
+  try{
+   const data=await api('deals',{visible:Array.from(rows,r=>r.dataset.id)},controller.signal)
+   if(controller.signal.aborted||snapshot!==deals)return
+   if(data.revision!==snapshot.revision){
+    const next=await api('deals',{start:0},controller.signal)
+    if(controller.signal.aborted||snapshot!==deals)return
+    deals=next
+    return applyBadges()
+   }
+   ids=data.matches
+  }catch(e){if(!controller.signal.aborted)error(e);return}
+ }
+ dealIds.clear()
+ if(ids)for(const id of ids)dealIds.add(id)
+ else for(const item of snapshot.items)dealIds.add(item.listing_id)
  const link=$('nav a[href="#alerts"]')
  if(link){
-  link.querySelector('b')?.remove()
-  if(dealIds.size)link.insertAdjacentHTML('beforeend','<b>'+dealIds.size+'</b>')
+  const count=link.querySelector('b')
+  if(!deals.total)count?.remove()
+  else if(!count)link.insertAdjacentHTML('beforeend','<b>'+deals.total+'</b>')
+  else if(count.textContent!==String(deals.total))count.textContent=deals.total
  }
- for(const tr of document.querySelectorAll('#results tr[data-id]')){
+ for(const tr of rows){
   const match=tr.querySelector('.match')
   if(!dealIds.has(tr.dataset.id))match?.remove()
   else if(!match)tr.querySelector('.title').parentElement.insertAdjacentHTML('beforeend',badge())
@@ -65,7 +82,7 @@ async function loadOptions(){
  data.models=data.models.map(key=>[key,modelLabel({marketKey:key})])
  return filterChoices=data
 }
-let runs=[],deals={ids:[],items:[],channels:[]},config,view,tab=location.hash==='#saved'?'Saved':'Active',q='',sort='delta',dir=1,page=0,low='',high='',busy=false
+let runs=[],deals={total:0,items:[],channels:[]},config,view,tab=location.hash==='#saved'?'Saved':'Active',q='',sort='delta',dir=1,page=0,low='',high='',busy=false
 function preference(key){
  try{return JSON.parse(localStorage.getItem(key))}
  catch{return null}
@@ -87,12 +104,15 @@ async function api(route,data,signal){
  const deadline=AbortSignal.timeout(writing?30000:15000)
  const options={signal:signal?AbortSignal.any([signal,deadline]):deadline}
  if(writing){
+  if(route==='settings'||route==='channels')settingsRevision=null
   options.method='POST'
   options.headers={'X-Local-Run':'1','Content-Type':'application/json'}
+  if(route==='browse'&&signal)options.headers['X-Browse-Sequence']=clientId+':'+(++sequence)
   options.body=JSON.stringify(data)
  }
  try{
   const res=await fetch('/api/'+route,options)
+  if(res.status===204&&route==='browse')throw new DOMException('Superseded','AbortError')
   const value=await res.json()
   if(!res.ok)throw Error(value.error)
   return value
@@ -106,7 +126,7 @@ function error(e){
  $('#notice').innerHTML='<span>'+esc(e.message==='Failed to fetch'?'Cannot reach Motorwatch. Check the local service.':e.message)+'</span>'+btn('retry','Reload data')
  if(!config){content.textContent='';$('#health').textContent='Disconnected'}
 }
-let loading
+let loading,settingsRevision
 function refresh(){
  if(loading)return loading.promise
  const controller=new AbortController()
@@ -121,12 +141,16 @@ async function loadDashboard(signal){
  const start=performance.now()
  // Read the run marker before pagination, so a scrape finishing during the
  // load cannot appear completed alongside an older set of vehicles.
- const recent=await api('runs',undefined,signal)
+ const bootstrap=await api('dashboard'+(config&&settingsRevision?'?known='+settingsRevision:''),undefined,signal)
  const preview=loadDeals(0,signal).then(value=>({value}),failure=>({failure}))
  const generation=previewGeneration
- const [settings,destinations]=await Promise.all(['settings','channels'].map(k=>api(k,undefined,signal)))
  signal.throwIfAborted()
- ;[config,runs,channels]=[settings,recent,destinations]
+ runs=bootstrap.runs
+ if(bootstrap.settings){
+  config=bootstrap.settings
+  channels=bootstrap.channels
+  settingsRevision=bootstrap.revision
+ }
  filterChoices=null
  $('#notice').textContent=''
  const waitForReview=location.hash==='#alerts'
@@ -136,8 +160,7 @@ async function loadDashboard(signal){
  if(generation===previewGeneration&&value){
   deals=value
   reviewStart=0
-  if(dealIds.source!==deals.ids)indexDeals()
-  if(!waitForReview&&view!=='alerts')applyBadges()
+  if(!waitForReview&&view!=='alerts')await applyBadges()
  }
  if(waitForReview||view==='alerts')await render()
  await ready
@@ -186,16 +209,16 @@ document.addEventListener('visibilitychange',()=>{
 })
 const clock=s=>[s?.hour??18,s?.minute??0].map(n=>String(n).padStart(2,'0')).join(':')
 function render(){
- marketPeek.hide()
+ badgeRequest?.abort()
+ marketPeek.reset()
  if(!config)return
  cancelAnimationFrame(searchFrame)
  request?.abort()
  detailToken++
- if(dealIds.source!==deals.ids)indexDeals()
  if(!reviewStart||deals.start!==reviewStart)reviewStart=0
  view=Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'listings'
  document.title=pages[view]+' · Motorwatch'
- const navLink=k=>`<a href="#${k}" ${k===view?'class="active" aria-current="page"':''}>${icon(k==='channels'?'mail':k)}${pages[k]}${k==='alerts'&&deals.ids.length?'<b>'+deals.ids.length+'</b>':''}</a>`
+ const navLink=k=>`<a href="#${k}" ${k===view?'class="active" aria-current="page"':''}>${icon(k==='channels'?'mail':k)}${pages[k]}${k==='alerts'&&deals.total?'<b>'+deals.total+'</b>':''}</a>`
 
  $('nav').innerHTML=['listings','alerts','searches','activity'].map(navLink).join('')+`<details><summary>${icon('settings')}Settings</summary>${navLink('settings')}${navLink('channels')}</details>`
  document.body.dataset.view=view
@@ -210,10 +233,9 @@ function render(){
  $('#actions').innerHTML={
  listings:btn('scraper',busy?'Running…':'Run search','run','primary'),
  searches:btn('edit:new','New search','plus','primary'),
- alerts:btn('edit:new','New rule','plus')+(deals.ids.length&&deliveryNames().length?btn('mailer','Send alerts','mail','primary'):'')
+ alerts:btn('edit:new','New rule','plus')+(deals.total&&deliveryNames().length?btn('mailer','Send alerts','mail','primary'):'')
  }[view]||''
  const ready=view==='listings'?list():null
- if(view==='listings')applyBadges()
  if(['alerts','searches'].includes(view))rules()
  if(view==='settings')settings()
  if(view==='channels')channelPage()
@@ -303,11 +325,12 @@ function comparison(c){
  if(c.expired_at)return '<small>'+ (c.relisted_as?'Likely relisted':'Expired')+'</small>'
  if(!inMarket(c))return '<small>Outside current market</small>'
  if(c.listed_as==='auctions')return '<small>Auction</small>'
- if(delta===null)return '<small>'+(c.price?'No comparison':'Unpriced')+'</small>'
- if(delta===0)return '<small>At median</small>'
- return '<small class="'+(delta<0?'saving':'')+'">'+money(Math.abs(delta))+(delta<0?' below':' above')+'<span class="sr"> model median</span></small>'
+ const evidence=Number.isFinite(c.priced)?`<span class="evidence-count">${num(c.priced)} priced</span>`:''
+ if(delta===null)return `<small class="comparison-evidence"><span>${c.price?'No comparison':'Unpriced'}</span>${evidence}</small>`
+ if(delta===0)return `<small class="comparison-evidence"><span>At median</span>${evidence}</small>`
+ return `<small class="comparison-evidence"><span class="${delta<0?'saving':''}">${money(Math.abs(delta))}${delta<0?' below':' above'}<span class="sr"> model median</span></span>${evidence}</small>`
 }
-// One floating card for all markets. Only the selected listing crosses the wire.
+// One docked card. Pointer movement selects the nearest price on the client.
 const marketPeek=(()=>{
  const pop=document.createElement('div')
  pop.id='market-peek'
@@ -320,76 +343,126 @@ const marketPeek=(()=>{
  <button type="button" class="peek-open">View listing</button></div>`
  document.body.append(pop)
  const info=pop.firstElementChild
+ info.innerHTML='<div class="peek-photo"></div><div><strong></strong><p></p><b></b> <small></small></div>'
+ const thumb=info.firstElementChild
+ const [name,specs,price,discount]=info.lastElementChild.children
+ const counter=pop.querySelector('.peek-actions small')
  const [prev,next,open]=pop.querySelectorAll('button')
- let active,point,controller,leaveTimer,pending,frame,locked=false,drag=null,lastBin,lastLoad=0
+ let active,point,leaveTimer,photoTimer,frame,locked=false,drag=null,rect,target
+ let cache,latestX
+ function cancelMove(){
+  cancelAnimationFrame(frame)
+  frame=null
+ }
  function hide(){
   clearTimeout(leaveTimer)
-  clearTimeout(pending)
-  cancelAnimationFrame(frame)
-  controller?.abort()
+  clearTimeout(photoTimer)
+  cancelMove()
   active?.classList.remove('exploring')
-  active=point=drag=lastBin=null
+  active=point=drag=target=null
   locked=false
   pop.hidden=true
  }
- function position(){
-  if(!active?.isConnected)return hide()
-  const r=active.getBoundingClientRect()
-  const x=r.left+r.width*point.bin/1024
+ function reset(){
+  hide()
+  cache?.controller.abort()
+  cache=null
+ }
+ function dock(){
   const width=pop.offsetWidth,height=pop.offsetHeight
-  const left=Math.max(8,Math.min(x-width/2,document.documentElement.clientWidth-width-8))
-  const above=r.top>height+14||r.top>innerHeight-r.bottom
-  const y=above?r.top-height-10:r.bottom+10
+  const left=Math.max(8,Math.min(rect.left+(rect.width-width)/2,document.documentElement.clientWidth-width-8))
+  const above=rect.top>height+20||rect.top>innerHeight-rect.bottom
+  const y=above?rect.top-height-18:rect.bottom+18
   pop.style.left=left+'px'
   pop.style.top=Math.max(8,Math.min(y,innerHeight-height-8))+'px'
-  active.style.setProperty('--point',point.bin*100/1024+'%')
+ }
+ function highlight(bin){
+  active.style.setProperty('--point',bin*100/1024+'%')
   active.classList.add('exploring')
  }
- async function load(target){
-  lastLoad=performance.now()
-  const ctrl=controller=new AbortController()
-  try{
-   const c=await api('point',{key:active.closest('.market').marketKey,scope:scope(),...target},ctrl.signal)
-   if(ctrl.signal.aborted||!active?.isConnected)return
-   point=c
-   lastBin=c.bin
-   const details=[c.kilometres!=null?num(c.kilometres)+' km':'',c.transmission,c.location].filter(Boolean).join(' · ')
-   const delta=c.delta===0?'At median':money(Math.abs(c.delta))+(c.delta<0?' below':' above')+' median'
-   const title=c.title||'Listing #'+c.listing_id
-   const image=photo(c)
-   info.innerHTML=(image?`<div class="peek-photo">${image}</div>`:'')+`<div><strong>${esc(title)}</strong><p>${esc(details)}</p>
-    <b>${money(c.price)}</b> <small class="${c.delta<0?'saving':''}">${delta}</small></div>`
-   pop.querySelector('.peek-actions small').textContent=(c.rank+1)+' / '+c.total
-   prev.disabled=!c.rank
-   next.disabled=c.rank===c.total-1
-   open.disabled=false
-   active.setAttribute('aria-valuenow',c.rank+1)
-   active.setAttribute('aria-valuetext',[title,money(c.price),details,delta].join(', '))
+ function paint(c){
+  if(point===c)return
+  point=c
+  const details=[c.kilometres!=null?num(c.kilometres)+' km':'',c.transmission,c.location].filter(Boolean).join(' · ')
+  const delta=c.delta===0?'At median':money(Math.abs(c.delta))+(c.delta<0?' below':' above')+' median'
+  name.textContent=c.title||'Listing #'+c.listing_id
+  specs.textContent=details
+  price.textContent=money(c.price)
+  discount.textContent=delta
+  discount.classList.toggle('saving',c.delta<0)
+  counter.textContent=(c.rank+1)+' / '+c.total
+  prev.disabled=!c.rank
+  next.disabled=c.rank===c.total-1
+  active.setAttribute('aria-valuenow',c.rank+1)
+  active.setAttribute('aria-valuetext',[name.textContent,price.textContent,details,delta].join(', '))
+  // Skip remote image requests for points crossed during a fast sweep.
+  clearTimeout(photoTimer)
+  thumb.replaceChildren()
+  if(c.photo)photoTimer=setTimeout(()=>{thumb.innerHTML=photo(c,false,true)},75)
+  if(target.rank!=null)highlight(c.bin)
+  if(pop.hidden){
    pop.hidden=false
-   position()
+   dock()
+  }
+ }
+ // Retain only the current chart and one extra window for dense clusters.
+ async function fetchPoints(state,rank){
+  state.loading=true
+  try{
+   const query=rank==null?{overview:true}:{window:true,rank}
+   const rows=await api('point',{key:state.track.closest('.market').marketKey,scope:scope(),...query},state.controller.signal)
+   if(cache!==state)return
+   if(rank==null){
+    for(const row of rows){
+     if(!state.bins.has(row.bin))state.bins.set(row.bin,row)
+     state.ranks.set(row.rank,row)
+    }
+    state.ready=true
+   }else{
+    state.extra=new Map(rows.map(row=>[row.rank,row]))
+    if(!state.extra.has(rank))throw Error('Market changed. Reload listings.')
+   }
+   state.loading=false
+   if(active===state.track)resolve()
   }catch(e){
-   if(ctrl.signal.aborted)return
-   hide()
+   if(cache!==state)return
+   reset()
    if(e.name!=='AbortError')error(e)
   }
  }
- function select(track,target,delay=0){
-  if(active!==track){hide();active=track}
+ function resolve(){
+  if(!cache.ready)return
+  if(target.bin!=null){
+   const c=cache.bins.get(target.bin)
+   if(c)paint(c)
+   else reset()
+   return
+  }
+  const c=cache.ranks.get(target.rank)||cache.extra.get(target.rank)
+  if(c)paint(c)
+  else if(!cache.loading)fetchPoints(cache,target.rank)
+ }
+ function select(track,value){
+  if(active!==track){
+   hide()
+   active=track
+   rect=track.getBoundingClientRect()
+  }
   clearTimeout(leaveTimer)
-  if(target.bin!=null&&lastBin===target.bin&&delay)return
-  lastBin=target.bin
-  controller?.abort()
-  clearTimeout(pending)
-  // Keep updating during a continuous drag, even when every frame hits a new bin.
-  const wait=point?Math.min(delay,lastLoad+55-performance.now()):delay
-  if(wait>0)pending=setTimeout(()=>load(target),wait)
-  else load(target)
+  if(target&&value.bin===target.bin&&value.rank===target.rank)return
+  target=value
+  if(value.bin!=null)highlight(value.bin)
+  if(cache?.track!==track){
+   cache?.controller.abort()
+   cache={track,controller:new AbortController(),bins:new Map(),ranks:new Map(),extra:new Map()}
+   fetchPoints(cache)
+  }else resolve()
  }
  function step(d){
-  if(point)select(active,{rank:Math.max(0,Math.min(point.total-1,point.rank+d))})
+  if(point)select(active,{rank:Math.max(0,Math.min(point.total-1,(target.rank??point.rank)+d))})
  }
- function inspect(track,x,delay){
-  const r=track.getBoundingClientRect()
+ function inspect(track,x){
+  const r=track===active?rect:track.getBoundingClientRect()
   const value=1024*(x-r.left)/r.width
   const bins=track.bins
   let lo=0,hi=bins.length-1
@@ -398,7 +471,7 @@ const marketPeek=(()=>{
    if(value>(bins[mid]+bins[mid+1])/2)lo=mid+1
    else hi=mid
   }
-  select(track,{bin:bins[lo]},delay)
+  select(track,{bin:bins[lo]})
  }
  function leave(){
   if(!locked&&active)leaveTimer=setTimeout(hide,220)
@@ -407,30 +480,33 @@ const marketPeek=(()=>{
   track.bins=bins
   track.onpointerdown=e=>{
    if(e.button!==0)return
-   cancelAnimationFrame(frame)
-   inspect(track,e.clientX,0)
+   cancelMove()
+   inspect(track,e.clientX)
    locked=true
    drag=e.pointerId
    track.setPointerCapture(drag)
   }
   track.onpointermove=e=>{
    if(e.pointerId!==drag&&(e.pointerType!=='mouse'||locked))return
-   cancelAnimationFrame(frame)
-   frame=requestAnimationFrame(()=>inspect(track,e.clientX,35))
+   latestX=e.clientX
+   if(frame==null)frame=requestAnimationFrame(()=>{
+    frame=null
+    inspect(track,latestX)
+   })
   }
   track.onlostpointercapture=()=>{drag=null}
   track.onpointerup=e=>{
    if(drag!==e.pointerId)return
-   cancelAnimationFrame(frame)
-   inspect(track,e.clientX,20)
+   cancelMove()
+   inspect(track,e.clientX)
    drag=null
   }
   track.onpointercancel=hide
   track.onpointerleave=()=>{
-   if(drag==null){cancelAnimationFrame(frame);leave()}
+   if(drag==null){cancelMove();leave()}
   }
   track.onpointerenter=e=>{
-   if(e.pointerType==='mouse'&&!locked)inspect(track,e.clientX,55)
+   if(e.pointerType==='mouse'&&!locked)inspect(track,e.clientX)
   }
   track.onfocus=()=>{
    if(track.matches(':focus-visible')&&active!==track)select(track,{rank:+track.getAttribute('aria-valuenow')-1})
@@ -440,7 +516,7 @@ const marketPeek=(()=>{
    if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','Enter',' '].includes(k))return
    e.preventDefault()
    const max=+track.getAttribute('aria-valuemax')-1
-   const rank=+track.getAttribute('aria-valuenow')-1
+   const rank=(active===track?target?.rank:null)??(+track.getAttribute('aria-valuenow')-1)
    if(k==='Enter'||k===' '){
     if(active===track&&point)open.click()
     else select(track,{rank})
@@ -455,6 +531,12 @@ const marketPeek=(()=>{
  next.onclick=()=>step(1)
  open.onclick=()=>{if(point){const id=point.listing_id;hide();vehicle(id)}}
  pop.onpointerenter=()=>clearTimeout(leaveTimer)
+ pop.onkeydown=e=>{
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+   e.preventDefault()
+   step(e.key==='ArrowRight'?1:-1)
+  }
+ }
  pop.onpointerleave=leave
  function outside(e){
   if(active&&!active.contains(e.target)&&!pop.contains(e.target))hide()
@@ -464,16 +546,28 @@ const marketPeek=(()=>{
  document.addEventListener('keydown',e=>{if(active&&e.key==='Escape')hide()})
  window.addEventListener('scroll',hide,{passive:true})
  window.addEventListener('resize',hide)
- return {bind,hide}
+ return {bind,hide,reset}
 })()
+// Atomic moves keep focus and image state when sorting existing nodes.
+function placeNode(parent,node,cursor){
+ if(node.parentNode===parent&&parent.moveBefore)parent.moveBefore(node,cursor)
+ else parent.insertBefore(node,cursor)
+}
 function market(markets,order){
- marketPeek.hide()
+ if(markets)marketPeek.reset()
+ else marketPeek.hide()
  const summary=$('#summary')
- const cards=new Map(Array.from(summary.children,el=>[el.marketKey,el]))
+ if(order&&order.length===summary.childElementCount&&order.every((key,i)=>summary.children[i].marketKey===key))return
+ const cards=new Map()
+ for(const el of summary.children)cards.set(el.marketKey,el)
  const next=order?order.map(key=>cards.get(key)):markets.map(data=>{
+  const signature=data.revision
+  if(cards.get(data.key)?.signature===signature&&signature)return cards.get(data.key)
+  if(data.ranges&&!data.bins){
+   data.bins=[]
+   for(let i=0;i<data.ranges.length;i+=2)for(let b=data.ranges[i];b<=data.ranges[i+1];b++)data.bins.push(b)
+  }
   const {key,bins,count,priced,median,min,max}=data
-  const signature=JSON.stringify(data)
-  if(cards.get(key)?.signature===signature)return cards.get(key)
   const card=document.createElement('article')
   card.className='market'
   card.marketKey=key
@@ -495,16 +589,16 @@ function market(markets,order){
  let cursor=summary.firstElementChild
  for(const card of next){
   if(card===cursor)cursor=cursor.nextElementSibling
-  else summary.insertBefore(card,cursor)
+  else placeNode(summary,card,cursor)
  }
 }
 function row(c,first){
  const id=esc(c.listing_id),deal=dealIds.has(c.listing_id)
- const specs=[c.specs?.Transmission,c.fuel,c.engine].filter(Boolean).join(' · ')
+ const specs=[c.transmission,c.fuel,c.engine].filter(Boolean).join(' · ')
  return `<tr role="row" data-id="${id}">
  <td role="cell" class="name"><div class="vehicle"><div class="picture">${photo(c,false,first)||'<span>No photo</span>'}</div>
  <div><button class="title" type="button" data-act="car:${id}" aria-label="View ${esc(c.title)}, listing ${id}">${esc(c.title||'Untitled listing')}</button>
- <small>${esc(specs||'#'+c.listing_id)}</small>${deal?badge():''}</div></div></td>
+ <small>${esc(specs||'#'+c.listing_id)}</small>${Number.isFinite(c.median)?`<small class="row-evidence">${money(c.price)} asking · ${money(c.median)} median · ${Number.isFinite(c.priced)?num(c.priced)+' priced':''}</small>`:''}${deal?badge():''}</div></div></td>
  <td role="cell" class="cost"><b>${c.price?money(c.price):'—'}</b>${comparison(c)}</td>
  <td role="cell" class="distance"><span class="mobile" aria-hidden="true">Odometer</span>${c.kilometres==null?'—':num(c.kilometres)+' km'}</td>
  <td role="cell" class="place"><span class="mobile" aria-hidden="true">Location</span>${esc(c.location||'—')}</td>
@@ -512,6 +606,8 @@ function row(c,first){
  <td role="cell" class="bookmark">${mark(c.listing_id)}</td></tr>`
 }
 const scope=()=>({specs:specFilter,outside:includeOutside})
+const clientId=crypto.randomUUID()
+let sequence=0
 async function results(){
  cancelAnimationFrame(searchFrame)
  request?.abort()
@@ -519,7 +615,7 @@ async function results(){
  let data
  try{
   data=await api('browse',{known:$('#summary')?.revision,scope:scope(),saved:[...saved],q:q.trim().toLowerCase(),location:selectedLocation,model:selectedModel,low:+low,high:+high,tab,sort,dir,page,size},controller.signal)
- }catch(e){if(!controller.signal.aborted)error(e);return}
+ }catch(e){if(!controller.signal.aborted&&e.name!=='AbortError')error(e);return}
  if(controller.signal.aborted||!$('#results'))return
  const {rows,groups,total,markets}=data
  listingTotal=total
@@ -562,19 +658,24 @@ async function results(){
  }
  updateRows(output.querySelector('tbody'),rows)
  updatePager(output.querySelector('.pager'),start,total,count,numbers)
+ await applyBadges()
 }
 // A listing can keep its ID across price, detail and eligibility changes.
 function updateRows(body,visible){
  const previous=body.records
- body.records=new Map(visible.map(c=>[c.listing_id,JSON.stringify(c)]))
+ if(previous&&body.rows.length===visible.length&&visible.every((c,i)=>
+  body.rows[i].dataset.id===c.listing_id&&previous.get(c.listing_id)===c.revision))return
+ body.records=new Map()
+ for(const c of visible)body.records.set(c.listing_id,c.revision)
  const existing=new Map()
- for(const tr of Array.from(body.rows)){
+ for(let tr=body.firstElementChild,next;tr;tr=next){
+  next=tr.nextElementSibling
   const id=tr.dataset.id
   if(previous?.get(id)===body.records.get(id))existing.set(id,tr)
   else tr.remove()
  }
  // Parse a fresh page in one batch when there are no nodes to retain.
- if(!visible.some(c=>existing.has(c.listing_id))){
+ if(!existing.size){
   body.innerHTML=visible.map((c,i)=>row(c,i===0)).join('')
   return
  }
@@ -585,7 +686,7 @@ function updateRows(body,visible){
   if(tr){
    existing.delete(c.listing_id)
    if(tr===cursor)cursor=tr.nextElementSibling
-   else body.insertBefore(tr,cursor)
+   else placeNode(body,tr,cursor)
    if(first){
     const image=tr.querySelector('img')
     if(image)image.loading='eager'
@@ -707,16 +808,6 @@ async function listingFilters(){
  paint(floor)
 }
 
-let outside=false
-function backdrop(e){
- const r=dialog.getBoundingClientRect()
- return e.target===dialog&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)
-}
-dialog.addEventListener('pointerdown',e=>{outside=backdrop(e)})
-dialog.addEventListener('click',e=>{
- if(outside&&backdrop(e))dialog.close()
- outside=false
-})
 function vehicleDetails(c){
  const specs=c.specs||{}
  const fields=new Map([
@@ -738,7 +829,7 @@ async function vehicle(id){
  if(!c||token!==detailToken)return
  const link=/^https:\/\/www\.trademe\.co\.nz\//.test(c.url)?c.url:'https://www.trademe.co.nz/a/motors/cars/listing/'+encodeURIComponent(id)
  openSheet(c.title,`${photo(c,true)}<div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
- <p>${comparison(c)} ${difference(c)!==null?' · Active '+esc(modelLabel(c))+' median '+money(c.median):''}</p><p>Trade Me #${esc(id)}</p><hr style="border:0;border-bottom:1px solid var(--line);margin:20px 0">
+ <div class="detail-evidence"><b>Price comparison</b><p>${esc(c.title||'This listing')} asking ${money(c.price)} · active ${esc(modelLabel(c))} median ${money(c.median)}</p><p>${comparison(c)}${Number.isFinite(c.priced)?` · ${num(c.priced)} priced listings, including this listing when eligible`:''}</p></div><p>Trade Me #${esc(id)}</p><hr style="border:0;border-bottom:1px solid var(--line);margin:20px 0">
  ${vehicleDetails(c)}${historyLinks(c)}`,
  `<a class="btn primary" target="_blank" rel="noopener noreferrer" href="${esc(link)}">View on Trade Me ${icon('open')}</a>`)
 }
@@ -747,22 +838,25 @@ function field(label,key,value='',type='number',attr=''){
  return `<label>${label}<input type="${type}" name="${key}" value="${esc(value)}" ${type==='number'?'min="0"':''} ${attr}></label>`
 }
 function deliveryNames(){
- return Object.keys(channelNames).filter(k=>channels[k]?.enabled&&(!deals.ids.length||deals.channels.includes(k))).map(k=>channelNames[k])
+ return Object.keys(channelNames).filter(k=>channels[k]?.enabled&&(!deals.total||deals.channels.includes(k))).map(k=>channelNames[k])
 }
 function review(d){
- return `<div class="block line review"><div><small>${esc([d.filter,d.channels.map(k=>channelNames[k]).join(" + "),describe(config.alerts.find(f=>f.name===d.filter)?.attributes)].filter(Boolean).join(' · '))}</small>
+ const rule=d.comparisonRule||d.filter
+ const channels=Array.isArray(d.channels)?d.channels.map(k=>channelNames[k]||k).join(' + '):''
+ return `<div class="block line review"><div><small>${esc([rule,channels,describe(config.alerts.find(f=>f.name===rule)?.attributes)].filter(Boolean).join(' · '))}</small>
  <h3>${esc(d.title||d.listing_id)} · ${money(d.price)}</h3>
+ <div class="deal-evidence"><b>${money(d.price)} asking</b><span>${money(d.median)} median</span><span>${num(d.comparisons)} comparisons</span><span>${Number.isFinite(d.discount)?d.discount.toFixed(1)+'% below':''}</span><small>Excludes this vehicle · rule: ${esc(rule||'—')}</small></div>
  <p>${esc(d.message.split('\n')[1]?.replace(/NZ\$(\d+)/g,(_,n)=>'NZ'+money(Number(n))))}</p></div>
  ${btn('car:'+esc(d.listing_id),'Review')}</div>`
 }
 function reviewPager(){
  const nav=(n,label)=>btn('review:'+n,label)
- return '<div class="pager">'+(reviewStart?nav(reviewStart-50,'Previous'):'')+(reviewStart+1)+'–'+(reviewStart+deals.items.length)+' of '+deals.ids.length+(reviewStart+50<deals.ids.length?nav(reviewStart+50,'Next'):'')+'</div>'
+ return '<div class="pager">'+(reviewStart?nav(reviewStart-50,'Previous'):'')+(reviewStart+1)+'–'+(reviewStart+deals.items.length)+' of '+deals.total+(reviewStart+50<deals.total?nav(reviewStart+50,'Next'):'')+'</div>'
 }
 function rules(){
  const alerts=view==='alerts'
  const items=alerts?config.alerts:config.searches.filter_sets
- content.innerHTML=(alerts?`<div class="panel"><div class="block"><h2>Ready to send · ${deals.ids.length}</h2><p>Alert rules compare each vehicle with similar cars, excluding the vehicle itself.</p>${deliveryNames().length?'<p>Up to 500 vehicles per digest · '+deliveryNames().join(', ')+'</p>':'<p><a class="btn" href="#channels">Set up notifications</a></p>'}</div>${deals.items.map(review).join('')||empty('No pending deals for the enabled channels.')}${deals.ids.length>50?reviewPager():''}</div>`:'')+
+ content.innerHTML=(alerts?`<div class="panel"><div class="block"><h2>Ready to send · ${deals.total}</h2><p>Alert rules compare each vehicle with similar cars, excluding the vehicle itself.</p>${deliveryNames().length?'<p>Up to 500 vehicles per digest · '+deliveryNames().join(', ')+'</p>':'<p><a class="btn" href="#channels">Set up notifications</a></p>'}</div>${deals.items.map(review).join('')||empty('No pending deals for the enabled channels.')}${deals.total>50?reviewPager():''}</div>`:'')+
  `<div class="panel"><div class="block line"><h2>${alerts?'Alert rules':'Vehicle searches'}</h2>${alerts?'':btn('pages',config.searches.max_pages+' pages per search','settings')}</div>
  ${items.map((f,i)=>`<div class="line block"><div><h3>${esc(f.name)}</h3><p>${esc([f.make,f.model,describe(f.attributes),f.year_min&&f.year_min+'+',f.max_price&&'Up to '+money(f.max_price),f.max_kms&&num(f.max_kms)+' km max',alerts&&'Last '+(f.days_back??3)+' days'].filter(Boolean).join(' · ')||'All vehicles')}</p></div>${btn('edit:'+i,'Edit<span class="sr"> '+esc(f.name)+'</span>')}</div>`).join('')||empty('Create your first rule to get started.')}</div>`
 }
@@ -902,7 +996,7 @@ document.addEventListener('click',async e=>{
  $('[data-act="sort:'+v+'"]')?.focus({preventScroll:true});break
  case 'reset':specFilter={};includeOutside=true;selectedLocation=selectedModel=q=low=high='';tab='All';page=0;list();$('.search input').focus();break
  case 'retry':refresh().catch(error);break
- case 'close':dialog.close();break
+ case 'close':dialog.requestClose();break
  case 'car':vehicle(v);break
  case 'save':
  const rowIndex=e.target.closest('tr')?.sectionRowIndex
@@ -924,7 +1018,7 @@ document.addEventListener('click',async e=>{
  case 'test':openSheet('Send a test?',`Use the saved ${esc(v)} connection to send a simulated 2014 BMW i8 deal. This will not mark any real alerts as sent.`,btn('close','Cancel')+submit('Send test'),()=>run('test-'+v));break
 
  case 'scraper':run(k).catch(error);break
- case 'mailer':openSheet('Send deal notifications?', 'Send '+deals.ids.length+' matching vehicle'+(deals.ids.length===1?'':'s')+' in batches of up to 500 per channel via '+deliveryNames().join(', ')+'?',btn('close','Cancel')+submit('Send alerts'),()=>run(k));break
+ case 'mailer':openSheet('Send deal notifications?', 'Send '+deals.total+' matching vehicle'+(deals.total===1?'':'s')+' in batches of up to 500 per channel via '+deliveryNames().join(', ')+'?',btn('close','Cancel')+submit('Send alerts'),()=>run(k));break
  case 'edit':edit(v);break
  case 'pages':{
  const prev=config.searches

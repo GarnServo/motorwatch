@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Alert {
     pub title: String,
     pub url: String,

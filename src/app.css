@@ -268,6 +268,16 @@ progress{accent-color:var(--burnt);width:18%}
  .scale{gap:4px}
 }
 .review p{font-size:13px}
+.comparison-evidence{display:flex;flex-wrap:wrap;gap:3px 9px;align-items:baseline}
+.evidence-count{color:var(--muted);font-size:11px;font-weight:500}
+.row-evidence{display:block;margin-top:3px;color:var(--muted);font-size:11px;line-height:1.35}
+.detail-evidence{margin:14px 0;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--wash);overflow-wrap:anywhere}
+.detail-evidence>b{font-size:13px}
+.detail-evidence p{margin:5px 0 0;font-size:13px;color:var(--body)}
+.deal-evidence{display:flex;flex-wrap:wrap;align-items:center;gap:5px 12px;margin:10px 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--wash);font-size:13px}
+.deal-evidence small{flex-basis:100%;color:var(--muted);font-size:11px}
+.deal-evidence span:last-of-type{color:var(--accent);font-weight:650}
+@media(max-width:360px){.deal-evidence{gap:5px 8px;padding:9px;font-size:12px}.row-evidence{font-size:10px}}
 #job:empty{display:none}
 #job:not(:empty){
  position:fixed;z-index:5;bottom:max(20px,env(safe-area-inset-bottom));right:24px;
@@ -390,16 +400,21 @@ th[aria-sort] button span{color:var(--burnt)}
 /* The hit area extends above and below the price line. */
 .track{cursor:crosshair;touch-action:pan-y;outline-offset:10px}
 .track::before{content:"";position:absolute;inset:-17px -8px}
-.track.exploring::after{content:"";position:absolute;left:var(--point);top:50%;transform:translate(-50%,-50%);width:14px;height:14px;border-radius:50%;border:2px solid var(--paper);box-shadow:0 0 0 2px var(--ink);pointer-events:none}
+.track.exploring::after{content:"";position:absolute;left:var(--point);top:50%;transform:translate(-50%,-50%);width:8px;height:22px;border-radius:6px;background:var(--ink);border:2px solid var(--paper);box-shadow:0 0 0 1px var(--ink);pointer-events:none}
 #market-peek{position:fixed;z-index:30;width:min(324px,calc(100% - 16px));max-height:calc(100dvh - 16px);overflow:auto;padding:14px;border:1px solid var(--line);border-radius:16px;background:var(--paper);box-shadow:0 6px 26px #0002}
 .peek-info,.peek-actions{display:flex;gap:10px;align-items:center}
+.peek-info{height:90px}
 .peek-info>div{min-width:0;overflow-wrap:anywhere}
 .peek-info strong,.peek-info b{color:var(--ink);font-size:15px;letter-spacing:-.025em}
 .peek-info p{margin:2px 0 5px;font-size:12px;color:var(--muted)}
-.peek-info p,.peek-info strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.peek-info small{display:inline}
+.peek-info strong,.peek-info p{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.peek-info b{display:block}
+.peek-info small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.peek-photo:empty::before{content:"";display:block;width:100%;height:100%;background:linear-gradient(145deg,var(--soft),var(--wash))}
 .peek-photo{flex:0 0 72px;height:72px;overflow:hidden;background:var(--wash);border-radius:10px}
 .peek-actions{border-top:1px solid var(--line);padding-top:10px;margin-top:12px;gap:7px}
+.peek-actions small{width:84px;flex:none;text-align:center;white-space:nowrap;font-size:11px}
 .peek-actions button{padding:6px;min-width:38px;min-height:38px;font-size:17px}
 .peek-actions button:disabled{opacity:.45;cursor:default}
-.peek-actions .peek-open{margin-left:auto;background:var(--ink);color:var(--paper);font-size:13px;padding-inline:12px}
+.peek-actions .peek-open{margin-left:auto;width:100px;background:var(--ink);color:var(--paper);font-size:13px;padding-inline:8px}
+@media(max-width:360px){.peek-actions{gap:4px}.peek-actions .peek-open{padding-inline:7px}.peek-actions small{width:76px;font-size:10px}}

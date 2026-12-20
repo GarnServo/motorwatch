@@ -1,6 +1,6 @@
 // Run with node tests/dashboard.mjs [path-to-Chromium-or-Edge]
 // Optional flags: BENCHMARK=1, TEST_REDUCED=1, TEST_DARK=1, TEST_FALLBACK=1.
-import {readFileSync, mkdtempSync, rmSync} from 'node:fs'
+import {mkdirSync,readFileSync, mkdtempSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createServer} from 'node:http'
@@ -8,16 +8,17 @@ import {spawn} from 'node:child_process'
 
 function setup(){
  const listings=Array.from({length:121},(_,i)=>({
-  listing_id:String(i+1),title:'Car '+(i+1),price:10000+i,
+  revision:String(i+1),listing_id:String(i+1),title:'Car '+(i+1),price:10000+i,
   make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null
  }))
- const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:{ids:[],items:[],channels:[]},options:{models:[],locations:[],attributes:{},top:20000},runs:[]}
+ const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:{total:0,items:[],channels:[]},options:{models:[],locations:[],attributes:{},top:20000},runs:[]}
  const reply=value=>({ok:true,json:async()=>structuredClone(value)})
  window.fetch=async (url,options)=>{
   const args=JSON.parse(options?.body||'{}')
+  if(url.startsWith('/api/dashboard'))return reply({runs:[],settings:fixtures.settings,channels:{},revision:'1'})
   if(url==='/api/point'){
-   const rank=args.rank??(args.bin===0?0:119)
-   return reply({...listings[rank],rank,total:120,bin:rank?1024:0,delta:rank-59.5})
+   window.pointFetches=(window.pointFetches||0)+1
+   return reply(listings.slice(0,120).map((car,rank)=>({...car,rank,total:120,bin:Math.round(rank*1024/119),delta:rank-59.5})))
   }
   if(url==='/api/vehicle')return reply({...listings.find(c=>c.listing_id===args.id),related:[],delta:null,inScope:true})
   if(url!=='/api/browse')return reply(fixtures[url.slice(5)])
@@ -26,12 +27,37 @@ function setup(){
   const tabs={All:all,Active:all.filter(c=>!c.expired_at),Expired:all.filter(c=>c.expired_at),Saved:all.filter(c=>saved.includes(c.listing_id))}
   const matches=tabs[tab].sort((a,b)=>dir*(a.price-b.price))
   const start=Math.min(page,Math.max(0,Math.ceil(matches.length/size)-1))*size
-  return reply({rows:matches.slice(start,start+size),total:matches.length,groups:Object.fromEntries(Object.entries(tabs).map(([k,v])=>[k,v.length])),markets:[{key:'TEST MODEL',count:120,priced:120,min:10000,max:10119,median:10059.5,bins:[0,1024]}]})
+  return reply({rows:matches.slice(start,start+size),total:matches.length,groups:Object.fromEntries(Object.entries(tabs).map(([k,v])=>[k,v.length])),markets:[{revision:'market1',key:'TEST MODEL',count:120,priced:120,min:10000,max:10119,median:10059.5,bins:Array.from({length:120},(_,rank)=>Math.round(rank*1024/119))}]})
  }
  Object.defineProperty(window,'localStorage',{configurable:true,value:{
   getItem:key=>key==='rowCount'?'-10':'{',
   setItem(){throw Error('Denied')}
  }})
+}
+function hydrationProbe(){
+ // Apply the production extractor to inert source HTML, the hydrated DOM
+ // and a control with complete structured data. No network or script execution.
+ const parser=new DOMParser()
+ const tag=(label,value)=>'<tm-vehicle-basic-detail><svg aria-label="'+label+'"></svg>'+value+'</tm-vehicle-basic-detail>'
+ const initial=tag('Transmission','Manual')
+ const seats=tag('Seats','5')
+ const end='</scr'+'ipt>'
+ const source=initial+'<script>setTimeout(()=>document.body.insertAdjacentHTML("beforeend",'+JSON.stringify(seats)+'),300)'+end
+ const structured='<tm-motors-listing-json-ld><script type="application/ld+json">{"vehicleTransmission":"Manual","vehicleSeatingCapacity":5}'+end+'</tm-motors-listing-json-ld>'
+ const samples=[]
+ for(const [name,html] of [['initial',source],['rendered',initial+seats],['structured',structured]]){
+  let fields
+  const start=performance.now()
+  for(let i=0;i<250;i++){
+   // The inert document has no navigation lifecycle. Benchmark extraction
+   // after parsing, independently of the live WebDriver readiness guard.
+   const doc=parser.parseFromString(html,'text/html')
+   fields=extractVehicle('1',{readyState:'complete',querySelector:doc.querySelector.bind(doc),querySelectorAll:doc.querySelectorAll.bind(doc)},{pathname:'/listing/1'})
+  }
+  samples.push([name,+(performance.now()-start).toFixed(2),fields])
+  if(fields?.Transmission!=='Manual'||(name==='initial'?fields.Seats!==undefined:fields.Seats!=='5'))throw Error('Hydration control '+name+' '+JSON.stringify(fields))
+ }
+ return '250 inert parses ms '+JSON.stringify(samples)
 }
 async function benchmark(){
  const summary=$('#summary')
@@ -87,6 +113,7 @@ async function verify(dark,measure,reduced,fallback){
   el.value=value
   el.dispatchEvent(new Event(el.type==='search'?'input':'change'))
  }
+ check(dialog.closedBy==='any'&&typeof dialog.requestClose==='function','native dialog dismissal')
  check(size===10&&!saved.size&&ids().length===10,'invalid preferences')
  check(money(10500)==='$10,500'&&money(0)==='—','prices')
  check(date('2025-01-01')===new Date('2025-01-01').toLocaleString('en-NZ',dateOptions),'date')
@@ -106,9 +133,30 @@ async function verify(dark,measure,reduced,fallback){
  const waiting=refresh()
  await settle()
  check($('tbody')&&$('#summary article'),'listings visible during pending preview')
- finishPreview(Response.json({ids:['1'],items:[],channels:[]}))
+ finishPreview(Response.json({total:1,items:[{listing_id:'1'}],channels:[]}))
  await waiting
  check($('tbody tr .match'),'late alert badge')
+ // A membership request may finish after pagination or a new generation.
+ const pending={total:101,items:[],channels:[],revision:'a'}
+ deals=pending
+ let obsolete
+ window.fetch=(url,options)=>{
+  if(url!=='/api/deals')return fetchDashboard(url,options)
+  const {visible}=JSON.parse(options.body)
+  check(visible.length===10,'visible badge bound')
+  if(!obsolete)return new Promise(resolve=>{obsolete=resolve})
+  return Response.json({matches:['2'],revision:'a',total:101})
+ }
+ const oldBadges=applyBadges()
+ await applyBadges()
+ obsolete(Response.json({matches:['1'],revision:'a',total:101}))
+ await oldBadges
+ check(!$('.match')?.closest('tr')?.matches('[data-id="1"]')&&$('tr[data-id="2"] .match'),'discard stale badges')
+ window.fetch=(url,options)=>url==='/api/deals'?
+  Response.json(JSON.parse(options.body).visible?{revision:'b',matches:[],total:0}:{revision:'b',total:0,channels:[],items:[]}):
+  fetchDashboard(url,options)
+ await applyBadges()
+ check(!$('.match')&&deals.total===0,'badge generation change')
  window.fetch=fetchDashboard
  const chart=$('#summary article')
  await refresh()
@@ -118,15 +166,37 @@ async function verify(dark,measure,reduced,fallback){
  keyPoint('End')
  await settle()
  check(!peek.hidden&&peek.querySelector('strong').textContent==='Car 120','market keyboard preview')
+ const dock=()=>JSON.stringify([...peek.querySelectorAll('button')].map(b=>b.getBoundingClientRect().toJSON()))
+ const keyboardDock=dock()
  keyPoint('ArrowLeft')
  await settle()
  check(peek.querySelector('strong').textContent==='Car 119','market previous listing')
+ check(dock()===keyboardDock,'fixed keyboard navigation controls')
  keyPoint('Escape')
  check(peek.hidden,'market escape')
  const bounds=track.getBoundingClientRect()
  track.dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse',clientX:bounds.left}))
  await new Promise(resolve=>setTimeout(resolve,85))
  check(peek.querySelector('strong').textContent==='Car 1'&&!peek.hidden,'hover market minimum')
+ const docked=dock()
+ const requests=window.pointFetches
+ for(const index of [119,0,60,118,5,119,0]){
+  track.dispatchEvent(new PointerEvent('pointermove',{pointerType:'mouse',clientX:bounds.left+bounds.width*index/119}))
+  await settle()
+  check(dock()===docked,'stable during sweep')
+  check(peek.querySelector('strong').textContent==='Car '+(index+1),'scrub preview '+index)
+ }
+ for(let i=0;i<250;i++){
+  track.dispatchEvent(new PointerEvent('pointermove',{pointerType:'mouse',clientX:i%2?bounds.right:bounds.left}))
+ }
+ await settle()
+ check(peek.querySelector('strong').textContent==='Car 120','last pointer sample wins in a burst')
+ keyPoint('Home')
+ const control=peek.querySelector('[aria-label="Next listing"]')
+ for(let i=0;i<40;i++)control.click()
+ check(peek.querySelector('strong').textContent==='Car 41','rapid next actions')
+ check(window.pointFetches===requests,'cached chart scrubbing')
+ check(dock()===docked,'fixed market navigation controls')
  document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))
  check(peek.hidden,'dismiss market outside')
  const first=$('tbody tr'),head=$('thead tr'),pager=$('#size')
@@ -136,6 +206,14 @@ async function verify(dark,measure,reduced,fallback){
  change('.search input','Car 12')
  await settle()
  check(ids().join()==='12,120','search')
+ const sortedTitle=$('tbody tr:last-child .title')
+ sortedTitle.focus()
+ change('#sort','price:-1')
+ await settle()
+ check($('tbody tr:first-child .title')===sortedTitle,'sort reuses listing')
+ if(Element.prototype.moveBefore)check(document.activeElement===sortedTitle,'atomic sort keeps focus')
+ change('#sort','price:1')
+ await settle()
  change('.search input','missing')
  await settle()
  check(!$('#size')&&$('#results .empty'),'empty')
@@ -307,7 +385,8 @@ async function verify(dark,measure,reduced,fallback){
  const oldSearches=config.searches
  let updated
  window.fetch=async(url,options)=>{
-  if(url!=='/api/settings')return fetchDashboard(url)
+  if(url.startsWith('/api/dashboard'))return Response.json({runs:[],settings:updated,channels:{},revision:'2'})
+  if(url!=='/api/settings')return fetchDashboard(url,options)
   if(options?.body){
    const payload=JSON.parse(options.body)
    check(payload.key==='searches'&&payload.previous.filter_sets.length===0,'previous searches')
@@ -333,7 +412,7 @@ async function verify(dark,measure,reduced,fallback){
  await api('runs',undefined,AbortSignal.abort()).then(()=>check(false,'cancel'),e=>check(e.name==='AbortError','abort'))
  await api('scraper',{}).then(()=>check(false,'timeout'),e=>check(e.message.includes('may have completed'),'write timeout'))
  check(calls===2,'no automatic retries')
- return metrics
+ return metrics+(measure?' / '+hydrationProbe():'')
 }
 const read=name=>{
  const source=readFileSync(new URL('../src/'+name,import.meta.url),'utf8')
@@ -345,10 +424,14 @@ const html=read('index.html').replace(/<link [^>]+>/g,'').replace('<script defer
 const page=html.replace('</head>',()=>`<style>${read('app.css')}</style></head>`).replace('</body>',()=>`<script>
 const report=message=>navigator.sendBeacon('/result',message)
 window.onerror=message=>report('FAIL '+message);
+function extractVehicle(id,document,location){
+${read('details.js')}
+}
+${hydrationProbe}
 ${benchmark}
 ;(${setup})();
 </script><script>${read('app.js')}</script><script>
-(${verify})(${Boolean(process.env.TEST_DARK)},${Boolean(process.env.BENCHMARK)},${Boolean(process.env.TEST_REDUCED)},${Boolean(process.env.TEST_FALLBACK)}).then(metrics=>report('PASS '+metrics),e=>report('FAIL '+e.stack))
+(${verify})(${Boolean(process.env.TEST_DARK)},${Boolean(process.env.BENCHMARK)},${Boolean(process.env.TEST_REDUCED)},${Boolean(process.env.TEST_FALLBACK)}).then(metrics=>report('PASS '+metrics),e=>report('FAIL '+e.message+' '+e.stack))
 </script></body>`)
 const browser=process.argv[2]||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 let finish
@@ -375,7 +458,9 @@ const server=createServer(async(req,res)=>{
 })
 server.listen(0,'127.0.0.1',()=>{
  const url='http://127.0.0.1:'+server.address().port
- const child=spawn(browser,['--headless=new',...(process.env.TEST_REDUCED?['--force-prefers-reduced-motion']:[]),...(process.env.TEST_DARK?['--force-dark-mode']:[]),'--disable-gpu','--no-first-run','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})
+ const firefox=/firefox/i.test(browser)
+ if(firefox)mkdirSync(join(dir,'profile'))
+ const child=spawn(browser,firefox?['-headless','-no-remote','-profile',join(dir,'profile'),url]:['--headless=new',...(process.env.TEST_REDUCED?['--force-prefers-reduced-motion']:[]),...(process.env.TEST_DARK?['--force-dark-mode']:[]),'--disable-gpu','--no-first-run','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})
  const timeout=setTimeout(()=>finish('Browser test timed out'),15000)
  finish=result=>{
   clearTimeout(timeout)

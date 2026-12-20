@@ -1,4 +1,4 @@
-console.log(js(`return [listingTotal,document.querySelector('#notice').textContent,performance.getEntriesByName('dashboard')[0]?.duration,performance.getEntriesByType("resource").filter(r=>r.name.includes('/api')).map(r=>[r.name.split('/').pop(),r.encodedBodySize,r.duration])]`))
+console.log(js(`return [listingTotal,document.querySelector('#notice').textContent,performance.getEntriesByName('dashboard')[0]?.duration,performance.getEntriesByType("resource").filter(r=>r.name.includes('/api')).map(r=>[r.name.split('/').pop(),r.encodedBodySize,r.decodedBodySize,r.duration])]`))
 const timings=req(path+'/execute/async',{args:[],script:`const done=arguments[0];(async()=>{
 const out={}
 async function test(k,f,n=5){const a=[];for(let i=0;i<n;i++){let t=performance.now();await f(i);document.body.offsetHeight;a.push(Math.round(performance.now()-t))}out[k]=a}
@@ -73,7 +73,12 @@ const experience=req(path+'/execute/async',{args:[],script:`const done=arguments
    await new Promise(resolve=>setTimeout(resolve,10))
   }
   await frame()
-  events.push([delay,Math.round(performance.now()-last),performance.getEntriesByType('resource').filter(r=>r.name.endsWith('/browse')).length])
+  const reads=performance.getEntriesByType('resource').filter(r=>r.name.endsWith('/browse'))
+  const final=reads.at(-1)
+  events.push([delay,Math.round(performance.now()-last),reads.length,{
+   requestMs:Math.round(final.duration),transferMs:Math.round(final.responseEnd-final.responseStart),
+   bytes:final.encodedBodySize,server:final.serverTiming.map(t=>[t.name,t.duration])
+  }])
   input.value=q='';await results()
  }
  const sizes=[]
@@ -96,14 +101,14 @@ for(const price of [10009,10099,10399]){
  config=await api('settings',{key:'alerts',previous:config.alerts,value})
  const start=performance.now();deals=await api('deals');const mid=performance.now()
  view='alerts';rules();document.body.offsetHeight
- results.push([deals.ids.length,Math.round(mid-start),Math.round(performance.now()-mid),document.querySelectorAll('*').length,document.querySelectorAll('.review').length])
+ results.push([deals.total,Math.round(mid-start),Math.round(performance.now()-mid),document.querySelectorAll('*').length,document.querySelectorAll('.review').length])
 }
 render()
 const timings=[]
 for(let i=0;i<10;i++){
  config=await api('settings',{key:'alerts',previous:config.alerts,value:[{name:'testprice',max_price:10399-i,min_discount:5}]})
  let t=performance.now()
- const jobs=Array.from({length:4},()=>api('deals?probe='+Math.random()).then(r=>[r.ids.length,Math.round(performance.now()-t)]))
+ const jobs=Array.from({length:4},()=>api('deals?probe='+Math.random()).then(r=>[r.total,Math.round(performance.now()-t)]))
  await new Promise(r=>setTimeout(r,75))
  const h=performance.now();await api('health');timings.push([Math.round(performance.now()-h),await Promise.all(jobs)])
 }
@@ -112,7 +117,11 @@ for(const start of [0,50,9500]){
  performance.clearResourceTimings()
  const t=performance.now()
  const response=await api('deals',{start})
- previewPage.push([response.items.length,response.ids.length,Math.round(performance.now()-t),JSON.stringify(response).length])
+ const elapsed=Math.round(performance.now()-t)
+ if(response.ids||response.items.length>50||JSON.stringify(response).length>40000)throw Error('unbounded preview')
+ const badges=await api('deals',{visible:response.items.map(i=>i.listing_id)})
+ if(badges.matches.length!==response.items.length||badges.revision!==response.revision)throw Error('badge mismatch')
+ previewPage.push([response.items.length,response.total,elapsed,JSON.stringify(response).length])
 }
 const dashboard=[]
 for(let i=0;i<2;i++){
@@ -124,7 +133,7 @@ done({results,timings,previewPage,dashboard})
 })().catch(e=>done(String(e)))`})
 if(stress.results?.at(-1)[0]!==9999||stress.results.at(-1)[4]!==50||stress.timings.some(([_,jobs])=>new Set(jobs.map(x=>x[0])).size!==1))throw Error(JSON.stringify(stress))
 console.log(JSON.stringify(stress))
-console.log(req(path+'/execute/async',{args:[],script:"const done=arguments[0];refresh().then(()=>done(deals.ids.length))"}))
+console.log(req(path+'/execute/async',{args:[],script:"const done=arguments[0];refresh().then(()=>done(deals.total))"}))
 const ui=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
 ;(async()=>{
  const until=async predicate=>{for(let i=0;i<300;i++){if(predicate())return;await new Promise(r=>setTimeout(r,30))}throw Error('timeout '+predicate)}
@@ -160,3 +169,78 @@ const ui=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
 })().catch(e=>done(String(e)))`})
 if(ui!=='passed')throw Error(ui)
 console.log('Review navigation, details, bookmarks, empty state and filter form passed')
+
+// Reopen a consistent copy with a fresh process (no shared in-memory cache).
+// Use only synthetic fixture data. The original server stays up for the UI checks.
+const fixture=(...args)=>run('docker',['exec','mw-active-stress3',...args]).toString()
+fixture('bash','-ec','mkdir /tmp/reopen; cp /data/alerts.json /data/notifications.enc /tmp/reopen/')
+fixture('sql',"VACUUM INTO '/tmp/reopen/motorwatch.db'")
+const reopen=fixture('bash','-ec',String.raw`
+ export DATA_DIR=/tmp/reopen BIND=127.0.0.1:5011
+ motors >&2 &
+ pid=$!
+ trap 'kill "$pid" 2>/dev/null || true' EXIT
+ for i in {1..100}; do
+  if (echo >/dev/tcp/127.0.0.1/5011) 2>/dev/null; then break; fi
+  sleep 0.05
+ done
+ for i in 1 2; do
+  start=$(date +%s%N)
+  exec 3<>/dev/tcp/127.0.0.1/5011
+  printf 'GET /api/deals HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+  cat <&3 > /tmp/reopen/response
+  exec 3>&-
+  echo $(( ($(date +%s%N) - start)/1000000 ))
+  grep -q '"total":9774' /tmp/reopen/response
+ done
+`)
+console.log('Reopened preview, first and warm ms',reopen.trim().split('\n'))
+
+// Use a second browsing context so each dashboard has its own sequence.
+const twoTabs=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
+;(async()=>{
+ selectedModel=''
+ await list()
+ const peer=window.open('/','_blank')
+ const wait=()=>new Promise(r=>setTimeout(r,20))
+ try{
+  if(!peer)throw Error('popup blocked')
+  for(let i=0;!peer.document.querySelector('tbody tr');i++){if(i>500)throw Error('peer load');await wait()}
+  for(const suffix of ['2','25','250','2500','25000','250000']){
+   for(const [w,n] of [[window,suffix],[peer,'1'+suffix.slice(1)]]){
+    const input=w.document.querySelector('.search input')
+    input.value='BMW Example '+n
+    input.dispatchEvent(new Event('input'))
+    if(w.document.hidden)w.results() // background tabs suspend animation frames
+   }
+   await wait()
+  }
+  for(let i=0;i<500;i++){
+   const found=[window,peer].map(w=>Array.from(w.document.querySelectorAll('tbody tr'),r=>r.dataset.id).join())
+   if(found.join('/')==='250000/150000'){
+    q='';await list()
+    return done(found)
+   }
+   await wait()
+  }
+  throw Error('stale tab')
+ }finally{peer?.close()}
+})().catch(e=>done(String(e)))`})
+if(!Array.isArray(twoTabs))throw Error(twoTabs)
+console.log('Concurrent dashboards',twoTabs)
+if(process.env.MW_CAPTURE){
+ const cdp=(cmd,params)=>req(path+'/goog/cdp/execute',{cmd,params})
+ const save=(width,view)=>{
+  const png=cdp('Page.captureScreenshot',{format:'png'}).data
+  require('fs').writeFileSync(process.env.MW_CAPTURE+'-'+view+'-'+width+'.png',Buffer.from(png,'base64'))
+ }
+ for(const width of [1280,390]){
+  cdp('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<500})
+  for(const view of ['listings','alerts']){
+   js("location.hash='"+view+"'")
+   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,800)
+   if(!js("return !!document.querySelector('"+(view==='alerts'?'.review':'tbody tr')+"') && document.documentElement.scrollWidth<=innerWidth"))throw Error('capture '+view)
+   save(width,view)
+  }
+ }
+}

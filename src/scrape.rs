@@ -80,10 +80,13 @@ impl Browser {
             session: String::new(),
             _profile: profile,
         };
-        for _ in 0..50 {
-            thread::sleep(Duration::from_millis(100));
+        for attempt in 0..50 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(100));
+            }
             ensure!(b.driver.try_wait()?.is_none(), "ChromeDriver exited");
-            if ureq::get("http://127.0.0.1:9515/status")
+            if b.agent
+                .get("http://127.0.0.1:9515/status")
                 .config()
                 .timeout_global(Some(Duration::from_secs(1)))
                 .build()
@@ -394,19 +397,30 @@ fn save(
         .to_string();
     let mut added = 0;
     {
-        let mut insert =
-            tx.prepare("INSERT OR IGNORE INTO listings(listing_id,date_scraped) VALUES(?,?)")?;
+        // Avoid touching price/history indexes when only the sighting changed.
+        // NULL optional card fields retain the last known detail, as in the full update.
+        let mut seen = tx.prepare(
+            "UPDATE listings SET last_seen=?15,is_new=0
+         WHERE listing_id=?16 AND ?1 IS NULL AND expired_at IS NULL AND relisted_as IS NULL
+         AND photo IS coalesce(?2,photo) AND location IS coalesce(?3,location)
+         AND fuel IS coalesce(?4,fuel) AND engine IS coalesce(?5,engine)
+         AND title IS ?6 AND price IS ?7 AND kilometres IS ?8 AND year IS ?9
+         AND make IS ?10 AND model IS ?11 AND url IS ?12 AND listed_as IS ?13 AND region_id IS ?14",
+        )?;
+        let mut insert=tx.prepare("INSERT INTO listings(listing_id,date_scraped,last_seen,is_new,specs,details_at,
+            photo,location,fuel,engine,title,price,kilometres,year,make,model,url,listed_as,region_id)
+            SELECT ?16,?15,?15,1,json_patch('{}',?1),CASE WHEN ?1 IS NOT NULL THEN unixepoch() END,
+            ?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14
+            WHERE NOT EXISTS (SELECT 1 FROM listings WHERE listing_id=?16)")?;
         let mut update=tx.prepare("UPDATE listings SET
         specs=CASE WHEN ?1 IS NULL THEN specs ELSE json_patch(coalesce(specs,'{}'),?1) END,
         details_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()
             WHEN price IS NOT ?7 OR kilometres IS NOT ?8 THEN NULL ELSE details_at END,
         photo=coalesce(?2,photo),location=coalesce(?3,location),fuel=coalesce(?4,fuel),engine=coalesce(?5,engine),
         relisted_as=NULL,title=?6,price=?7,kilometres=?8,year=?9,make=?10,model=?11,url=?12,listed_as=?13,
-        region_id=?14,last_seen=?15,expired_at=NULL,is_new=?16 WHERE listing_id=?17")?;
+        region_id=?14,last_seen=?15,expired_at=NULL,is_new=0 WHERE listing_id=?16")?;
         for (id, v) in &cars {
-            let n = insert.execute(params![id, now])?;
-            added += n;
-            update.execute(params![
+            let values = params![
                 (v["fresh"] == true).then(|| v["specs"].to_string()),
                 v["photo"].as_str(),
                 v["location"].as_str(),
@@ -422,9 +436,15 @@ fn save(
                 v["kind"].as_str(),
                 v["region"].as_i64(),
                 now,
-                n,
                 id
-            ])?;
+            ];
+            if seen.execute(values)? == 0 {
+                if insert.execute(values)? == 1 {
+                    added += 1;
+                } else {
+                    update.execute(values)?;
+                }
+            }
         }
     }
     let closed = reconcile(&tx, &cars, scopes, &now)?;
@@ -652,6 +672,44 @@ mod tests {
     fn car(id: &str, model: &str) -> V {
         json!({"id":id,"year":2015,"make":"bmw","model":model,"price":89500,"km":33500,"title":"Car","url":"test"})
     }
+    #[test]
+    fn sightings_preserve_details_and_skip_revisions() -> Result<()> {
+        let mut c = Connection::open_in_memory()?;
+        init(&c)?;
+        let mut v = car("1", "i8");
+        v["fresh"] = json!(true);
+        v["specs"] = json!({"Transmission":"Manual","Seats":"4"});
+        v["photo"] = json!("123.jpg");
+        let submit =
+            |c: &mut Connection, v: &V| save(c, HashMap::from([("1".into(), v.clone())]), &[]);
+        let version = |c: &Connection| {
+            c.query_row("SELECT listings FROM read_revisions", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        };
+        submit(&mut c, &v)?;
+        assert_eq!(version(&c)?, 1);
+        v["photo"] = V::Null;
+        v["fresh"] = json!(false);
+        c.execute_batch("UPDATE listings SET last_seen='yesterday'")?;
+        submit(&mut c, &v)?;
+        assert_eq!(version(&c)?, 1);
+        assert_eq!(c.query_row("SELECT count(*) FROM listings WHERE photo='123.jpg' AND is_new=0 AND details_at IS NOT NULL AND last_seen<>'yesterday'",[],|r|r.get::<_,i64>(0))?,1);
+        v["price"] = json!(80000);
+        submit(&mut c, &v)?;
+        assert_eq!(version(&c)?, 2);
+        assert!(
+            c.query_row("SELECT details_at IS NULL FROM listings", [], |r| r
+                .get::<_, bool>(0))?
+        );
+        v["fresh"] = json!(true);
+        v["specs"] = json!({"Seats":"5"});
+        submit(&mut c, &v)?;
+        assert_eq!(version(&c)?, 3);
+        assert!(c.query_row("SELECT json_extract(specs,'$.Seats')='5' AND json_extract(specs,'$.Transmission')='Manual' FROM listings",[],|r|r.get::<_,bool>(0))?);
+        Ok(())
+    }
+
     #[test]
     fn closure_requires_coverage_and_keeps_price_history() -> Result<()> {
         let mut c = Connection::open_in_memory()?;

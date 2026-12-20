@@ -26,6 +26,41 @@ const request=(route,body='',count=1)=>{
  console.log('SERVER',route,count,Date.now()-now)
 }
 const args={scope:{outside:false,specs:{}},tab:'Active',sort:'delta',dir:1,size:10,page:0}
+if(process.argv[3]==='changes'){
+ snapshot('seed')
+ request('browse',args)
+ snapshot('cold')
+ for(const [name,sql] of [
+  ['heartbeat',"UPDATE listings SET last_seen=datetime('now') WHERE listing_id='42'"],
+  ['price',"UPDATE listings SET price=12345 WHERE listing_id='42'"],
+  ['edit',"UPDATE listings SET title='Renamed',model='Changed',specs=json_object('Transmission','Auto') WHERE listing_id='42'"],
+  ['insert',"INSERT INTO listings(listing_id,make,model,price,date_scraped) VALUES('new','BMW','Model1',12000,'2099-01-01')"],
+  ['delete',"DELETE FROM listings WHERE listing_id='new'"],
+  ['batch',"UPDATE listings SET price=price+1 WHERE rowid<=100"],
+  ['overflow',"UPDATE listings SET price=price+1 WHERE rowid<=5000"]
+ ]){
+  exec('sql',sql)
+  request('browse',args)
+  snapshot(name)
+ }
+ // Measure server thread CPU independently of Docker exec, bash and TCP setup.
+ const cpu=()=>Number(exec('bash','-c',`p=$(grep -l '^motors$' /proc/[0-9]*/comm | head -1)
+ awk '{s+=$1} END {printf "%.0f",s}' "\${p%/*}"/task/*/schedstat`))
+ for(const [route,body] of [
+  ['vehicle',{scope:args.scope,id:'999'}],
+  ['browse',{...args,size:100}]
+ ]){
+  request(route,body)
+  const samples=[]
+  for(let i=0;i<3;i++){
+   const before=cpu()
+   request(route,body,100)
+   samples.push(Math.round((cpu()-before)/1e5)/10)
+  }
+  console.log('SERVER cpu-ms-per-100',route,samples)
+ }
+ process.exit(0)
+}
 snapshot('seed')
 sleep(65000)
 snapshot('idle')
