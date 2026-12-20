@@ -3,7 +3,7 @@
 Motorwatch tracks vehicles on Trade Me Motors and sends a digest when asking prices fall below the median for similar vehicles. It runs on your computer with a Rust server, SQLite, and a browser interface.
 
 [Quick start](#quick-start) · [First search](#run-your-first-search) · [Deal alerts](#set-up-deal-alerts) · [Local data](#local-data-and-backups) · [Development](#development)
-
+ 
 ## Features
 
 - Track active, expired, and relisted vehicles. Bookmark listings for later.
