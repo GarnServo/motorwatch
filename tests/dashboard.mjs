@@ -95,7 +95,12 @@ async function benchmark(){
 }
 async function verify(dark,measure,reduced,fallback){
  if(fallback)Object.defineProperty(Element.prototype,"moveBefore",{value:undefined})
- const check=(ok,label)=>{if(!ok)throw Error(label)}
+ let lastCheck='starting dashboard'
+ const check=(ok,label)=>{
+  if(!ok)throw Error(label)
+  lastCheck=label
+ }
+ const watchdog=setTimeout(()=>report('FAIL stalled after '+lastCheck),45000)
  if(reduced)check(matchMedia('(prefers-reduced-motion: reduce)').matches,'reduced motion')
  if(dark)check(matchMedia('(prefers-color-scheme: dark)').matches,'dark theme')
  const doc=new DOMParser().parseFromString('<a href="https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/sports/yamaha/listing/123">Yamaha R3 2018&#10;321cc 25,500km&#10;Asking price $4,900</a>','text/html')
@@ -557,6 +562,7 @@ async function verify(dark,measure,reduced,fallback){
  await api('runs',undefined,AbortSignal.abort()).then(()=>check(false,'cancel'),e=>check(e.name==='AbortError','abort'))
  await api('scraper',{}).then(()=>check(false,'timeout'),e=>check(e.message.includes('may have completed'),'write timeout'))
  check(calls===2,'no automatic retries')
+ clearTimeout(watchdog)
  return metrics+(measure?' / '+hydrationProbe()+' '+JSON.stringify({ua:navigator.userAgent,move:!!Element.prototype.moveBefore,anchor:CSS.supports('anchor-name: --a'),transition:!!nativeTransition,closedBy:'closedBy' in HTMLDialogElement.prototype,popover:!!HTMLElement.prototype.showPopover}):'')
 }
 const read=name=>{
@@ -613,18 +619,29 @@ server.listen(0,'127.0.0.1',()=>{
  const url='http://127.0.0.1:'+server.address().port
  const firefox=/firefox/i.test(browser)
  if(firefox)mkdirSync(join(dir,'profile'))
- const child=spawn(browser,firefox?['-headless','-no-remote','-profile',join(dir,'profile'),url]:['--headless=new',...(process.env.TEST_REDUCED?['--force-prefers-reduced-motion']:[]),...(process.env.TEST_DARK?['--force-dark-mode']:[]),'--disable-gpu','--no-first-run','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})
- const timeout=setTimeout(()=>finish('Browser test timed out'),15000)
+ const child=spawn(browser,firefox?['-headless','-no-remote','-profile',join(dir,'profile'),url]:['--headless=new',...(process.env.TEST_REDUCED?['--force-prefers-reduced-motion']:[]),...(process.env.TEST_DARK?['--force-dark-mode']:[]),'--disable-gpu','--no-first-run','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})
+ // Drain Chrome's pipes so verbose startup diagnostics cannot block the renderer.
+ let diagnostic=''
+ child.stdout.resume()
+ child.stderr.on('data',chunk=>{diagnostic=(diagnostic+chunk).slice(-2000)})
+ const timeout=setTimeout(()=>finish('Browser test timed out'),60000)
  finish=result=>{
+  if(!finish)return
+  finish=null
   clearTimeout(timeout)
   server.close()
   server.closeAllConnections()
   child.kill()
   console.log(result)
+  if(!result.startsWith('PASS ')){
+   if(process.env.GITHUB_ACTIONS)console.error('::error::'+result.split('\n')[0])
+   console.error(diagnostic)
+  }
   process.exitCode=result.startsWith('PASS ')?0:1
  }
- child.on('error',e=>finish(e.message))
- child.on('close',()=>{
+ child.on('error',e=>finish?.(e.message))
+ child.on('close',code=>{
+  finish?.('Browser exited before reporting results, code '+code)
   try{rmSync(dir,{recursive:true,force:true,maxRetries:4})}
   catch{console.warn('Temporary browser profile still in use:',dir)}
  })
