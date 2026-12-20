@@ -435,6 +435,7 @@ struct ListingRecord<'a> {
     location: Option<String>,
     fuel: Option<String>,
     engine: Option<String>,
+    photos: Vec<String>,
     specs: V,
     details_at: Option<i64>,
     relisted_as: Option<String>,
@@ -1563,7 +1564,7 @@ impl Index {
         let id = &self.strings[car.start..car.text];
         let mut stmt = c.prepare_cached(
             "SELECT title,price,kilometres,year,make,model,url,date_scraped,is_new,listed_as,
-                region_id,expired_at,last_seen,photo,location,fuel,engine,specs,details_at,relisted_as
+                region_id,expired_at,last_seen,photo,location,fuel,engine,specs,details_at,relisted_as,photos
              FROM listings WHERE listing_id=?",
         )?;
         let listing = stmt.query_row([id], |r| {
@@ -1594,6 +1595,12 @@ impl Index {
                     .unwrap_or_default(),
                 details_at: r.get(18)?,
                 relisted_as: r.get(19)?,
+                photos: r
+                    .get_ref(20)?
+                    .as_str()
+                    .ok()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .unwrap_or_default(),
             })
         })?;
         let mut stmt = c.prepare_cached(

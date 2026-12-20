@@ -67,7 +67,7 @@ Open [Motorwatch at 127.0.0.1:5000](http://127.0.0.1:5000). The **Listings** pag
 2. Name the search `Manual MX-5s`. Enter `mazda` for **Make** and `mx-5` for **Models**. Use the names from the Trade Me search URL.
 3. Under **Vehicle specifications**, set **Transmission** to `Manual`. Select **Save changes**.
 4. Open **Listings** and select **Run search**. Check **Activity** for the result.
-5. Use **Filters** to narrow the results. Each eligible listing shows its asking price, the model median, the gap and the number of priced listings. Open the title for photos, specifications and history.
+5. Use **Filters** to narrow the results. Each eligible listing shows its asking price, the model median, the gap and the number of priced listings. Open the title for photos, specifications and history. Swipe or use the arrow keys to browse photos. Select a photo to expand it. Click, double-tap, pinch or scroll to zoom, then drag to pan. Press `0` to reset zoom or `F` for browser fullscreen where supported. Swipe down at the fitted size or click outside the photo to return to the listing.
 
 Select **Alert ready** on a listing to see that vehicle's alert and active market comparisons together. This works even if the alert is on a later review page. If the inventory changed between reads or the alert is no longer pending, select **Reload data** to check again. Closing the dialog returns you to the listing. Within the same tab, returning from another section keeps your filters and page.
 
@@ -127,7 +127,7 @@ Each channel receives a listing once at a given price, even when several rules m
 
 For example, a $10,000 listing alongside $12,000 and $16,000 listings has an active model median of $12,000. If both other cars qualify for the rule, the alert median is $14,000. When several rules match, the review names the rule supplying the displayed comparison. A channel can receive a different comparison if its first eligible rule differs. Sending rechecks eligibility and previous deliveries.
 
-Motorwatch can reuse vehicle details for seven days when price and mileage stay unchanged. Only a verified search can close missing listings within its coverage. A closed listing may have sold or moved outside the search. Motorwatch estimates relistings from plate, photo, price, and mileage matches.
+Motorwatch can reuse vehicle details for seven days when price, mileage and cover photo stay unchanged. A changed cover triggers a refresh. If a detail page supplies specifications without photos, Motorwatch retries on the next scrape after 24 hours and keeps any known gallery for the same cover. Only a verified search can close missing listings within its coverage. A closed listing may have sold or moved outside the search. Motorwatch estimates relistings from plate, photo, price, and mileage matches.
 
 ## Local data and backups
 

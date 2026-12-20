@@ -546,11 +546,15 @@ fn save(
          AND make IS ?10 AND model IS ?11 AND url IS ?12 AND listed_as IS ?13 AND region_id IS ?14",
         )?;
         let mut insert=tx.prepare("INSERT INTO listings(listing_id,date_scraped,last_seen,is_new,specs,details_at,
-            photo,location,fuel,engine,title,price,kilometres,year,make,model,url,listed_as,region_id)
+            photo,location,fuel,engine,title,price,kilometres,year,make,model,url,listed_as,region_id,photos,photos_due_at)
             SELECT ?16,?15,?15,1,json_patch('{}',?1),CASE WHEN ?1 IS NOT NULL THEN unixepoch() END,
-            ?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14
+            ?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?17,
+            CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?17 IS NULL THEN 86400 ELSE 604800 END END
             WHERE NOT EXISTS (SELECT 1 FROM listings WHERE listing_id=?16)")?;
         let mut update=tx.prepare("UPDATE listings SET
+        photos_due_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?17 IS NULL THEN 86400 ELSE 604800 END
+            WHEN photo IS NOT coalesce(?2,photo) THEN 0 ELSE photos_due_at END,
+        photos=CASE WHEN photo IS NOT coalesce(?2,photo) THEN ?17 ELSE coalesce(?17,photos) END,
         specs=CASE WHEN ?1 IS NULL THEN specs ELSE json_patch(coalesce(specs,'{}'),?1) END,
         details_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()
             WHEN price IS NOT ?7 OR kilometres IS NOT ?8 THEN NULL ELSE details_at END,
@@ -583,9 +587,10 @@ fn save(
                 v["kind"].as_str(),
                 v["region"].as_i64(),
                 now,
-                id
+                id,
+                v["photos"].as_array().map(|_| v["photos"].to_string())
             ];
-            if seen.execute(values)? == 0 {
+            if seen.execute(&values[..16])? == 0 {
                 if insert.execute(values)? == 1 {
                     added += 1;
                 } else {
@@ -619,13 +624,17 @@ fn save(
         scopes.len()
     ))
 }
-// Read details once per listing per week unless a card changes.
+// Retry missing galleries daily. A confirmed single photo follows the weekly
+// detail cadence. Keep cached specifications available if a gallery refresh fails.
+const DETAIL_CACHE: &str = "SELECT specs,
+    photo IS coalesce(?4,photo) AND coalesce(photos_due_at,details_at+86400)>unixepoch()
+    FROM listings WHERE listing_id=?1 AND details_at>unixepoch()-604800 AND price IS ?2 AND kilometres IS ?3";
 fn enrich(
     browser: &Browser,
     c: &Connection,
     cars: &mut HashMap<String, V>,
 ) -> Result<(usize, usize)> {
-    let mut lookup=c.prepare("SELECT specs FROM listings WHERE listing_id=?1 AND details_at>unixepoch()-604800 AND price IS ?2 AND kilometres IS ?3")?;
+    let mut lookup = c.prepare(DETAIL_CACHE)?;
     let mut missing = 0;
     let mut fresh = 0;
     let mut failed = 0;
@@ -633,15 +642,22 @@ fn enrich(
     let mut pending = Vec::new();
     for (id, card) in cars.iter_mut() {
         use rusqlite::OptionalExtension;
-        let cached: Option<String> = lookup
+        let cached: Option<(String, bool)> = lookup
             .query_row(
-                params![id, card["price"].as_i64(), card["km"].as_i64()],
-                |r| r.get(0),
+                params![
+                    id,
+                    card["price"].as_i64(),
+                    card["km"].as_i64(),
+                    card["photo"].as_str()
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if let Some(data) = cached {
+        if let Some((data, gallery_current)) = cached {
             card["specs"] = serde_json::from_str(&data)?;
-            continue;
+            if gallery_current {
+                continue;
+            }
         }
         pending.push(id.clone());
     }
@@ -704,8 +720,11 @@ fn enrich(
         }
         for (id, result) in answers {
             match result {
-                Ok(specs) => {
+                Ok(mut specs) => {
                     let card = cars.get_mut(id).unwrap();
+                    if let Some(photos) = specs.as_object_mut().and_then(|s| s.remove("_photos")) {
+                        card["photos"] = photos;
+                    }
                     card["specs"] = specs;
                     card["fresh"] = json!(true);
                     fresh += 1;
@@ -1001,6 +1020,52 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn gallery_cache_tracks_cover_and_retries_missing_photos() -> Result<()> {
+        let mut c = Connection::open_in_memory()?;
+        init(&c)?;
+        let mut v = car("1", "i8");
+        v["fresh"] = json!(true);
+        v["specs"] = json!({"Seats":"4"});
+        v["photo"] = json!("1.jpg");
+        v["photos"] = json!(["1.jpg", "2.jpg"]);
+        let submit =
+            |c: &mut Connection, v: &V| save(c, HashMap::from([("1".into(), v.clone())]), &[]);
+        let current = |c: &Connection, cover: &str| {
+            c.query_row(
+                DETAIL_CACHE,
+                params!["1", v["price"].as_i64(), v["km"].as_i64(), cover],
+                |r| r.get::<_, bool>(1),
+            )
+        };
+        submit(&mut c, &v)?;
+        assert!(current(&c, "1.jpg")?);
+        assert!(!current(&c, "3.jpg")?);
+        let mut next = v.clone();
+        next["photos"] = V::Null;
+        submit(&mut c, &next)?;
+        assert!(c.query_row(
+            "SELECT json_array_length(photos)=2 AND photos_due_at-details_at=86400 FROM listings",
+            [],
+            |r| r.get::<_, bool>(0)
+        )?);
+        c.execute("UPDATE listings SET photos_due_at=0", [])?;
+        assert!(!current(&c, "1.jpg")?);
+        next["photo"] = json!("3.jpg");
+        next["fresh"] = json!(false);
+        submit(&mut c, &next)?;
+        assert!(!current(&c, "3.jpg")?);
+        next["fresh"] = json!(true);
+        next["photos"] = json!(["3.jpg"]);
+        submit(&mut c, &next)?;
+        assert!(current(&c, "3.jpg")?);
+        assert!(c.query_row(
+            "SELECT json_array_length(photos)=1 AND photos_due_at-details_at=604800 FROM listings",
+            [],
+            |r| r.get::<_, bool>(0)
+        )?);
+        Ok(())
+    }
+    #[test]
     fn sightings_preserve_details_and_skip_revisions() -> Result<()> {
         let mut c = Connection::open_in_memory()?;
         init(&c)?;
@@ -1008,6 +1073,7 @@ mod tests {
         v["fresh"] = json!(true);
         v["specs"] = json!({"Transmission":"Manual","Seats":"4"});
         v["photo"] = json!("123.jpg");
+        v["photos"] = json!(["123.jpg", "456.jpg"]);
         let submit =
             |c: &mut Connection, v: &V| save(c, HashMap::from([("1".into(), v.clone())]), &[]);
         let version = |c: &Connection| {
@@ -1022,7 +1088,7 @@ mod tests {
         c.execute_batch("UPDATE listings SET last_seen='yesterday'")?;
         submit(&mut c, &v)?;
         assert_eq!(version(&c)?, 1);
-        assert_eq!(c.query_row("SELECT count(*) FROM listings WHERE photo='123.jpg' AND is_new=0 AND details_at IS NOT NULL AND last_seen<>'yesterday'",[],|r|r.get::<_,i64>(0))?,1);
+        assert_eq!(c.query_row("SELECT count(*) FROM listings WHERE photo='123.jpg' AND json_extract(photos,'$[1]')='456.jpg' AND is_new=0 AND details_at IS NOT NULL AND last_seen<>'yesterday'",[],|r|r.get::<_,i64>(0))?,1);
         v["price"] = json!(80000);
         submit(&mut c, &v)?;
         assert_eq!(version(&c)?, 2);

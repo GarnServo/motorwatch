@@ -171,6 +171,8 @@ fn init(c: &Connection) -> Result<()> {
         ("expired_at", "TEXT"),
         ("last_seen", "TEXT"),
         ("photo", "TEXT"),
+        ("photos", "TEXT"),
+        ("photos_due_at", "INTEGER"),
         ("location", "TEXT"),
         ("fuel", "TEXT"),
         ("engine", "TEXT"),

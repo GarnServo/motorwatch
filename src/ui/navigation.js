@@ -62,7 +62,6 @@ document.addEventListener('keydown',e=>{
 })
 document.addEventListener('error',e=>{
  if(e.target.matches?.('img.thumb'))e.target.parentElement.textContent='No photo'
- if(e.target.matches?.('img.hero'))e.target.remove()
 },true)
 
 export { closeMenu, closeSettings }
