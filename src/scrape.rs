@@ -206,20 +206,48 @@ impl Browser {
         )
     }
 }
+fn append_query(url: &mut String, key: &str, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    url.push_str(&format!("&{key}="));
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+}
+
 pub(super) fn search(f: &Filter, model: &str, page: u64) -> Result<String> {
     let make = f.make.as_deref().unwrap_or("");
+    let opts = &f.options;
+    for (min, max, label) in [
+        (f.engine_size_min, f.engine_size_max, "engine size"),
+        (opts.seats_min, opts.seats_max, "seats"),
+        (opts.doors_min, opts.doors_max, "doors"),
+        (opts.engine_hours_min, opts.engine_hours_max, "engine hours"),
+    ] {
+        ensure!(
+            !matches!((min,max),(Some(a),Some(b)) if a>b),
+            "Minimum {label} exceeds maximum"
+        );
+    }
+    ensure!(
+        !matches!((opts.odometer_min,f.max_kms),(Some(a),Some(b)) if i64::from(a)>b),
+        "Minimum km exceeds maximum"
+    );
+    ensure!(
+        !matches!((f.year_min,f.year_max),(Some(a),Some(b)) if a>b),
+        "Earliest year exceeds latest year"
+    );
+    let style = f.category.as_deref().unwrap_or("");
+    let make_query = f.motorcycle() && style.is_empty();
     let (root, slugs) = if f.motorcycle() {
-        ensure!(
-            !matches!((f.engine_size_min,f.engine_size_max),(Some(a),Some(b)) if a>b),
-            "Minimum engine size exceeds maximum"
-        );
-        ensure!(
-            !matches!((f.year_min,f.year_max),(Some(a),Some(b)) if a>b),
-            "Earliest year exceeds latest year"
-        );
         (
             BIKE_ROOT.trim_end_matches('/'),
-            [f.category.as_deref().unwrap_or(""), make],
+            [style, if make_query { "" } else { make }],
         )
     } else {
         ("https://www.trademe.co.nz/a/motors/cars", [make, model])
@@ -237,6 +265,9 @@ pub(super) fn search(f: &Filter, model: &str, page: u64) -> Result<String> {
         }
     }
     url += &format!("/search?auto_category_jump=false&page={page}");
+    if make_query {
+        append_query(&mut url, "make", &make.to_lowercase());
+    }
     for (key, val) in [
         ("year_min", f.year_min),
         ("odometer_max", f.max_kms),
@@ -248,29 +279,74 @@ pub(super) fn search(f: &Filter, model: &str, page: u64) -> Result<String> {
             url += &format!("&{key}={n}")
         }
     }
+    let keywords = if f.motorcycle() {
+        model
+    } else {
+        opts.keywords.as_deref().unwrap_or("")
+    };
+    append_query(&mut url, "search_string", keywords);
+    for (key, val) in [
+        ("year_max", f.year_max),
+        ("engine_size_min", f.engine_size_min.map(i64::from)),
+        ("engine_size_max", f.engine_size_max.map(i64::from)),
+        ("user_district", f.district_id.map(i64::from)),
+        ("odometer_min", opts.odometer_min.map(i64::from)),
+    ] {
+        if let Some(n) = val {
+            url += &format!("&{key}={n}");
+        }
+    }
+    if opts.special_offer {
+        url += "&special_offer=true";
+    }
+    for fuel in &opts.fuel_type {
+        append_query(&mut url, "fuel_type", fuel);
+    }
     if f.motorcycle() {
-        if !model.is_empty() {
-            url += "&search_string=";
-            for b in model.bytes() {
-                if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                    url.push(b as char);
-                } else {
-                    url += &format!("%{b:02X}");
-                }
-            }
+        if f.lams_approved == Some(true) {
+            url += "&lams_approved=true";
         }
         for (key, val) in [
-            ("year_max", f.year_max),
-            ("engine_size_min", f.engine_size_min.map(i64::from)),
-            ("engine_size_max", f.engine_size_max.map(i64::from)),
-            ("user_district", f.district_id.map(i64::from)),
+            ("engine_hours_min", opts.engine_hours_min),
+            ("engine_hours_max", opts.engine_hours_max),
         ] {
             if let Some(n) = val {
                 url += &format!("&{key}={n}");
             }
         }
-        if f.lams_approved == Some(true) {
-            url += "&lams_approved=true";
+    } else {
+        for (key, val) in [
+            ("seats_min", opts.seats_min),
+            ("seats_max", opts.seats_max),
+            ("doors_min", opts.doors_min),
+            ("doors_max", opts.doors_max),
+            ("safety_rating", opts.safety_rating),
+        ] {
+            if let Some(n) = val {
+                url += &format!("&{key}={n}");
+            }
+        }
+        if opts.four_wheel_drive {
+            url += "&4wd=true";
+        }
+        if opts.background_check {
+            url += "&background_check=true";
+        }
+        if let Some(value) = &opts.transmission {
+            append_query(&mut url, "transmission", value);
+        }
+        if let Some(value) = &opts.import_history {
+            append_query(&mut url, "import_history", value);
+        }
+        for (key, values) in [
+            ("vehicle_condition", &opts.vehicle_condition),
+            ("vehicle_availability", &opts.vehicle_availability),
+            ("body_style", &opts.body_style),
+            ("colour", &opts.colour),
+        ] {
+            for value in values {
+                append_query(&mut url, key, value);
+            }
         }
     }
     if let Some(k) = f.kind() {
@@ -317,9 +393,9 @@ fn reconcile(
  AND (?3 IS NULL OR year>=?3) AND (?4 IS NULL OR price>=?4) AND (?5 IS NULL OR price<=?5)
  AND (?6 IS NULL OR kilometres<=?6) AND (?7 IS NULL OR region_id=?7) AND (?8 IS NULL OR listed_as=?8)")?;
     for (f, model) in scopes {
-        // A keyword or LAMS search cannot be reconstructed from listing columns.
-        // Only expire bikes previously seen in this exact completed search.
-        if f.motorcycle() {
+        // Filters absent from listing columns require exact URL membership.
+        // Keep the original table name for existing motorcycle histories.
+        if f.needs_search_history() {
             let mut prior = tx.prepare("SELECT listing_id FROM bike_results WHERE search=?")?;
             for id in prior.query_map([search(f, model, 1)?], |r| r.get::<_, String>(0))? {
                 let id = id?;
@@ -518,7 +594,8 @@ fn save(
             }
         }
     }
-    if scopes.iter().any(|(f, _)| f.motorcycle()) || cars.values().any(|v| v["searches"].is_array())
+    if scopes.iter().any(|(f, _)| f.needs_search_history())
+        || cars.values().any(|v| v["searches"].is_array())
     {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS bike_results(
@@ -710,7 +787,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     let pages_done = std::time::Instant::now();
     let (fresh, missing) = enrich(&browser, c, &mut cars)?;
     for (f, ids, model) in &source_filters {
-        if f.motorcycle() {
+        if f.needs_search_history() {
             let query = search(f, model, 1)?;
             for id in ids {
                 let card = cars.get_mut(id).unwrap();
@@ -718,7 +795,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
                     card["searches"] = json!([]);
                 }
                 card["searches"].as_array_mut().unwrap().push(json!(query));
-                if card["specs"]["Model"].is_string() {
+                if f.motorcycle() && card["specs"]["Model"].is_string() {
                     card["model"] = card["specs"]["Model"].clone();
                 }
             }
@@ -774,6 +851,59 @@ mod tests {
     fn car(id: &str, model: &str) -> V {
         json!({"id":id,"year":2015,"make":"bmw","model":model,"price":89500,"km":33500,"title":"Car","url":"test"})
     }
+    #[test]
+    fn extended_car_filters_and_scope() -> Result<()> {
+        let mut f: Filter = serde_json::from_value(json!({
+            "make":"bmw","year_max":2026,"engine_size_min":1000,"district_id":13,
+            "options":{"keywords":"M & Sport","odometer_min":100,"transmission":"2|3",
+                "seats_min":2,"doors_max":4,"four_wheel_drive":true,"background_check":true,
+                "vehicle_condition":["brandnew"],"vehicle_availability":["instock"],
+                "body_style":["sedan","suv"],"fuel_type":["plug-in hybrid"],"colour":["red"],
+                "special_offer":true,"import_history":"nznew","safety_rating":8}
+        }))?;
+        let url = search(&f, "i8", 1)?;
+        assert_eq!(
+            url,
+            "https://www.trademe.co.nz/a/motors/cars/bmw/i8/search?auto_category_jump=false&page=1&search_string=M%20%26%20Sport&year_max=2026&engine_size_min=1000&user_district=13&odometer_min=100&special_offer=true&fuel_type=plug-in%20hybrid&seats_min=2&doors_max=4&safety_rating=8&4wd=true&background_check=true&transmission=2%7C3&import_history=nznew&vehicle_condition=brandnew&vehicle_availability=instock&body_style=sedan&body_style=suv&colour=red"
+        );
+        let mut c = Connection::open_in_memory()?;
+        init(&c)?;
+        let mut matched = car("1", "i8");
+        matched["searches"] = json!([url]);
+        save(
+            &mut c,
+            HashMap::from([("1".into(), matched), ("2".into(), car("2", "i8"))]),
+            &[],
+        )?;
+        save(&mut c, HashMap::new(), &[(f.clone(), "i8".into())])?;
+        assert_eq!(
+            c.query_row(
+                "SELECT listing_id FROM listings WHERE expired_at IS NULL",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            "2"
+        );
+        f.options.seats_max = Some(1);
+        assert!(search(&f, "i8", 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn motorcycle_make_without_style_is_a_query_parameter() -> Result<()> {
+        let f: Filter = serde_json::from_value(json!({
+            "vehicle_type":"motorcycle","make":"Yamaha",
+            "options":{"engine_hours_min":0,"engine_hours_max":500,"fuel_type":["petrol"]}
+        }))?;
+        assert_eq!(
+            search(&f, "", 1)?,
+            format!(
+                "{BIKE_ROOT}search?auto_category_jump=false&page=1&make=yamaha&fuel_type=petrol&engine_hours_min=0&engine_hours_max=500"
+            )
+        );
+        Ok(())
+    }
+
     #[test]
     fn motorcycle_search_and_history() -> Result<()> {
         let f: Filter = serde_json::from_value(json!({

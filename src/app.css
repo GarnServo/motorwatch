@@ -431,3 +431,8 @@ th[aria-sort] button span{color:var(--burnt)}
 }
 .vehicle-fields{display:contents}
 .vehicle-fields:disabled{display:none}
+.search-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:4px 12px;min-width:0;border:0;border-top:1px solid var(--line);margin:0;padding:8px 0 0}
+.search-choices legend{padding:0 10px 0 0;font-weight:600}
+#sheet label.search-check{display:flex;align-items:center;gap:8px;min-height:36px;cursor:pointer}
+#sheet .search-check input{width:18px;flex:none}
+.search-check:has(:disabled){opacity:.55}

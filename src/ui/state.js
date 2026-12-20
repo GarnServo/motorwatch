@@ -14,7 +14,7 @@ export function changeQuery(patch){
 }
 export function clearFilters(showAll=false){
  changeQuery({
-  specFilter:{},includeOutside:showAll,selectedLocation:'',selectedModel:'',low:'',high:'',
+  specFilter:{},includeOutside:showAll,vehicleType:'',selectedLocation:'',selectedModel:'',low:'',high:'',
   ...(showAll?{q:'',tab:'All'}:{})
  })
 }
@@ -27,7 +27,7 @@ export function browseQuery(known){
  return {known,scope:scope(),saved:[...saved],q:q.trim().toLowerCase(),
   location:selectedLocation,model:selectedModel,low:+low,high:+high,tab,sort,dir,page,size}
 }
-const scope=()=>({specs:listingState.specFilter,outside:listingState.includeOutside})
+const scope=()=>({specs:listingState.specFilter,outside:listingState.includeOutside,vehicle_type:listingState.vehicleType||undefined})
 
 const appState={
  channels: undefined,
@@ -56,6 +56,7 @@ const listingState={
  low: '',
  high: '',
  specFilter: {},
+ vehicleType: '',
  includeOutside: false,
  selectedLocation: '',
  selectedModel: '',

@@ -5,9 +5,56 @@ import { describe, loadOptions, readAttributes, vehicleFields } from './filters.
 import { api } from './api.js'
 import { openSheet } from './dialogs.js'
 
+const styles={
+ 'classic-vintage':'Classic & vintage',cruiser:'Cruiser','dirt-bikes':'Dirt bikes',
+ 'dual-purpose':'Dual purpose','pocket-pit-bikes':'Pocket & pit bikes','quads-atvs':'Quads & ATVs',
+ scooters:'Scooters',sports:'Sports',tourers:'Tourers',other:'Other'
+}
+const fuels={petrol:'Petrol',diesel:'Diesel',electric:'Electric'}
+const example=(label,key,value,hint,type='number',attr='')=>
+ field(label,key,value,type,`placeholder="e.g. ${hint}" ${attr}`)
+function dropdown(label,key,current,choices,any='Any'){
+ const entries=Object.entries(choices)
+ if(current&&!Object.hasOwn(choices,current))entries.push([current,current])
+ return `<label>${label}<select name="${key}"><option value="">${any}</option>${entries.map(([v,name])=>
+  `<option value="${esc(v)}" ${String(current)===v?'selected':''}>${esc(name)}</option>`).join('')}</select></label>`
+}
+function tradeMeOptions(vehicle,o){
+ const flag=(label,key)=>`<label class="search-check"><input type="checkbox" name="opt-${key}" value="true" ${o[key]?'checked':''}>${label}</label>`
+ const multiple=(label,key,choices)=>`<fieldset class="search-choices wide"><legend>${label}</legend>
+  ${Object.entries(choices).map(([value,name])=>`<label class="search-check"><input type="checkbox" name="opt-${key}" value="${value}" ${o[key]?.includes(value)?'checked':''}>${name}</label>`).join('')}</fieldset>`
+ const range=(label,key,min,max)=>example('Minimum '+label,'opt-'+key+'_min',o[key+'_min'],min)+example('Maximum '+label,'opt-'+key+'_max',o[key+'_max'],max)
+ if(vehicle==='motorcycle')return range('engine hours','engine_hours',10,500)+dropdown('Fuel type','opt-fuel_type',o.fuel_type?.[0],fuels)
+ const active=Object.entries(o).some(([key,v])=>!['keywords','odometer_min','special_offer'].includes(key)&&(Array.isArray(v)?v.length:v!=null&&v!==false))
+ return `<details class="wide preferences" ${active?'open':''}><summary>More car filters</summary><div class="grid spec-form">
+  ${dropdown('Transmission','opt-transmission',o.transmission,{'1':'Manual','2|3':'Automatic'})}
+  ${dropdown('Import history','opt-import_history',o.import_history,{nznew:'NZ New',imported:'Imported'})}
+  ${range('seats','seats',4,7)}${range('doors','doors',2,5)}
+  ${dropdown('Safety rating','opt-safety_rating',o.safety_rating,{2:'1 star or above',4:'2 stars or above',6:'3 stars or above',8:'4 stars or above',10:'5 stars'})}
+  ${flag('4WD only','four_wheel_drive')}${flag('Background check','background_check')}
+  ${multiple('Condition','vehicle_condition',{brandnew:'Brand new',used:'Used',classic:'Classic',exdemo:'Ex-demo',certifiedpreowned:'Certified pre-owned'})}
+  ${multiple('Availability for brand new cars','vehicle_availability',{instock:'In stock',intransit:'In transit',availabletoorder:'Available to order'})}
+  ${multiple('Body style','body_style',{convertible:'Convertible',coupe:'Coupe',hatchback:'Hatchback',sedan:'Sedan',stationwagon:'Station wagon',suv:'RV/SUV',ute:'Ute',van:'Van',other:'Other'})}
+  ${multiple('Fuel type','fuel_type',{...fuels,hybrid:'Hybrid','plug-in hybrid':'Plug-in hybrid',lpg:'LPG',alternative:'Alternative'})}
+  ${multiple('Colour','colour',Object.fromEntries('White Silver Black Grey Blue Red Green Orange Brown Gold Yellow Purple Beige Pink Other'.split(' ').map(c=>[c.toLowerCase(),c])))}
+ </div></details>`
+}
+function readOptions(fd){
+ const options={}
+ for(const [name,raw] of fd){
+  if(!name.startsWith('opt-')||!raw.trim())continue
+  const key=name.slice(4)
+  if(['vehicle_condition','vehicle_availability','body_style','fuel_type','colour'].includes(key)){
+   (options[key]??=[]).push(raw)
+  }else if(['background_check','four_wheel_drive','special_offer'].includes(key))options[key]=true
+  else if(['keywords','import_history','transmission'].includes(key))options[key]=raw.trim()
+  else options[key]=Number(raw)
+ }
+ return options
+}
 function vehicleSummary(f){
  const bike=f.vehicle_type==='motorcycle'
- return [bike?'Motorcycle':'Car',f.category,f.make,f.model,
+ return [bike?'Motorcycle':'Car',styles[f.category]||f.category,f.make,f.model,f.options?.keywords,
   f.engine_size_min&&'From '+f.engine_size_min+' cc',f.engine_size_max&&'Up to '+f.engine_size_max+' cc',
   f.lams_approved&&'LAMS approved',f.year_min&&f.year_min+'+',f.year_max&&'Through '+f.year_max].filter(Boolean).join(' · ')
 }
@@ -39,42 +86,47 @@ export function createSettings({refresh,render}){
   const schedule=appState.config.schedule[alerts?'mailer':'scraper']
   const linked=schedule?.filter_names?.includes(f.name)||schedule?.rows?.some(r=>r.name===f.name&&(r.interval||alerts&&Object.keys(channelNames).some(k=>appState.channels[k]?.enabled&&!r.channels.includes(k))))
   const bike=f.vehicle_type==='motorcycle'
+  const o=f.options||{}
   openSheet((adding?'New ':'Edit ')+(alerts?'alert rule':'search'),`<div class="grid">
   <div class="wide vehicle-switch" role="radiogroup" aria-label="Vehicle type">
    <label><input class="sr" type="radio" name="vehicle_type" value="car" ${bike?'':'checked'}>Car</label>
    <label><input class="sr" type="radio" name="vehicle_type" value="motorcycle" ${bike?'checked':''}>Motorcycle</label>
   </div>
-  ${field('Name','name',f.name,'text','required maxlength="80"'+(linked?' readonly':''))}
+  ${example('Name','name',f.name,bike?'Weekend rides':'Weekend cars','text','required maxlength="80"'+(linked?' readonly':''))}
   <label>Listing type<select name="classifieds"><option value="">Any</option><option value="true" ${f.classifieds===true?'selected':''}>Classified</option><option value="false" ${f.classifieds===false?'selected':''}>Auction</option></select></label>
   <fieldset class="vehicle-fields" data-vehicle="car" ${bike?'disabled':''}>
-  ${field('Make','make',bike?'':f.make,'text')}${field('Models, comma separated','model',bike?'':f.model,'text')}
+  ${example('Make','make',bike?'':f.make,'mazda','text')}${example('Models, comma separated','model',bike?'':f.model,'mx-5, axela','text')}
+  ${alerts?'':example('Search keywords','opt-keywords',o.keywords,'leather seats','text')}
   </fieldset>
   <fieldset class="vehicle-fields" data-vehicle="motorcycle" ${bike?'':'disabled'}>
-  ${alerts?'':field('Category','category',f.category,'text','placeholder="sports"')}
-  ${field('Make','make',bike?f.make:'','text','placeholder="yamaha"')}
-  ${field(alerts?'Exact model':'Search keywords','model',bike?f.model:'','text','placeholder="R3"')}
-  ${field('Latest year','year_max',f.year_max)}
-  ${field('Minimum engine size (cc)','engine_size_min',f.engine_size_min)}
-  ${field('Maximum engine size (cc)','engine_size_max',f.engine_size_max)}
-  ${alerts?'':field('Trade Me district ID','district_id',f.district_id)+`<label>LAMS approval<select name="lams_approved"><option value="">Any</option><option value="true" ${f.lams_approved?'selected':''}>Approved only</option></select></label>`}
+  ${alerts?'':dropdown('Motorcycle style','category',f.category,styles,'Any style')}
+  ${example('Make','make',bike?f.make:'','yamaha','text')}
+  ${example(alerts?'Exact model':'Search keywords','model',bike?f.model:'',alerts?'YZF R3':'R3','text')}
+  ${alerts?'':dropdown('LAMS approval','lams_approved',f.lams_approved||null,{true:'Approved only'})}
   </fieldset>
-  ${field('Minimum price','min_price',f.min_price)}${field('Maximum price','max_price',f.max_price)}
-  ${field('Earliest year','year_min',f.year_min)}${field('Maximum km','max_kms',f.max_kms)}
-  ${field('Trade Me region ID','region_id',f.region_id)}
-  ${alerts?field('Lookback in days','days_back',f.days_back??3)+field('Year difference ±','year_window',f.year_window??2)+field('Mileage difference ± km','km_window',f.km_window)+field('Minimum discount %','min_discount',f.min_discount??0,'number','max="100" step="0.1"')+field('Minimum comparisons','min_comps',f.min_comps??2,'number','required') :''}
+  ${example('Minimum price','min_price',f.min_price,500)}${example('Maximum price','max_price',f.max_price,20000)}
+  ${example('Earliest year','year_min',f.year_min,1999)}${example('Latest year','year_max',f.year_max,2026)}
+  ${example('Minimum engine size (cc)','engine_size_min',f.engine_size_min,bike?50:1500)}
+  ${example('Maximum engine size (cc)','engine_size_max',f.engine_size_max,bike?750:2500)}
+  ${alerts?'':example('Minimum km','opt-odometer_min',o.odometer_min,1000)}${example('Maximum km','max_kms',f.max_kms,80000)}
+  ${example('Trade Me region ID','region_id',f.region_id,2)}
+  ${alerts?'':example('Trade Me district ID','district_id',f.district_id,13)+`
+  <label class="search-check wide"><input type="checkbox" name="opt-special_offer" value="true" ${o.special_offer?'checked':''}>Special offers only</label>
+  <fieldset class="vehicle-fields" data-vehicle="motorcycle" ${bike?'':'disabled'}>${tradeMeOptions('motorcycle',bike?o:{})}</fieldset>
+  <fieldset class="vehicle-fields" data-vehicle="car" ${bike?'disabled':''}>${tradeMeOptions('car',bike?{}:o)}</fieldset>`}
+  ${alerts?field('Lookback in days','days_back',f.days_back??3)+field('Year difference ±','year_window',f.year_window??2)+example('Mileage difference ± km','km_window',f.km_window,10000)+field('Minimum discount %','min_discount',f.min_discount??0,'number','max="100" step="0.1"')+field('Minimum comparisons','min_comps',f.min_comps??2,'number','required') :''}
   <fieldset class="vehicle-fields" data-vehicle="car" ${bike?'disabled':''}>
   <details class="wide preferences" ${Object.keys(f.attributes||{}).length?'open':''}><summary>Vehicle specifications</summary>
   <p>${alerts?'Only vehicles meeting these specifications qualify, both as deals and as price comparisons.':'Apply after fetching details. Unmatched vehicles stay in history and outside the default market.'} Each selected field must match. Use exact values and enter engine size in cc.</p>
   <div class="grid spec-form">${vehicleFields(f.attributes)}</div></details>
   </fieldset>
-  <small class="wide">Use Trade Me URL names for makes and categories. Leave optional limits blank for any value.${linked?' To rename or delete, first save this row as Manual only with all available channels selected in Schedule.':''}</small></div>`,
+  <small class="wide">Use Trade Me URL names for makes and car models. Leave optional fields blank for any value.${linked?' To rename or delete, first save this row as Manual only with all available channels selected in Schedule.':''}</small></div>`,
   (adding||linked?'':btn('delete','Delete','','danger'))+btn('close','Cancel')+submit('Save changes'),async fd=>{
   const draft={...f,attributes:readAttributes(fd),vehicle_type:fd.get('vehicle_type')}
-  if(draft.vehicle_type==='car'){
-   for(const key of ['category','year_max','engine_size_min','engine_size_max','district_id','lams_approved'])delete draft[key]
-  }
+  if(!alerts)draft.options=readOptions(fd)
+  if(draft.vehicle_type==='car')for(const key of ['category','lams_approved'])delete draft[key]
   for(const [k,v] of fd){
-  if(k.startsWith('spec-')||k==='vehicle_type')continue
+  if(k.startsWith('spec-')||k.startsWith('opt-')||k==='vehicle_type')continue
   if(k==='name')draft.name=v.trim()
   else if(k==='make'||k==='category')draft[k]=v.trim().toLowerCase()||null
   else if(k==='model'&&draft.vehicle_type==='motorcycle')draft.model=v.trim()||null
@@ -89,7 +141,17 @@ export function createSettings({refresh,render}){
   })
   $('.vehicle-switch').onchange=e=>{
    for(const group of dialog.querySelectorAll('[data-vehicle]'))group.disabled=group.dataset.vehicle!==e.target.value
+   const motorcycle=e.target.value==='motorcycle'
+   for(const [key,hint] of Object.entries(motorcycle?{name:'Weekend rides',engine_size_min:50,engine_size_max:750}:{name:'Weekend cars',engine_size_min:1500,engine_size_max:2500})){
+    dialog.querySelector('[name="'+key+'"]').placeholder='e.g. '+hint
+   }
   }
+  const availability=()=>{
+   const enabled=dialog.querySelector('[name="opt-vehicle_condition"][value="brandnew"]')?.checked
+   for(const input of dialog.querySelectorAll('[name="opt-vehicle_availability"]'))input.disabled=!enabled
+  }
+  dialog.querySelector('[name="opt-vehicle_condition"][value="brandnew"]')?.addEventListener('change',availability)
+  availability()
   const del=$('[data-act="delete"]')
   if(del)del.onclick=async()=>{
   if(!confirm('Delete '+f.name+'? Existing listings will be kept.'))return

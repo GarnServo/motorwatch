@@ -75,9 +75,15 @@ Hover over the price line in **Active market** to preview a listing. On a touchs
 
 Leave the search price ceiling blank if you want to compare cheap cars against the wider market. Set your budget on the alert rule instead.
 
+### Narrow a search on Trade Me
+
+Both vehicle types support price, year, engine size, odometer, region, district and special offers. Examples starting with **e.g.** disappear as you type. Leaving a field blank applies no limit.
+
+For cars, **Search keywords** applies to each selected model. Open **More car filters** for condition, availability, body style, fuel, transmission, 4WD, seats, doors, colour, import history, safety rating and background checks. Select **Brand new** to enable availability. Trade Me applies these filters before Motorwatch downloads listings. **Vehicle specifications** applies exact matches to the downloaded details.
+
 ### Search for motorcycles
 
-In **New search**, switch to **Motorcycle** above **Name**. For a Yamaha R3 search, enter `sports` for **Category**, `yamaha` for **Make**, and `R3` for **Search keywords**. Category and make come from the Trade Me URL. Keywords go into `search_string`. You can limit engine size in cc, set the latest year, enter region and district IDs, and select LAMS approval.
+In **New search**, switch to **Motorcycle** above **Name**. For a Yamaha R3 search, select **Sports** under **Motorcycle style**, enter `yamaha` for **Make**, and enter `R3` for **Search keywords**. Choose **Any style** to search across styles. You can also filter by engine hours, fuel type and LAMS approval.
 
 Choose **Motorcycle** on the alert rule too. Alerts use the exact model shown in the listing and compare motorcycles separately from cars. Existing searches and rules default to **Car**.
 

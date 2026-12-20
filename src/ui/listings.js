@@ -11,13 +11,15 @@ function listingSubtitle(last){
  return (last.result.startsWith('Error')?'Search failed · ':last.result==='running'?'Searching · ':'Last search · ')+timestamp(last.started,true)
 }
 
+const vehicleTypes={'':'All vehicles',car:'Cars',motorcycle:'Motorcycles'}
+
 function list(){
  const previousSummary=$('#summary')
  const specText=describe(listingState.specFilter)
  const savedSpecs=appState.config.searches.filter_sets.filter(f=>Object.keys(f.attributes||{}).length).map(f=>f.name+' · '+describe(f.attributes))
  const constrained=savedSpecs.length>0
- const scope=[specText,constrained?(listingState.includeOutside?'Including vehicles outside searches':savedSpecs.join(' / ')):''].filter(Boolean).join(' · ')
- const n=[listingState.selectedModel,listingState.selectedLocation,listingState.low||listingState.high,listingState.includeOutside,...Object.keys(listingState.specFilter)].filter(Boolean).length
+ const scope=[listingState.vehicleType&&vehicleTypes[listingState.vehicleType],specText,constrained?(listingState.includeOutside?'Including vehicles outside searches':savedSpecs.join(' / ')):''].filter(Boolean).join(' · ')
+ const n=[listingState.vehicleType,listingState.selectedModel,listingState.selectedLocation,listingState.low||listingState.high,listingState.includeOutside,...Object.keys(listingState.specFilter)].filter(Boolean).length
  const panelKey=JSON.stringify([scope,n])
  if(previousSummary?.panelKey===panelKey&&$('#results')){
   const input=$('.search input')
@@ -177,7 +179,9 @@ async function listingFilters(){
  const last=Math.ceil(top/(step*10))*step*10+step
  const outside=appState.config.searches.filter_sets.some(f=>Object.keys(f.attributes||{}).length)
  const {models,locations}=options
+ const bikes=new Set(options.motorcycle_models)
  openSheet('Listing filters',`<div class="grid">
+ <label class="wide">Vehicle type<select name="vehicle_type">${Object.entries(vehicleTypes).map(([v,label])=>`<option value="${v}" ${v===listingState.vehicleType?'selected':''}>${label}</option>`).join('')}</select></label>
  <label>Model<select name="model"><option value="">All models</option>${[...models].sort().map(([v,label])=>`<option value="${esc(v)}" ${v===listingState.selectedModel?'selected':''}>${esc(label)}</option>`).join('')}</select></label>
  <label>Location<select name="location"><option value="">All locations</option>${locations.map(v=>`<option ${v===listingState.selectedLocation?'selected':''}>${esc(v)}</option>`).join('')}</select></label></div>
  <h3 class="filter-section" id="price-range">Price range</h3>
@@ -195,12 +199,22 @@ async function listingFilters(){
  ${outside?`<label class="line scope"><input type="checkbox" name="outside" ${listingState.includeOutside?'checked':''}> Include vehicles outside my saved specifications</label>`:''}</details>`,
  btn('clear','Reset filters')+submit('Apply filters'),fd=>{
  changeQuery({
-  selectedModel:fd.get('model'),selectedLocation:fd.get('location'),
+  vehicleType:fd.get('vehicle_type'),selectedModel:fd.get('model'),selectedLocation:fd.get('location'),
   specFilter:readAttributes(fd),includeOutside:fd.has('outside'),
   low:+floor.value||'',high:+ceiling.value===last?'':+ceiling.value
  })
  list()
  })
+ const type=$('dialog select[name=vehicle_type]'),model=$('dialog select[name=model]')
+ function filterModels(){
+  for(const option of model.options){
+   const excluded=!!(type.value&&option.value&&bikes.has(option.value)!==(type.value==='motorcycle'))
+   option.hidden=option.disabled=excluded
+   if(excluded&&option.selected)model.value=''
+  }
+ }
+ type.onchange=filterModels
+ filterModels()
  const floor=$('#floor'),ceiling=$('#ceiling'),sliders=$('.sliders')
  function paint(handle){
   if(handle===floor)floor.value=Math.min(+floor.value,+ceiling.value-step)

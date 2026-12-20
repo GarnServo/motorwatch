@@ -13,7 +13,7 @@ function setup(){
   make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null,
   inScope:true,median:10059.5,priced:120,delta:i===120?null:i-59.5
  }))
- const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:{total:0,items:[],channels:[]},options:{models:[],locations:[],attributes:{},top:20000},runs:[]}
+ const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:{total:0,items:[],channels:[]},options:{models:['BMW I8','YAMAHA R3'],motorcycle_models:['YAMAHA R3'],locations:[],attributes:{},top:20000},runs:[]}
  const reply=value=>({ok:true,json:async()=>structuredClone(value)})
  window.fetch=async (url,options)=>{
   const args=JSON.parse(options?.body||'{}')
@@ -459,17 +459,22 @@ async function verify(dark,measure,reduced,fallback){
   filter.focus()
   filter.click()
   await settle()
-  check(document.activeElement===$('dialog select[name=model]'),'filter focus')
+  check(document.activeElement===$('dialog select[name=vehicle_type]'),'filter focus')
   check($('fieldset.price-range input')&&dialog.scrollWidth<=dialog.clientWidth,'price controls '+width)
   const columns=getComputedStyle($('dialog .grid')).gridTemplateColumns.split(' ').length
   check(columns===(width<=480?1:2),'filter columns '+width)
   if(width===320){
+   const model=$('dialog select[name=model]')
+   model.value='BMW I8'
+   change('dialog select[name=vehicle_type]','motorcycle')
+   check(!model.value&&model.options[1].disabled&&!model.options[2].disabled,'motorcycle models only')
    const slider=$('#floor')
    const initial=slider.value
    slider.value=slider.step
    await close()
    filter.click()
    await settle()
+   check(!$('dialog select[name=vehicle_type]').value&&!model.options[1].disabled,'discard unsaved vehicle type')
    check($('#floor')===slider&&slider.value===initial,'reuse filters without unsaved edits')
   }
   await close()
@@ -537,18 +542,35 @@ async function verify(dark,measure,reduced,fallback){
   return Response.json(updated)
  }
  await edit('new')
+ check($('dialog input[name=make]').placeholder==='e.g. mazda'&&!$('dialog input[name=make]').value,'car example only')
+ $('dialog [name=year_max]').value='2025'
+ $('dialog [name=opt-keywords]').value='leather seats'
+ $('dialog [name=opt-body_style][value=sedan]').checked=true
+ $('dialog [name=opt-body_style][value=suv]').checked=true
  $('dialog input[name=name]').value='Hybrid'
  $('dialog input[name=model]').value='A, B'
  $('dialog [value=motorcycle]').click()
+ check($('dialog select[name=category]').options.length===11&&$('dialog select[name=category]').value==='','motorcycle styles')
+ check($('dialog [name=model]:enabled').placeholder==='e.g. R3'&&!$('dialog [name=model]:enabled').value,'bike example only')
  $('dialog [name=category]').value='sports'
  $('dialog [name=model]:enabled').value='R3'
  $('dialog [name=lams_approved]').value='true'
  const bikeForm=new FormData($('dialog form'))
+ check(!bikeForm.has('opt-body_style')&&!bikeForm.has('opt-keywords')&&bikeForm.get('category')==='sports','bike excludes car filters')
  check(bikeForm.get('model')==='R3'&&bikeForm.get('lams_approved')==='true'&&bikeForm.get('name')==='Hybrid','motorcycle fields')
  $('dialog [value=car]').click()
  check(!new FormData($('dialog form')).has('category'),'car excludes bike fields')
  await submitEdit()
  check(!dialog.open&&oldSearches.filter_sets.length===0&&config.searches.filter_sets[0].model.join()==='a,b','save search and reload')
+ const savedCar=config.searches.filter_sets[0]
+ check(savedCar.year_max===2025&&savedCar.options.keywords==='leather seats'&&savedCar.options.body_style.join()==='sedan,suv','car options persist')
+ await edit(0)
+ check($('dialog [name=opt-keywords]').value==='leather seats'&&$('dialog [value=sedan]').checked,'reopen car filters')
+ const brandNew=$('dialog [value=brandnew]'),inStock=$('dialog [value=instock]')
+ check(inStock.disabled,'availability needs a new car')
+ brandNew.click()
+ check(!inStock.disabled,'brand new enables availability')
+ dialog.close()
  const car={photo:'123.jpg',title:'Test'}
  check(photo(car).includes('loading="lazy"')&&photo(car).includes('decoding="async"')
   &&photo(car,true).includes('loading="eager"')&&photo(car,false,true).includes('loading="eager"'),'images')
