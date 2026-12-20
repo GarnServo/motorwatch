@@ -11,3 +11,6 @@
 !src/fonts/*/LICENSE
 !src/fonts/*/files/
 !src/fonts/*/files/*.woff2
+
+!src/ui/
+!src/ui/*.js

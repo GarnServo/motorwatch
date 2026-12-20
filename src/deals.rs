@@ -1,5 +1,10 @@
 use super::*;
+pub mod materialized;
+
+#[derive(serde::Serialize, Deserialize)]
 struct Deal {
+    market: (String, String),
+    scraped: i64,
     id: String,
     alert: alert::Alert,
 }
@@ -120,39 +125,79 @@ struct Evaluation {
     eligibility: filters::Eligibility,
     markets: std::collections::HashMap<(String, String, String), Vec<Comparable>>,
 }
+#[cfg(test)]
 fn evaluate(
     c: &Connection,
     f: &Filter,
     searches: &[Filter],
     cache: &mut Evaluation,
 ) -> Result<Vec<Deal>> {
+    let mut deals = calculate(c, f, searches, cache, None, materialized::now())?;
+    let mut check =
+        c.prepare("SELECT NOT EXISTS(SELECT 1 FROM sent WHERE filter=? AND id=? AND price=?)")?;
+    let mut unsent = Vec::new();
+    for d in deals.drain(..) {
+        if check.query_row(params![f.name, d.id, d.alert.price], |r| {
+            r.get::<_, bool>(0)
+        })? {
+            unsent.push(d)
+        }
+    }
+    Ok(unsent)
+}
+
+fn calculate(
+    c: &Connection,
+    f: &Filter,
+    searches: &[Filter],
+    cache: &mut Evaluation,
+    market: Option<&(String, String)>,
+    now: i64,
+) -> Result<Vec<Deal>> {
     let eligible = cache.eligibility.eligible(c, f, searches)?;
     let allowed = |id: &str| eligible.as_ref().is_none_or(|ids| ids.contains(id));
     let models = f.models()?;
-    let mut candidates = c.prepare(
-        "SELECT listing_id,title,price,year,kilometres,make,model,url,photo,location,json_extract(specs,'$.Transmission'),coalesce(listed_as,'classifieds'),relisted_as IS NULL FROM listings l
+    // Broad rules use a sequential pass. Walking the market index to sort
+    // sparse candidates causes a random table read for every vehicle.
+    let scan = if market.is_none() && f.make.as_deref().is_none_or(str::is_empty) {
+        "NOT INDEXED"
+    } else {
+        ""
+    };
+    let restrict = if market.is_some() {
+        " AND make=?9 COLLATE NOCASE AND model=?10 COLLATE NOCASE"
+    } else {
+        ""
+    };
+    let mut candidates = c.prepare(&format!(
+        "SELECT listing_id,title,price,year,kilometres,make,model,url,photo,location,json_extract(specs,'$.Transmission'),coalesce(listed_as,'classifieds'),relisted_as IS NULL,unixepoch(date_scraped) FROM listings l {scan}
  WHERE expired_at IS NULL AND price>0 AND year IS NOT NULL AND make<>'' AND model<>''
- AND datetime(date_scraped)>=datetime(?1)
+ AND unixepoch(date_scraped)>=?1
  AND (?2 IS NULL OR make=?2 COLLATE NOCASE) AND (?3 IS NULL OR year>=?3)
  AND (?4 IS NULL OR price>=?4) AND (?5 IS NULL OR price<=?5)
  AND (?6 IS NULL OR kilometres<=?6) AND (?7 IS NULL OR region_id=?7)
  AND (?8 IS NULL OR listed_as=?8)
- AND NOT EXISTS(SELECT 1 FROM sent WHERE filter=?9 AND id=l.listing_id AND price=l.price)
+ {restrict}
  ORDER BY make COLLATE NOCASE,model COLLATE NOCASE,coalesce(listed_as,'classifieds'),year,kilometres",
-    )?;
-    let cutoff = Local::now().naive_local()
-        - chrono::Duration::days(f.days_back.unwrap_or(3).min(36500).into());
-    let mut rows = candidates.query(params![
-        cutoff.to_string(),
-        f.make.as_deref().filter(|m| !m.is_empty()),
-        f.year_min,
-        f.min_price,
-        f.max_price,
-        f.max_kms,
-        f.region_id,
-        f.kind(),
-        f.name
-    ])?;
+    ))?;
+    let cutoff = now - materialized::window(f);
+    let make = f.make.as_deref().filter(|m| !m.is_empty());
+    let kind = f.kind();
+    let mut args: Vec<&dyn rusqlite::ToSql> = vec![
+        &cutoff,
+        &make,
+        &f.year_min,
+        &f.min_price,
+        &f.max_price,
+        &f.max_kms,
+        &f.region_id,
+        &kind,
+    ];
+    if let Some((a, b)) = market {
+        args.push(a);
+        args.push(b);
+    }
+    let mut rows = candidates.query(args.as_slice())?;
     let mut comps=c.prepare("SELECT listing_id,year,kilometres,price FROM listings WHERE make=?1 COLLATE NOCASE AND model=?2 COLLATE NOCASE AND year IS NOT NULL AND relisted_as IS NULL AND expired_at IS NULL AND price>0 AND coalesce(listed_as,'classifieds')=?3 ORDER BY price")?;
     let mut previous = None;
     let mut window = PriceWindow::default();
@@ -200,7 +245,7 @@ fn evaluate(
                 }
             };
             window.reset(market, year, f, allowed);
-            previous = Some(cohort);
+            previous = Some(cohort.clone());
         }
         let Some((n, median)) = window.median(
             km.zip(f.km_window),
@@ -228,16 +273,69 @@ fn evaluate(
             median,
             comparisons: n,
         };
-        out.push(Deal { id, alert });
+        out.push(Deal {
+            id,
+            alert,
+            market: (cohort.0.0.clone(), cohort.0.1.clone()),
+            scraped: r.get(13)?,
+        });
     }
 
     Ok(out)
 }
-struct Item {
+pub struct Item {
+    pub expires: i64,
     deal: Deal,
     rules: Vec<String>,
     channels: Vec<&'static str>,
-    comparisons: std::collections::BTreeMap<&'static str, (f64, usize)>,
+    // Only later rules can introduce a different comparison for a new route.
+    overrides: Vec<(&'static str, (f64, usize))>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ReviewItem<'a> {
+    title: &'a str,
+    filter: String,
+    channels: &'a [&'static str],
+    listing_id: &'a str,
+    price: i64,
+    discount: f64,
+    median: f64,
+    comparisons: usize,
+    #[serde(rename = "comparisonRule")]
+    comparison_rule: Option<&'a str>,
+    message: String,
+}
+
+impl Item {
+    pub fn id(&self) -> &str {
+        &self.deal.id
+    }
+    pub fn channels(&self) -> &[&'static str] {
+        &self.channels
+    }
+    fn comparison(&self, channel: &str) -> (f64, usize) {
+        self.overrides
+            .iter()
+            .find(|(k, _)| *k == channel)
+            .map(|(_, value)| *value)
+            .unwrap_or((self.deal.alert.median, self.deal.alert.comparisons))
+    }
+    pub fn review(&self) -> ReviewItem<'_> {
+        let d = &self.deal;
+        ReviewItem {
+            title: &d.alert.title,
+            filter: self.rules.join(", "),
+            channels: &self.channels,
+            listing_id: &d.id,
+            price: d.alert.price,
+            discount: d.alert.discount(),
+            median: d.alert.median,
+            comparisons: d.alert.comparisons,
+            comparison_rule: self.rules.first().map(String::as_str),
+            message: d.alert.plain(),
+        }
+    }
 }
 fn queue(
     c: &Connection,
@@ -248,10 +346,15 @@ fn queue(
 ) -> Result<Vec<Item>> {
     // Keep cached groups and candidates on the same WAL snapshot.
     let snapshot = c.unchecked_transaction()?;
-    let c = &*snapshot;
-    let mut items = std::collections::BTreeMap::new();
-    let mut sent =
-        c.prepare("SELECT EXISTS(SELECT 1 FROM sent WHERE filter IN (?,?) AND id=? AND price=?)")?;
+    let mut persisted = materialized::Batch::read(&snapshot)?;
+
+    // The candidate SELECT returns each primary key once per rule.
+    let multiple = rules.len() > 1;
+    let mut positions = std::collections::HashMap::<String, usize>::new();
+    let mut items = Vec::<Item>::new();
+    let mut sent = c.prepare(
+        "SELECT EXISTS(SELECT 1 FROM sent WHERE filter IN (?,?,?) AND id=? AND price=?)",
+    )?;
     let mut cache = Evaluation::default();
     for f in rules {
         let enabled: Vec<_> = notify::CHANNELS
@@ -264,41 +367,76 @@ fn queue(
             f.models()?;
             continue;
         }
-        for d in evaluate(c, &f, searches, &mut cache)? {
+        // Most new rules have no receipts. A single covering-index probe per
+        // route avoids a probe for every match in that case.
+        let mut routes_with_receipts = Vec::new();
+        for (k, digest, channel) in enabled {
+            let check: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sent WHERE filter IN (?,?,?))",
+                params![digest, channel, f.name],
+                |r| r.get(0),
+            )?;
+            routes_with_receipts.push((k, digest, channel, check));
+        }
+        let matches = persisted.matches(c, &f, searches, &mut cache)?;
+        if !multiple {
+            items.reserve(matches.len());
+        }
+        for d in matches {
+            let expires = d.scraped + materialized::window(&f) + 1;
             let mut routes = vec![];
-            for (k, digest, channel) in &enabled {
-                if !sent.query_row(params![digest, channel, d.id, d.alert.price], |r| {
-                    r.get::<_, bool>(0)
-                })? {
+            for (k, digest, channel, check) in &routes_with_receipts {
+                if !check
+                    || !sent
+                        .query_row(params![digest, channel, f.name, d.id, d.alert.price], |r| {
+                            r.get::<_, bool>(0)
+                        })?
+                {
                     routes.push(*k)
                 }
             }
             if routes.is_empty() {
                 continue;
             }
-            let comparison = (d.alert.median, d.alert.comparisons);
-            let item = items.entry(d.id.clone()).or_insert_with(|| Item {
-                deal: d,
-                rules: vec![],
-                channels: vec![],
-                comparisons: Default::default(),
-            });
-            item.rules.push(f.name.clone());
-            for k in routes {
-                if !item.channels.contains(&k) {
-                    item.comparisons.insert(k, comparison);
-                    item.channels.push(k)
+            if multiple && let Some(&index) = positions.get(&d.id) {
+                let item = &mut items[index];
+                item.expires = item.expires.min(expires);
+                item.rules.push(f.name.clone());
+                for k in routes {
+                    if !item.channels.contains(&k) {
+                        item.overrides
+                            .push((k, (d.alert.median, d.alert.comparisons)));
+                        item.channels.push(k)
+                    }
                 }
+                continue;
             }
+            if multiple {
+                positions.insert(d.id.clone(), items.len());
+            }
+            items.push(Item {
+                expires,
+                deal: d,
+                rules: vec![f.name.clone()],
+                channels: routes,
+                overrides: vec![],
+            });
         }
     }
-    let mut out: Vec<_> = items.into_values().collect();
-    out.sort_by(|a, b| b.deal.alert.discount().total_cmp(&a.deal.alert.discount()));
-    Ok(out)
+    drop(sent);
+    snapshot.commit()?;
+    persisted.publish(c)?;
+    items.sort_unstable_by(|a, b| {
+        b.deal
+            .alert
+            .discount()
+            .total_cmp(&a.deal.alert.discount())
+            .then_with(|| a.deal.id.cmp(&b.deal.id))
+    });
+    Ok(items)
 }
-pub fn notify(c: &Connection, filters: Vec<Filter>) -> Result<String> {
-    let cfg = notify::load()?;
-    let items = queue(c, filters, &filters::searches()?, &schedule::load()?, &cfg)?;
+pub fn notify(c: &Connection, names: &[String]) -> Result<String> {
+    let (items, cfg) = pending(c, Some(names))?;
     let mut delivery = notify::Delivery::new(&cfg);
     deliver(c, &items, |k, alerts| {
         *PROGRESS.lock().unwrap() = format!("Sending {} vehicles via {k}", alerts.len());
@@ -322,7 +460,7 @@ fn deliver(
     let mut errors = vec![];
     for k in notify::CHANNELS {
         let mut group: Vec<_> = items.iter().filter(|i| i.channels.contains(&k)).collect();
-        let discount = |i: &&Item| 1. - i.deal.alert.price as f64 / i.comparisons[k].0;
+        let discount = |i: &&Item| 1. - i.deal.alert.price as f64 / i.comparison(k).0;
         group.sort_by(|a, b| discount(b).total_cmp(&discount(a)));
         let key = format!("digest/{k}");
         // Commit each accepted batch before attempting the next. Retries use
@@ -332,7 +470,7 @@ fn deliver(
                 .iter()
                 .map(|i| {
                     let mut alert = i.deal.alert.clone();
-                    (alert.median, alert.comparisons) = i.comparisons[k];
+                    (alert.median, alert.comparisons) = i.comparison(k);
                     alert
                 })
                 .collect();
@@ -368,6 +506,50 @@ fn no_routes_still_validates_rules() -> Result<()> {
         ..Default::default()
     };
     assert!(queue(&c, vec![bad], &[], &Default::default(), &V::Null).is_err());
+    Ok(())
+}
+
+#[test]
+fn review_and_delivery_keep_their_rule_evidence() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    init(&c)?;
+    for (id, year, price) in [
+        ("2", 2019, 50),
+        ("10", 2019, 50),
+        ("3", 2019, 100),
+        ("4", 2019, 120),
+        ("5", 2020, 200),
+        ("6", 2020, 220),
+    ] {
+        c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped) VALUES(?1,'Car','BMW','i8',?2,?3,'link',?4)",params![id,year,price,Local::now().naive_local().to_string()])?;
+    }
+    let rules: Vec<Filter> = serde_json::from_value(json!([
+        {"name":"same year","year_window":0,"max_price":50},
+        {"name":"wide","year_window":2,"max_price":50}
+    ]))?;
+    let plan = serde_json::from_value(json!({"mailer":{"rows":[
+        {"name":"same year","interval":0,"hour":0,"minute":0,"channels":["email"]},
+        {"name":"wide","interval":0,"hour":0,"minute":0,"channels":["discord"]}
+    ]}}))?;
+    let cfg = json!({"email":{"enabled":true},"discord":{"enabled":true}});
+    let single = queue(&c, vec![rules[0].clone()], &[], &plan, &cfg)?;
+    let both = queue(&c, rules, &[], &plan, &cfg)?;
+    for items in [&single, &both] {
+        assert_eq!(items.iter().map(Item::id).collect::<Vec<_>>(), ["10", "2"]);
+        let review = serde_json::to_value(items[0].review())?;
+        assert_eq!(review["median"], 100.);
+        assert_eq!(review["comparisons"], 3);
+        assert_eq!(review["comparisonRule"], "same year");
+    }
+    let mut sent = vec![];
+    deliver(&c, &both, |channel, batch| {
+        sent.push((channel.to_owned(), batch[0].median, batch[0].comparisons));
+        Ok(())
+    })?;
+    assert_eq!(
+        sent,
+        [("email".into(), 100., 3), ("discord".into(), 120., 5)]
+    );
     Ok(())
 }
 
@@ -498,11 +680,14 @@ fn comparable_prices_and_repeat_suppression() -> Result<()> {
     Ok(())
 }
 
-pub fn preview(c: &Connection) -> Result<V> {
-    let (rules, searches, plan, cfg) = {
+pub fn preview(c: &Connection) -> Result<Vec<Item>> {
+    Ok(pending(c, None)?.0)
+}
+fn pending(c: &Connection, selected: Option<&[String]>) -> Result<(Vec<Item>, V)> {
+    let (mut rules, searches, plan, cfg) = {
         let _guard = CONFIG.read().unwrap();
         let alerts = config(settings::file("alerts")?)?;
-        let rules = if alerts.is_null() {
+        let rules: Vec<Filter> = if alerts.is_null() {
             Vec::new()
         } else {
             serde_json::from_value(alerts)?
@@ -514,11 +699,22 @@ pub fn preview(c: &Connection) -> Result<V> {
             notify::load()?,
         )
     };
-    let items = queue(c, rules, &searches, &plan, &cfg)?;
-    Ok(V::Array(items.into_iter().map(|i|{
- let d=i.deal;
- json!({"title":d.alert.title,"filter":i.rules.join(", "),"channels":i.channels,"listing_id":d.id,"price":d.alert.price,"discount":d.alert.discount(),"message":d.alert.plain()})
- }).collect()))
+    // Retire only derived results for deleted rules, never receipts. Check
+    // against the full configuration before applying a scheduled subset.
+    let mut existing = c.prepare_cached("SELECT rule FROM alert_results")?;
+    let stale = existing
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for name in stale {
+        if !rules.iter().any(|rule| rule.name == name) {
+            c.execute("DELETE FROM alert_results WHERE rule=?", [name])?;
+        }
+    }
+    if let Some(names) = selected {
+        rules.retain(|r| names.is_empty() || names.contains(&r.name));
+        ensure!(!rules.is_empty(), "No matching filters configured");
+    }
+    Ok((queue(c, rules, &searches, &plan, &cfg)?, cfg))
 }
 #[test]
 fn transmission_is_required_for_candidates_and_every_comparison() -> Result<()> {

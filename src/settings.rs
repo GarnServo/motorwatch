@@ -1,64 +1,148 @@
 use super::*;
+use serde::de::DeserializeOwned;
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Section {
+    Searches,
+    Alerts,
+    Schedule,
+}
+
+impl Section {
+    fn file(self) -> &'static str {
+        match self {
+            Self::Searches => "searches.json",
+            Self::Alerts => "alerts.json",
+            Self::Schedule => "schedule.json",
+        }
+    }
+}
 
 pub fn file(key: &str) -> Result<&'static str> {
     Ok(match key {
-        "searches" => "searches.json",
-        "alerts" => "alerts.json",
-        "schedule" => "schedule.json",
+        "searches" => Section::Searches,
+        "alerts" => Section::Alerts,
+        "schedule" => Section::Schedule,
         _ => anyhow::bail!("Unknown setting"),
+    }
+    .file())
+}
+
+#[derive(Hash, Serialize)]
+pub struct Settings {
+    searches: V,
+    alerts: V,
+    schedule: V,
+    attribute_fields: [&'static str; filters::FIELDS.len()],
+}
+
+impl Settings {
+    fn section(&self, key: Section) -> &V {
+        match key {
+            Section::Searches => &self.searches,
+            Section::Alerts => &self.alerts,
+            Section::Schedule => &self.schedule,
+        }
+    }
+}
+
+fn load_section(key: Section, default: impl FnOnce() -> V) -> Result<V> {
+    let content = config(key.file())?;
+    Ok(if content.is_null() {
+        default()
+    } else {
+        content
     })
 }
 
-pub fn load() -> Result<V> {
-    let mut out = json!({});
-    for key in ["searches", "alerts", "schedule"] {
-        let data = config(file(key)?)?;
-        out[key] = if data.is_null() {
-            match key {
-                "searches" => json!({"filter_sets":[],"max_pages":10}),
-                "alerts" => json!([]),
-                _ => json!({}),
-            }
-        } else {
-            data
-        };
-    }
-    out["attribute_fields"] = json!(filters::FIELDS);
-    Ok(out)
+pub fn load() -> Result<Settings> {
+    Ok(Settings {
+        searches: load_section(
+            Section::Searches,
+            || json!({"filter_sets": [], "max_pages": 10}),
+        )?,
+        alerts: load_section(Section::Alerts, || json!([]))?,
+        schedule: load_section(Section::Schedule, || json!({}))?,
+        attribute_fields: filters::FIELDS,
+    })
 }
 
-fn validate(key: &str, data: &V) -> Result<()> {
-    if key == "schedule" {
-        for job in ["scraper", "mailer"] {
-            let s = &data[job];
-            if s["rows"].is_array() {
-                serde_json::from_value::<schedule::Job>(s.clone())?.validate()?;
-                continue;
-            }
-            ensure!(
-                s["enabled"].is_boolean()
-                    && s["hour"].as_u64().is_some_and(|n| n < 24)
-                    && s["minute"].as_u64().is_some_and(|n| n < 60),
-                "Invalid time"
-            );
-            let _: Vec<String> = serde_json::from_value(s["filter_names"].clone())?;
-        }
-        return Ok(());
+// Retain the original document shape so sparse fields and extension data survive edits.
+struct Document<T> {
+    content: V,
+    parsed: T,
+}
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Document<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let content = V::deserialize(deserializer)?;
+        let parsed = serde_json::from_value(content.clone())
+            .map_err(<D::Error as serde::de::Error>::custom)?;
+        Ok(Self { content, parsed })
     }
-    let rows = if key == "searches" {
+}
+
+#[derive(Deserialize)]
+struct SearchSettings {
+    filter_sets: Vec<Filter>,
+    max_pages: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "key", rename_all = "lowercase")]
+enum Mutation {
+    Searches {
+        previous: V,
+        value: Document<SearchSettings>,
+    },
+    Alerts {
+        previous: V,
+        value: Document<Vec<Filter>>,
+    },
+    Schedule {
+        previous: V,
+        value: Document<schedule::Plan>,
+    },
+}
+
+impl Mutation {
+    fn update(self, settings: &mut Settings) -> Result<Section> {
+        let (key, previous) = match &self {
+            Self::Searches { previous, .. } => (Section::Searches, previous),
+            Self::Alerts { previous, .. } => (Section::Alerts, previous),
+            Self::Schedule { previous, .. } => (Section::Schedule, previous),
+        };
         ensure!(
-            data["max_pages"]
-                .as_u64()
-                .is_some_and(|n| (1..=100).contains(&n)),
-            "Use 1–100 pages"
+            settings.section(key) == previous,
+            "Settings changed. Reload before editing."
         );
-        &data["filter_sets"]
-    } else {
-        data
-    };
-    let filters: Vec<Filter> = serde_json::from_value(rows.clone())?;
+        match self {
+            Self::Searches { value, .. } => {
+                ensure!(
+                    (1..=100).contains(&value.parsed.max_pages),
+                    "Use 1–100 pages"
+                );
+                validate_filters(&value.parsed.filter_sets)?;
+                settings.searches = value.content;
+            }
+            Self::Alerts { value, .. } => {
+                validate_filters(&value.parsed)?;
+                settings.alerts = value.content;
+            }
+            Self::Schedule { value, .. } => {
+                value.parsed.scraper.validate_edit()?;
+                value.parsed.mailer.validate_edit()?;
+                settings.schedule = value.content;
+            }
+        }
+        Ok(key)
+    }
+}
+
+fn validate_filters(filters: &[Filter]) -> Result<()> {
     let mut names = std::collections::HashSet::new();
-    for f in &filters {
+    for f in filters {
         ensure!(
             !f.name.trim().is_empty() && names.insert(&f.name),
             "Give each rule a unique name"
@@ -74,29 +158,59 @@ fn validate(key: &str, data: &V) -> Result<()> {
     }
     Ok(())
 }
-pub fn save(req: &mut tiny_http::Request) -> Result<V> {
+
+pub fn save(req: &mut tiny_http::Request) -> Result<Settings> {
     ensure!(local_run(req.headers()), "Missing local header");
     let buf = bounded_body(req.as_reader(), 65536, "Settings too large")?;
-    let v: V = serde_json::from_slice(&buf)?;
-    let key = v["key"].as_str().context("Missing key")?;
-    let name = file(key)?;
-    ensure!(
-        load()?[key] == v["previous"],
-        "Settings changed. Reload before editing."
-    );
-    validate(key, &v["value"])?;
+    let mutation: Mutation = serde_json::from_slice(&buf)?;
+    let mut settings = load()?;
+    let key = mutation.update(&mut settings)?;
+    let name = key.file();
     let tmp = path(&format!("{name}.tmp"));
-    fs::write(&tmp, serde_json::to_vec_pretty(&v["value"])?)?;
+    fs::write(&tmp, serde_json::to_vec_pretty(settings.section(key))?)?;
     fs::rename(tmp, path(name))?;
-    if key == "searches" {
+    if key == Section::Searches {
         browse::SEARCH_EPOCH.fetch_add(1, Ordering::Release);
     }
-    load()
+    Ok(settings)
 }
 
 #[test]
 fn reject_invalid_filters() {
-    assert!(validate("alerts", &json!([{"name":"a","min_price":2,"max_price":1}])).is_err());
-    assert!(validate("alerts", &json!([{"name":"a","model":["i8","i3"]}])).is_ok());
+    let reject =
+        |rows| validate_filters(&serde_json::from_value::<Vec<Filter>>(rows).unwrap()).is_err();
+    assert!(reject(json!([{"name":"a","min_price":2,"max_price":1}])));
+    assert!(!reject(json!([{"name":"a","model":["i8","i3"]}])));
     assert!(file("../.env").is_err());
+}
+
+#[test]
+fn edits_preserve_config_content_and_check_previous() -> Result<()> {
+    let mut settings = Settings {
+        searches: json!({"filter_sets": [], "max_pages": 10}),
+        alerts: json!([]),
+        schedule: json!({}),
+        attribute_fields: filters::FIELDS,
+    };
+    let value = json!([{"name": "i8", "model": ["i8"], "future_field": "retained"}]);
+    let request = json!({"key": "alerts", "previous": [], "value": value});
+    let mutation: Mutation = serde_json::from_value(request.clone())?;
+    mutation.update(&mut settings)?;
+    assert_eq!(settings.alerts, value);
+    assert!(
+        serde_json::from_value::<Mutation>(request)?
+            .update(&mut settings)
+            .is_err()
+    );
+    assert!(serde_json::from_value::<Mutation>(json!({"key": "alerts", "value": []})).is_err());
+    assert!(
+        serde_json::from_value::<Mutation>(json!({"key": "alerts", "previous": [], "value": {}}))
+            .is_err()
+    );
+    let legacy = json!({"enabled":false,"hour":18,"minute":0,"filter_names":[]});
+    let value = json!({"scraper":legacy, "mailer":{"rows":[]}, "future_field":true});
+    serde_json::from_value::<Mutation>(json!({"key":"schedule","previous":{},"value":value}))?
+        .update(&mut settings)?;
+    assert_eq!(settings.schedule, value);
+    Ok(())
 }

@@ -1,6 +1,7 @@
 // Exercise the application container with no client browser in its cgroup.
 const id=process.argv[2],exec=(...args)=>require('child_process').execFileSync('docker',['exec',id,...args],{encoding:'utf8'})
-const sleep=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms)
+// Measure inactivity on the same clock as the Rust worker timeout.
+const idle=seconds=>exec('sleep',String(seconds))
 const snapshot=label=>{
  const metrics=exec('bash','-c',`p=$(grep -l '^motors$' /proc/[0-9]*/comm | head -1); p=\${p%/*}
  cat /sys/fs/cgroup/memory.current
@@ -9,6 +10,7 @@ const snapshot=label=>{
  cat "$p/io"
  awk '{s+=$1} END {printf "%.0f\\n",s}' "$p"/task/*/schedstat`)
  console.log('SERVER',label,metrics.trim().replace(/\s+/g,' '))
+ return Number(metrics.match(/rchar: (\d+)/)[1])
 }
 const request=(route,body='',count=1)=>{
  const data=body?JSON.stringify(body):''
@@ -26,8 +28,28 @@ const request=(route,body='',count=1)=>{
  console.log('SERVER',route,count,Date.now()-now)
 }
 const args={scope:{outside:false,specs:{}},tab:'Active',sort:'delta',dir:1,size:10,page:0}
+if(process.argv[3]==='changes'){
+ snapshot('seed')
+ request('browse',args)
+ snapshot('cold')
+ for(const [name,sql] of [
+  ['heartbeat',"UPDATE listings SET last_seen=datetime('now') WHERE listing_id='42'"],
+  ['price',"UPDATE listings SET price=12345 WHERE listing_id='42'"],
+  ['edit',"UPDATE listings SET title='Renamed',model='Changed',specs=json_object('Transmission','Auto') WHERE listing_id='42'"],
+  ['insert',"INSERT INTO listings(listing_id,make,model,price,date_scraped) VALUES('new','BMW','Model1',12000,'2099-01-01')"],
+  ['delete',"DELETE FROM listings WHERE listing_id='new'"],
+  ['relist',"UPDATE listings SET expired_at=datetime('now'),relisted_as='43' WHERE listing_id='42'"],
+  ['batch',"UPDATE listings SET price=price+1 WHERE rowid<=100"],
+  ['overflow',"UPDATE listings SET price=price+1 WHERE rowid<=5000"]
+ ]){
+  exec('sql',sql)
+  request('browse',args)
+  snapshot(name)
+ }
+ process.exit(0)
+}
 snapshot('seed')
-sleep(65000)
+idle(65)
 snapshot('idle')
 request('browse',args)
 snapshot('cold')
@@ -38,5 +60,7 @@ for(let i=0;i<3;i++){
  request('browse',args)
  snapshot('run-only'+i)
 }
-sleep(130000)
-snapshot('evicted')
+idle(130)
+const beforeReopen=snapshot('afterIdle')
+request('browse',args)
+if(snapshot('reopened')===beforeReopen)throw Error('Reopen did not read the database after idle timeout')

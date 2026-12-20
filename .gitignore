@@ -28,3 +28,10 @@ schedule.json*
 /.vscode/
 .DS_Store
 Thumbs.db
+
+# Local performance and audit notes
+/PERFORMANCE.md
+/OPTIMISATION.md
+/CONTAINER-AUDIT.md
+/RUNTIME-RESULTS.md
+/MOTORWATCH-SWARM.md

@@ -16,11 +16,14 @@ pub const FIELDS: [&str; 10] = [
 ];
 
 fn normalize(key: &str, raw: &str) -> String {
-    let lower = raw
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
+    let lower = if raw.chars().any(char::is_whitespace) {
+        raw.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    } else {
+        raw.to_lowercase()
+    };
     let value = match key {
         "Transmission" => match lower.as_str() {
             "auto" | "automatic" => "automatic",
@@ -52,21 +55,37 @@ fn normalize(key: &str, raw: &str) -> String {
                 String::new()
             };
         }
-        _ => &lower,
+        _ => return lower,
     };
     value.into()
 }
 
 pub fn attributes(specs: &V, fuel: Option<&str>, engine: Option<&str>) -> Attributes {
+    normalized(raw_attributes(|key| specs[key].as_str(), fuel, engine))
+}
+
+pub type RawAttributes<'a> = [Option<&'a str>; FIELDS.len()];
+
+pub fn raw_attributes<'a>(
+    get: impl Fn(&str) -> Option<&'a str>,
+    fuel: Option<&'a str>,
+    engine: Option<&'a str>,
+) -> RawAttributes<'a> {
+    FIELDS.map(|key| {
+        get(key).or(match key {
+            "Fuel type" => fuel,
+            "Engine size" => engine,
+            _ => None,
+        })
+    })
+}
+
+pub fn normalized(values: RawAttributes<'_>) -> Attributes {
     FIELDS
-        .iter()
-        .filter_map(|&key| {
-            let raw = specs[key].as_str().or(match key {
-                "Fuel type" => fuel,
-                "Engine size" => engine,
-                _ => None,
-            })?;
-            let value = normalize(key, raw);
+        .into_iter()
+        .zip(values)
+        .filter_map(|(key, raw)| {
+            let value = normalize(key, raw?);
             (!value.is_empty()).then(|| (key.to_owned(), value))
         })
         .collect()

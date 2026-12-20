@@ -10,10 +10,10 @@ pub struct Plan {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Job {
-    enabled: bool,
-    hour: u32,
-    minute: u32,
-    filter_names: Vec<String>,
+    enabled: Option<bool>,
+    hour: Option<u32>,
+    minute: Option<u32>,
+    filter_names: Option<Vec<String>>,
     rows: Option<Vec<Row>>,
 }
 #[derive(Deserialize)]
@@ -26,6 +26,18 @@ struct Row {
     channels: Vec<String>,
 }
 impl Job {
+    pub fn validate_edit(&self) -> Result<()> {
+        if self.rows.is_none() {
+            ensure!(
+                self.enabled.is_some()
+                    && self.hour.is_some_and(|hour| hour < 24)
+                    && self.minute.is_some_and(|minute| minute < 60)
+                    && self.filter_names.is_some(),
+                "Invalid time"
+            );
+        }
+        self.validate()
+    }
     pub fn permits(&self, name: &str, k: &str) -> bool {
         self.rows
             .iter()
@@ -63,7 +75,9 @@ impl Job {
                 .collect();
             return (!names.is_empty()).then_some(names);
         }
-        (self.enabled && m == self.hour * 60 + self.minute).then(|| self.filter_names.clone())
+        (self.enabled.unwrap_or(false)
+            && m == self.hour.unwrap_or(0) * 60 + self.minute.unwrap_or(0))
+        .then(|| self.filter_names.clone().unwrap_or_default())
     }
 }
 pub fn load() -> Result<Plan> {
@@ -75,9 +89,17 @@ pub fn load() -> Result<Plan> {
     })
 }
 static BACKLOG: Mutex<(usize, Option<std::time::Instant>)> = Mutex::new((0, None));
-pub fn backlog() -> V {
+#[derive(Serialize)]
+pub struct Backlog {
+    count: usize,
+    oldest_seconds: Option<u64>,
+}
+pub fn backlog() -> Backlog {
     let (count, since) = *BACKLOG.lock().unwrap();
-    json!({"count":count,"oldest_seconds":since.map(|t|t.elapsed().as_secs())})
+    Backlog {
+        count,
+        oldest_seconds: since.map(|t| t.elapsed().as_secs()),
+    }
 }
 pub fn worker() {
     let mut pending = VecDeque::new();
@@ -89,12 +111,16 @@ pub fn worker() {
             last = stamp.clone();
             match load() {
                 Ok(plan) => {
-                    for (job, s) in [("scraper", plan.scraper), ("mailer", plan.mailer)] {
+                    for (job, s) in [
+                        (JobKind::Scraper, plan.scraper),
+                        (JobKind::Mailer, plan.mailer),
+                    ] {
                         if let Some(names) = s.due(now.hour() * 60 + now.minute()) {
+                            let label = job.label();
                             let slot = if s.rows.is_none() {
-                                format!("{}-{job}", now.date_naive())
+                                format!("{}-{label}", now.date_naive())
                             } else {
-                                format!("{stamp}-{job}")
+                                format!("{stamp}-{label}")
                             };
                             pending.push_back((job, names, slot, std::time::Instant::now()))
                         }
@@ -107,7 +133,7 @@ pub fn worker() {
             let Some((job, names, slot, _)) = pending.front() else {
                 break;
             };
-            if let Err(e) = start(job, names.clone(), Some(slot.clone())) {
+            if let Err(e) = start(*job, names.clone(), Some(slot.clone())) {
                 eprintln!("{e}");
                 break;
             }

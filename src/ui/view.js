@@ -1,0 +1,108 @@
+import { appState, saved } from './state.js'
+
+export function setText(element,value){
+ if(element.textContent!==value)element.textContent=value
+}
+
+// Newly created nodes need insertion. Move connected rows without losing focus.
+export function placeBefore(parent,child,before){
+ if(child.parentNode===parent&&parent.moveBefore)parent.moveBefore(child,before)
+ else {
+  const focused=child.contains(document.activeElement)?document.activeElement:null
+  parent.insertBefore(child,before)
+  focused?.focus({preventScroll:true})
+ }
+}
+
+const $=s=>document.querySelector(s)
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
+const numbersNZ=new Intl.NumberFormat('en-NZ')
+const numericOrder=new Intl.Collator('en',{numeric:true})
+const dateOptions={day:'numeric',month:'short',year:'numeric'}
+const dateNZ=new Intl.DateTimeFormat('en-NZ',dateOptions)
+const dateTimeNZ=new Intl.DateTimeFormat('en-NZ',{...dateOptions,hour:'2-digit',minute:'2-digit'})
+const num=n=>n==null?'—':numbersNZ.format(n)
+const money=n=>n?'$'+num(n):'—'
+function date(v,time=false,markup=false){
+ if(!v)return '—'
+ const value=new Date(v)
+ if(Number.isNaN(value.getTime()))return 'Invalid Date'
+ const label=(time?dateTimeNZ:dateNZ).format(value)
+ return markup?`<time datetime="${value.toISOString()}">${esc(label)}</time>`:label
+}
+const timestamp=(value,time)=>date(value,time,true)
+const paths={
+ listings:'M3 6h18M3 12h18M3 18h18',
+ saved:'M6 3h12v18l-6-4-6 4z',
+ alerts:'M18 9a6 6 0 1 0-12 0q0 6-3 8h18q-3-2-3-8M10 20q2 3 4 0',
+ searches:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+ activity:'M2 12h5l3-9 4 18 3-9h5',
+ settings:'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+ run:'M20 10a8 8 0 1 0-2 8M20 4v6h-6',
+ plus:'M5 12h14M12 5v14',close:'M6 6l12 12M6 18 18 6',
+ mail:'M3 5h18v14H3zM3 6l9 7 9-7',open:'M6 18 19 5M7 5h12v12'
+}
+const icon=k=>`<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="${paths[k]}"/></svg>`
+const pages={listings:'Listings',alerts:'Deal alerts',searches:'Searches',activity:'Activity',settings:'Schedule',channels:'Notifications'}
+const btn=(id,text,i='',cls='')=>`<button type="button" class="${cls}" data-act="${id}">${i?icon(i):''}${text}</button>`
+const content=$('#content'),dialog=$('dialog')
+
+function persist(key,value){
+ try{localStorage.setItem(key,JSON.stringify(value))}
+ catch{
+  const warning='Browser storage unavailable. Changes may be lost on reload.'
+  $(dialog.open?'dialog .error':'#notice').textContent=warning
+ }
+}
+
+const mark=id=>`<button class="icon ${saved.has(id)?'on':''}" aria-label="Save listing ${esc(id)}" aria-pressed="${saved.has(id)}" data-act="save:${esc(id)}">${icon('saved')}</button>`
+
+function listingFocus(index,selector){
+ const rows=document.querySelectorAll('#results tbody tr')
+ return rows[Math.min(index,rows.length-1)]?.querySelector(selector)||$('#statusFilter')||$('h1')
+}
+
+function error(e){
+ if(dialog.open){$('.error').textContent=e.message;$('.error').scrollIntoView({block:'nearest'});return}
+ $('#notice').innerHTML='<span>'+esc(e.message==='Failed to fetch'?'Cannot reach Motorwatch. Check the local service.':e.message)+'</span>'+btn('retry','Reload data')
+ if(!appState.config){content.textContent='';$('#health').textContent='Disconnected'}
+}
+
+const clock=s=>[s?.hour??18,s?.minute??0].map(n=>String(n).padStart(2,'0')).join(':')
+
+const empty=t=>'<div class="empty">'+t+'</div>'
+
+function inMarket(c){
+ return c.inScope
+}
+
+const modelKey=c=>c.marketKey??=([c.make,c.model].map(s=>(s||'').toUpperCase()).join(' ').trim()||'Unknown model')
+const modelLabel=c=>modelKey(c).replace(/^BMW I(\d)/,'BMW i$1').replace(/^MAZDA /,'Mazda ')
+function photo(c,large=false,first=false){
+ return /^\d+\.jpg$/.test(c.photo)?`<img class="${large?'hero':'thumb'}" alt="${large?esc(c.title):''}" loading="${large||first?'eager':'lazy'}" decoding="async" ${large?'':'width="352" height="264"'} referrerpolicy="no-referrer" src="https://trademe.tmcdn.co.nz/photoserver/${large?'1024sq':'352x264c'}/${c.photo}">`:''
+}
+
+function difference(c){return c.delta}
+function comparison(c){
+ const delta=difference(c)
+ if(c.expired_at)return '<small>'+ (c.relisted_as?'Likely relisted':'Expired')+'</small>'
+ if(!inMarket(c))return '<small>Outside current market</small>'
+ if(c.listed_as==='auctions')return '<small>Auction</small>'
+ if(!c.price)return '<small>Unpriced</small>'
+ if(!Number.isFinite(delta)||!Number.isFinite(c.median))return '<small>Too few prices for a median</small>'
+ const gap=delta===0?'At median':money(Math.abs(delta))+(delta<0?' below':' above')
+ return `<small class="${delta<0?'saving':''}">${gap}</small><small>Median ${money(c.median)}</small>`
+}
+
+const submit=text=>'<button class="primary">'+text+'</button>'
+function field(label,key,value='',type='number',attr=''){
+ return `<label>${label}<input type="${type}" name="${key}" value="${esc(value)}" ${type==='number'?'min="0"':''} ${attr}></label>`
+}
+
+function historyLinks(c){
+ const related=c.related
+ if(!related.length)return ''
+ return '<div class="history"><h3>Likely relistings</h3><p>Matched by photo or similar mileage and price. Identity is estimated.</p>'+related.map(r=>btn('car:'+esc(r.listing_id),esc('#'+r.listing_id)+' · '+money(r.price)+' · '+timestamp(r.date_scraped))).join('')+'</div>'
+}
+
+export { $, btn, clock, comparison, content, dialog, empty, error, esc, field, historyLinks, icon, listingFocus, mark, modelLabel, money, num, numericOrder, pages, persist, photo, submit, timestamp }

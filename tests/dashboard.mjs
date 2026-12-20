@@ -1,37 +1,65 @@
 // Run with node tests/dashboard.mjs [path-to-Chromium-or-Edge]
 // Optional flags: BENCHMARK=1, TEST_REDUCED=1, TEST_DARK=1, TEST_FALLBACK=1.
-import {readFileSync, mkdtempSync, rmSync} from 'node:fs'
+import {mkdirSync,readFileSync, mkdtempSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createServer} from 'node:http'
+import {instrument} from './ui-fixture.mjs'
 import {spawn} from 'node:child_process'
 
 function setup(){
  const listings=Array.from({length:121},(_,i)=>({
-  listing_id:String(i+1),title:'Car '+(i+1),price:10000+i,
-  make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null
+  revision:String(i+1),listing_id:String(i+1),title:'Car '+(i+1),price:10000+i,
+  make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null,
+  inScope:true,median:10059.5,priced:120,delta:i===120?null:i-59.5
  }))
- const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:{ids:[],items:[],channels:[]},options:{models:[],locations:[],attributes:{},top:20000},runs:[]}
+ const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:{total:0,items:[],channels:[]},options:{models:[],locations:[],attributes:{},top:20000},runs:[]}
  const reply=value=>({ok:true,json:async()=>structuredClone(value)})
  window.fetch=async (url,options)=>{
   const args=JSON.parse(options?.body||'{}')
+  if(url.startsWith('/api/dashboard'))return reply({runs:[],settings:fixtures.settings,channels:{},revision:'1'})
   if(url==='/api/point'){
-   const rank=args.rank??(args.bin===0?0:119)
-   return reply({...listings[rank],rank,total:120,bin:rank?1024:0,delta:rank-59.5})
+   window.pointFetches=(window.pointFetches||0)+1
+   return reply(listings.slice(0,120).map((car,rank)=>({...car,rank,total:120,bin:Math.round(rank*1024/119),delta:rank-59.5})))
   }
-  if(url==='/api/vehicle')return reply({...listings.find(c=>c.listing_id===args.id),related:[],delta:null,inScope:true})
+  if(url==='/api/vehicle')return reply({...listings.find(c=>c.listing_id===args.id),related:[]})
   if(url!=='/api/browse')return reply(fixtures[url.slice(5)])
   const {q,tab,dir,page,size,saved}=args
   const all=listings.filter(c=>c.title.toLowerCase().includes(q))
   const tabs={All:all,Active:all.filter(c=>!c.expired_at),Expired:all.filter(c=>c.expired_at),Saved:all.filter(c=>saved.includes(c.listing_id))}
   const matches=tabs[tab].sort((a,b)=>dir*(a.price-b.price))
   const start=Math.min(page,Math.max(0,Math.ceil(matches.length/size)-1))*size
-  return reply({rows:matches.slice(start,start+size),total:matches.length,groups:Object.fromEntries(Object.entries(tabs).map(([k,v])=>[k,v.length])),markets:[{key:'TEST MODEL',count:120,priced:120,min:10000,max:10119,median:10059.5,bins:[0,1024]}]})
+  return reply({rows:matches.slice(start,start+size),total:matches.length,groups:Object.fromEntries(Object.entries(tabs).map(([k,v])=>[k,v.length])),markets:[{revision:'market1',key:'TEST MODEL',count:120,priced:120,min:10000,max:10119,median:10059.5,bins:Array.from({length:120},(_,rank)=>Math.round(rank*1024/119))}]})
  }
  Object.defineProperty(window,'localStorage',{configurable:true,value:{
   getItem:key=>key==='rowCount'?'-10':'{',
   setItem(){throw Error('Denied')}
  }})
+}
+function hydrationProbe(){
+ // Apply the production extractor to inert source HTML, the hydrated DOM
+ // and a control with complete structured data. No network or script execution.
+ const parser=new DOMParser()
+ const tag=(label,value)=>'<tm-vehicle-basic-detail><svg aria-label="'+label+'"></svg>'+value+'</tm-vehicle-basic-detail>'
+ const initial=tag('Transmission','Manual')
+ const seats=tag('Seats','5')
+ const end='</scr'+'ipt>'
+ const source=initial+'<script>setTimeout(()=>document.body.insertAdjacentHTML("beforeend",'+JSON.stringify(seats)+'),300)'+end
+ const structured='<tm-motors-listing-json-ld><script type="application/ld+json">{"vehicleTransmission":"Manual","vehicleSeatingCapacity":5}'+end+'</tm-motors-listing-json-ld>'
+ const samples=[]
+ for(const [name,html] of [['initial',source],['rendered',initial+seats],['structured',structured]]){
+  let fields
+  const start=performance.now()
+  for(let i=0;i<250;i++){
+   // The inert document has no navigation lifecycle. Benchmark extraction
+   // after parsing, independently of the live WebDriver readiness guard.
+   const doc=parser.parseFromString(html,'text/html')
+   fields=extractVehicle('1',{readyState:'complete',querySelector:doc.querySelector.bind(doc),querySelectorAll:doc.querySelectorAll.bind(doc)},{pathname:'/listing/1'})
+  }
+  samples.push([name,+(performance.now()-start).toFixed(2),fields])
+  if(fields?.Transmission!=='Manual'||(name==='initial'?fields.Seats!==undefined:fields.Seats!=='5'))throw Error('Hydration control '+name+' '+JSON.stringify(fields))
+ }
+ return '250 inert parses ms '+JSON.stringify(samples)
 }
 async function benchmark(){
  const summary=$('#summary')
@@ -66,6 +94,7 @@ async function benchmark(){
  return '100-card layout visible/auto ms '+layout.map(median).join('/')+'; first image auto/high ms '+images.map(median).join('/')
 }
 async function verify(dark,measure,reduced,fallback){
+ if(fallback)Object.defineProperty(Element.prototype,"moveBefore",{value:undefined})
  const check=(ok,label)=>{if(!ok)throw Error(label)}
  if(reduced)check(matchMedia('(prefers-reduced-motion: reduce)').matches,'reduced motion')
  if(dark)check(matchMedia('(prefers-color-scheme: dark)').matches,'dark theme')
@@ -80,6 +109,25 @@ async function verify(dark,measure,reduced,fallback){
  $('#notice button').click()
  await refresh()
  check(!$('#notice').textContent&&$('tbody'),'retry')
+ // Successful and failed requests must release their deadline immediately.
+ const schedule=window.setTimeout,cancel=window.clearTimeout,deadlines=new Set()
+ window.setTimeout=(fn,ms,...args)=>{
+  const handle=schedule(fn,ms,...args)
+  if(ms===15000||ms===30000)deadlines.add(handle)
+  return handle
+ }
+ window.clearTimeout=handle=>{deadlines.delete(handle);cancel(handle)}
+ try{
+  await api('dashboard')
+  check(!deadlines.size,'completed request released deadline')
+  window.fetch=async()=>{throw new TypeError('Failed to fetch')}
+  await api('deals',{start:0}).catch(()=>{})
+  check(!deadlines.size,'failed request released deadline')
+ }finally{
+  window.fetch=fetchDashboard
+  window.setTimeout=schedule
+  window.clearTimeout=cancel
+ }
  const ids=()=>Array.from($('tbody').rows,tr=>Number(tr.dataset.id))
  const settle=()=>new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)))
  const change=(selector,value)=>{
@@ -87,7 +135,38 @@ async function verify(dark,measure,reduced,fallback){
   el.value=value
   el.dispatchEvent(new Event(el.type==='search'?'input':'change'))
  }
+ check(dialog.closedBy==='any'&&typeof dialog.requestClose==='function','native dialog dismissal')
  check(size===10&&!saved.size&&ids().length===10,'invalid preferences')
+ check($('.cost b').textContent==='$10,000'&&$('tbody .cost').textContent.includes('Median $10,059.5')&&$('tbody .name').textContent.includes('120 priced'),'inline price evidence')
+ check(!comparison({inScope:true,price:10,delta:null}).includes('below'),'missing reference')
+ const evidence=review({title:'Car',price:50,median:100,discount:50,comparisons:4,filter:'A, B',comparisonRule:'A',channels:['email']})
+ check(evidence.includes('4 other vehicles')&&evidence.includes('$50 below')&&evidence.includes('A, B'),'rule evidence')
+ let releaseRows,blockRows
+ const blocked=new Promise(resolve=>blockRows=resolve)
+ window.fetch=async(url,options)=>{
+  if(url.startsWith('/api/dashboard'))return Response.json({runs:[{id:1,job:'scraper',result:'done',started:'2025-04-01'}]})
+  if(url==='/api/browse')await new Promise(resolve=>{releaseRows=resolve;blockRows()})
+  return fetchDashboard(url,options)
+ }
+ const pendingRows=refresh()
+ await blocked
+ check($('tbody tr')&&!$('#subtitle').textContent.includes('Last search'),'hold completed run marker')
+ follow=1
+ await progress()
+ check(!$('#job').textContent.includes('complete'),'hold completion notification')
+ releaseRows()
+ await pendingRows
+ check($('#subtitle').textContent.includes('Last search'),'publish completed run marker')
+ check($('#job').textContent.includes('complete'),'publish completion notification')
+ dismissToast()
+ let releaseOlder
+ window.fetch=()=>new Promise(resolve=>releaseOlder=resolve)
+ const older=loadDeals()
+ window.fetch=fetchDashboard
+ await loadDeals()
+ releaseOlder(Response.json({total:1,items:[],channels:[]}))
+ check(await older===undefined,'superseded review page')
+ await refresh()
  check(money(10500)==='$10,500'&&money(0)==='—','prices')
  check(date('2025-01-01')===new Date('2025-01-01').toLocaleString('en-NZ',dateOptions),'date')
  check(numericOrder.compare('2','10')<0,'numeric order')
@@ -106,9 +185,66 @@ async function verify(dark,measure,reduced,fallback){
  const waiting=refresh()
  await settle()
  check($('tbody')&&$('#summary article'),'listings visible during pending preview')
- finishPreview(Response.json({ids:['1'],items:[],channels:[]}))
+ finishPreview(Response.json({total:1,items:[{listing_id:'1'}],channels:[]}))
  await waiting
  check($('tbody tr .match'),'late alert badge')
+ // A listing can change between the two independent worker snapshots.
+ const openerBadge=$('tbody tr .match')
+ const luminance=color=>{
+  const rgb=color.match(/[\d.]+/g).slice(0,3).map(n=>Number(n)/255)
+  const [r,g,b]=rgb.map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
+  return .2126*r+.7152*g+.0722*b
+ }
+ const style=getComputedStyle(openerBadge)
+ const tones=[luminance(style.color),luminance(style.backgroundColor)].sort((a,b)=>a-b)
+ check((tones[1]+.05)/(tones[0]+.05)>=4.5,'alert badge contrast')
+ check(openerBadge.getBoundingClientRect().height>=24,'alert badge hit area')
+ for(const inventory of ['old','current']){
+  window.fetch=async(url,options)=>{
+   if(url==='/api/deals'){
+    check(JSON.parse(options.body).listing_id==='1','badge targets exact listing')
+    return Response.json({inventory,item:{listing_id:'1',price:10000,median:12500,comparisons:9,discount:20,comparisonRule:'Daily'}})
+   }
+   const response=await fetchDashboard(url,options)
+   return url==='/api/vehicle'?Response.json({...await response.json(),inventory:'current',photo:'7.jpg'}):response
+  }
+  openerBadge.focus()
+  openerBadge.click()
+  for(let i=0;i<30&&!dialog.open;i++)await settle()
+  check(dialog.open&&$('.detail-evidence'),'badge opens vehicle')
+  const hero=$('dialog img.hero')
+  check(hero&&new URL(hero.src).origin===location.origin,'isolated photo fixture')
+  if(inventory==='old')check(!hero.complete,'comparison available before slow photo')
+  else await hero.decode()
+  check(Boolean($('.alert-evidence .saving'))===(inventory==='current'),'only show current alert evidence')
+  if(inventory==='old')check($('.alert-evidence [data-act=retry]'),'stale alert recovery')
+  else check($('.alert-evidence').textContent.includes('9 other vehicles'),'alert excludes listing')
+  const closed=new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}))
+  dialog.requestClose()
+  await closed
+  check(document.activeElement===openerBadge,'badge focus restored')
+ }
+ // A membership request may finish after pagination or a new generation.
+ const pending={total:101,items:[],channels:[],revision:'a'}
+ deals=pending
+ let obsolete
+ window.fetch=(url,options)=>{
+  if(url!=='/api/deals')return fetchDashboard(url,options)
+  const {visible}=JSON.parse(options.body)
+  check(visible.length===10,'visible badge bound')
+  if(!obsolete)return new Promise(resolve=>{obsolete=resolve})
+  return Response.json({matches:['2'],revision:'a',total:101})
+ }
+ const oldBadges=applyBadges()
+ await applyBadges()
+ obsolete(Response.json({matches:['1'],revision:'a',total:101}))
+ await oldBadges
+ check(!$('.match')?.closest('tr')?.matches('[data-id="1"]')&&$('tr[data-id="2"] .match'),'discard stale badges')
+ window.fetch=(url,options)=>url==='/api/deals'?
+  Response.json(JSON.parse(options.body).visible?{revision:'b',matches:[],total:0}:{revision:'b',total:0,channels:[],items:[]}):
+  fetchDashboard(url,options)
+ await applyBadges()
+ check(!$('.match')&&deals.total===0,'badge generation change')
  window.fetch=fetchDashboard
  const chart=$('#summary article')
  await refresh()
@@ -118,18 +254,50 @@ async function verify(dark,measure,reduced,fallback){
  keyPoint('End')
  await settle()
  check(!peek.hidden&&peek.querySelector('strong').textContent==='Car 120','market keyboard preview')
+ const dock=()=>JSON.stringify([...peek.querySelectorAll('button')].map(b=>b.getBoundingClientRect().toJSON()))
+ const keyboardDock=dock()
  keyPoint('ArrowLeft')
  await settle()
  check(peek.querySelector('strong').textContent==='Car 119','market previous listing')
+ check(dock()===keyboardDock,'fixed keyboard navigation controls')
  keyPoint('Escape')
  check(peek.hidden,'market escape')
  const bounds=track.getBoundingClientRect()
  track.dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse',clientX:bounds.left}))
  await new Promise(resolve=>setTimeout(resolve,85))
  check(peek.querySelector('strong').textContent==='Car 1'&&!peek.hidden,'hover market minimum')
+ const docked=dock()
+ const requests=window.pointFetches
+ for(const index of [119,0,60,118,5,119,0]){
+  track.dispatchEvent(new PointerEvent('pointermove',{pointerType:'mouse',clientX:bounds.left+bounds.width*index/119}))
+  await settle()
+  check(dock()===docked,'stable during sweep')
+  check(peek.querySelector('strong').textContent==='Car '+(index+1),'scrub preview '+index)
+ }
+ for(let i=0;i<250;i++){
+  track.dispatchEvent(new PointerEvent('pointermove',{pointerType:'mouse',clientX:i%2?bounds.right:bounds.left}))
+ }
+ await settle()
+ check(peek.querySelector('strong').textContent==='Car 120','last pointer sample wins in a burst')
+ keyPoint('Home')
+ const control=peek.querySelector('[aria-label="Next listing"]')
+ for(let i=0;i<40;i++)control.click()
+ check(peek.querySelector('strong').textContent==='Car 41','rapid next actions')
+ check(window.pointFetches===requests,'cached chart scrubbing')
+ check(dock()===docked,'fixed market navigation controls')
  document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))
  check(peek.hidden,'dismiss market outside')
  const first=$('tbody tr'),head=$('thead tr'),pager=$('#size')
+ const menu=$('nav summary')
+ menu.focus()
+ let churn=0
+ const observer=new MutationObserver(records=>{churn+=records.length})
+ for(const el of document.querySelectorAll('nav,#actions,tbody'))observer.observe(el,{childList:true,subtree:true})
+ await refresh()
+ observer.disconnect()
+ check(!churn,'unchanged refresh mutated '+churn+' nodes')
+ check(menu===$('nav summary')&&document.activeElement===menu,'keep focus on unchanged navigation')
+ check(first===$('tbody tr'),'reuse rows after refresh')
  change('.search input','car')
  await settle()
  check(first===$('tbody tr')&&head===$('thead tr')&&pager===$('#size'),'stable nodes')
@@ -187,6 +355,7 @@ async function verify(dark,measure,reduced,fallback){
  opener.click()
  await settle()
  check(document.activeElement===$('#dialog-title')&&$('dialog time'),'vehicle focus and time')
+ check($('.detail-evidence').textContent.includes('including this vehicle'),'model and rule distinction')
  $('dialog [data-act^="save:"]').click()
  await settle()
  await close()
@@ -194,6 +363,33 @@ async function verify(dark,measure,reduced,fallback){
  change('#statusFilter','Active')
  await settle()
  check($('tbody time').dateTime==='2025-01-01T00:00:00.000Z','machine-readable date')
+ // Browser history should restore the listing state captured when leaving it.
+ change('.search input','car 1')
+ await settle()
+ const returnSearch=$('.search input')
+ returnSearch.focus({preventScroll:true})
+ const returnTop=Math.min(180,document.documentElement.scrollHeight-innerHeight)
+ window.scrollTo(0,returnTop)
+ const waitForHash=()=>new Promise(resolve=>window.addEventListener('hashchange',resolve,{once:true}))
+ const alertsNavigation=waitForHash()
+ location.hash='alerts'
+ await alertsNavigation
+ for(let i=0;i<40&&view!=='alerts';i++)await settle()
+ await document.activeViewTransition?.finished
+ check(view==='alerts','history test navigated to alerts')
+ const listingsNavigation=waitForHash()
+ history.back()
+ await listingsNavigation
+ // Route rendering and state restoration can finish after hashchange.
+ for(let i=0;i<40&&(view!=='listings'||$('.search input')?.value!=='car 1'||document.activeElement!==$('.search input'));i++)await settle()
+ await document.activeViewTransition?.finished
+ check(view==='listings'&&$('.search input').value==='car 1','history restores filtered listing')
+ check(Math.abs(scrollY-returnTop)<2,'history restores listing scroll')
+ check(document.activeElement===$('.search input'),'history restores search focus')
+ change('.search input','')
+ await settle()
+ window.scrollTo(0,0)
+ document.activeElement?.blur?.()
  const metrics=measure?await benchmark():''
  const summary=$('#summary')
  const original=summary.innerHTML
@@ -212,7 +408,8 @@ async function verify(dark,measure,reduced,fallback){
   check(innerWidth===width,'frame width '+width)
  }
  const shown=selector=>getComputedStyle($(selector)).display!=='none'
- for(const width of [320,390,480,809,810,1280]){
+ // 640 CSS pixels also exercises the reflow width of a 1280px window at 200%.
+ for(const width of [320,390,480,640,809,810,1280]){
   await resize(width)
   await document.fonts.ready
   const mobile=width<=809
@@ -307,7 +504,8 @@ async function verify(dark,measure,reduced,fallback){
  const oldSearches=config.searches
  let updated
  window.fetch=async(url,options)=>{
-  if(url!=='/api/settings')return fetchDashboard(url)
+  if(url.startsWith('/api/dashboard'))return Response.json({runs:[],settings:updated,channels:{},revision:'2'})
+  if(url!=='/api/settings')return fetchDashboard(url,options)
   if(options?.body){
    const payload=JSON.parse(options.body)
    check(payload.key==='searches'&&payload.previous.filter_sets.length===0,'previous searches')
@@ -333,7 +531,7 @@ async function verify(dark,measure,reduced,fallback){
  await api('runs',undefined,AbortSignal.abort()).then(()=>check(false,'cancel'),e=>check(e.name==='AbortError','abort'))
  await api('scraper',{}).then(()=>check(false,'timeout'),e=>check(e.message.includes('may have completed'),'write timeout'))
  check(calls===2,'no automatic retries')
- return metrics
+ return metrics+(measure?' / '+hydrationProbe()+' '+JSON.stringify({ua:navigator.userAgent,move:!!Element.prototype.moveBefore,anchor:CSS.supports('anchor-name: --a'),transition:!!nativeTransition,closedBy:'closedBy' in HTMLDialogElement.prototype,popover:!!HTMLElement.prototype.showPopover}):'')
 }
 const read=name=>{
  const source=readFileSync(new URL('../src/'+name,import.meta.url),'utf8')
@@ -341,14 +539,19 @@ const read=name=>{
  return process.env.TEST_FALLBACK?source.replaceAll('anchor(--menu-bar bottom)','unsupported-anchor()'):source
 }
 const dir=mkdtempSync(join(tmpdir(),'motorwatch-test-'))
-const html=read('index.html').replace(/<link [^>]+>/g,'').replace('<script defer src="/app.js"></script>','')
+const html=read('index.html').replace(/<link [^>]+>/g,'').replace('<script type="module" src="/app.js"></script>','')
 const page=html.replace('</head>',()=>`<style>${read('app.css')}</style></head>`).replace('</body>',()=>`<script>
 const report=message=>navigator.sendBeacon('/result',message)
 window.onerror=message=>report('FAIL '+message);
+function extractVehicle(id,document,location){
+${read('details.js')}
+}
+${hydrationProbe}
 ${benchmark}
 ;(${setup})();
-</script><script>${read('app.js')}</script><script>
-(${verify})(${Boolean(process.env.TEST_DARK)},${Boolean(process.env.BENCHMARK)},${Boolean(process.env.TEST_REDUCED)},${Boolean(process.env.TEST_FALLBACK)}).then(metrics=>report('PASS '+metrics),e=>report('FAIL '+e.stack))
+</script><script type="module">
+import '/app.js'
+(${verify})(${Boolean(process.env.TEST_DARK)},${Boolean(process.env.BENCHMARK)},${Boolean(process.env.TEST_REDUCED)},${Boolean(process.env.TEST_FALLBACK)}).then(metrics=>report('PASS '+metrics),e=>report('FAIL '+e.message+' '+e.stack))
 </script></body>`)
 const browser=process.argv[2]||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 let finish
@@ -362,7 +565,11 @@ const server=createServer(async(req,res)=>{
   res.end(readFileSync(new URL(`../src/fonts/${font}/files/${font}-latin-wght-normal.woff2`,import.meta.url)))
  }else if(req.url.startsWith('/photo?')){
   res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store'})
-  setTimeout(()=>res.end('<svg xmlns="http://www.w3.org/2000/svg" width="352" height="264"><rect width="352" height="264"/></svg>'),15)
+  setTimeout(()=>res.end('<svg xmlns="http://www.w3.org/2000/svg" width="352" height="264"><rect width="352" height="264"/></svg>'),req.url.startsWith('/photo?slow=')?350:15)
+ }else if(/^\/(app|ui\/[a-z]+)\.js$/.test(req.url)){
+  const name=req.url.slice(1)
+  res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'})
+  res.end(instrument(name,read(name)).replaceAll('https://trademe.tmcdn.co.nz/photoserver/','/photo?slow='))
  }else if(req.url==='/dashboard'){
   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'})
   res.end(page)
@@ -375,7 +582,9 @@ const server=createServer(async(req,res)=>{
 })
 server.listen(0,'127.0.0.1',()=>{
  const url='http://127.0.0.1:'+server.address().port
- const child=spawn(browser,['--headless=new',...(process.env.TEST_REDUCED?['--force-prefers-reduced-motion']:[]),...(process.env.TEST_DARK?['--force-dark-mode']:[]),'--disable-gpu','--no-first-run','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})
+ const firefox=/firefox/i.test(browser)
+ if(firefox)mkdirSync(join(dir,'profile'))
+ const child=spawn(browser,firefox?['-headless','-no-remote','-profile',join(dir,'profile'),url]:['--headless=new',...(process.env.TEST_REDUCED?['--force-prefers-reduced-motion']:[]),...(process.env.TEST_DARK?['--force-dark-mode']:[]),'--disable-gpu','--no-first-run','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})
  const timeout=setTimeout(()=>finish('Browser test timed out'),15000)
  finish=result=>{
   clearTimeout(timeout)

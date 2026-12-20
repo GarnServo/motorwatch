@@ -95,84 +95,154 @@ pub fn init_store() -> Result<()> {
     load()?;
     Ok(())
 }
-pub fn public() -> Result<V> {
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    Email,
+    Discord,
+    Generic,
+}
+
+impl Channel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Email => "email",
+            Self::Discord => "discord",
+            Self::Generic => "generic",
+        }
+    }
+}
+
+#[derive(Deserialize, Hash, Serialize)]
+struct PublicFields {
+    provider: Option<String>,
+    smtp_host: Option<String>,
+    smtp_port: Option<u16>,
+    starttls: Option<bool>,
+    smtp_user: Option<String>,
+    email_from: Option<String>,
+    email_to: Option<String>,
+}
+
+impl PublicFields {
+    fn smtp_connection(&self) -> (Option<&str>, Option<u16>, Option<bool>, Option<&str>) {
+        (
+            self.smtp_host.as_deref(),
+            self.smtp_port,
+            self.starttls,
+            self.smtp_user.as_deref(),
+        )
+    }
+}
+
+#[derive(Hash, Serialize)]
+struct PublicChannel {
+    enabled: Option<bool>,
+    configured: bool,
+    #[serde(flatten)]
+    fields: PublicFields,
+}
+
+#[derive(Hash, Serialize)]
+pub struct PublicChannels {
+    email: PublicChannel,
+    discord: PublicChannel,
+    generic: PublicChannel,
+}
+
+pub fn public() -> Result<PublicChannels> {
     Ok(public_settings(&load()?))
 }
 
-fn public_settings(data: &V) -> V {
-    let mut result = json!({});
-    for k in CHANNELS {
-        let cfg = &data[k];
-        for field in [
-            "enabled",
-            "provider",
-            "smtp_host",
-            "smtp_port",
-            "starttls",
-            "smtp_user",
-            "email_from",
-            "email_to",
-        ] {
-            result[k][field] = cfg[field].clone();
-        }
-        result[k]["configured"] = json!(cfg["secret"].as_str().is_some_and(|s| !s.is_empty()));
+fn public_channel(data: &V) -> PublicChannel {
+    let text = |field: &str| data[field].as_str().map(str::to_owned);
+    PublicChannel {
+        enabled: data["enabled"].as_bool(),
+        configured: data["secret"].as_str().is_some_and(|s| !s.is_empty()),
+        fields: PublicFields {
+            provider: text("provider"),
+            smtp_host: text("smtp_host"),
+            smtp_port: data["smtp_port"].as_u64().and_then(|n| n.try_into().ok()),
+            starttls: data["starttls"].as_bool(),
+            smtp_user: text("smtp_user"),
+            email_from: text("email_from"),
+            email_to: text("email_to"),
+        },
     }
-    result
+}
+
+fn public_settings(data: &V) -> PublicChannels {
+    PublicChannels {
+        email: public_channel(&data["email"]),
+        discord: public_channel(&data["discord"]),
+        generic: public_channel(&data["generic"]),
+    }
 }
 
 #[test]
-fn public_settings_omit_credentials() {
+fn public_settings_omit_credentials() -> Result<()> {
     let mut data = json!({});
     for k in CHANNELS {
         data[k] = json!({"enabled":true,"secret":"fixture","extra":"fixture"});
     }
-    let view = public_settings(&data);
+    let view = serde_json::to_value(public_settings(&data))?;
     assert!(!view.to_string().contains("fixture"));
     for k in CHANNELS {
         assert_eq!(view[k]["configured"], true);
         assert_eq!(view[k]["enabled"], true);
+        assert!(view[k]["smtp_host"].is_null());
         assert!(view[k].get("secret").is_none());
     }
-    assert_eq!(public_settings(&json!({}))["email"]["configured"], false);
+    let unconfigured = serde_json::to_value(public_settings(&json!({})))?;
+    assert_eq!(unconfigured["email"]["configured"], false);
+    assert!(unconfigured["email"]["enabled"].is_null());
+    Ok(())
 }
-pub fn change(req: &mut tiny_http::Request) -> Result<V> {
-    ensure!(local_run(req.headers()), "Local requests only");
-    let bytes = bounded_body(req.as_reader(), 16384, "Request too large")?;
-    let mut input: V =
-        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("Invalid input"))?;
-    let k = input["channel"].as_str().unwrap_or("").to_owned();
-    ensure!(CHANNELS.contains(&k.as_str()), "Unknown channel");
-    let mut data = load()?;
-    let mut v = input
-        .get_mut("value")
-        .context("Missing channel settings")?
-        .take();
-    if v.is_null() {
-        data[&k] = json!({});
-    } else {
-        ensure!(
-            v.is_object() && v["enabled"].is_boolean(),
-            "Invalid channel"
-        );
-        if v["secret"].as_str().unwrap_or("").is_empty() {
-            if k == "email" {
-                for field in ["smtp_host", "smtp_port", "starttls", "smtp_user"] {
-                    ensure!(
-                        v[field] == data[&k][field],
-                        "Re-enter password when changing SMTP connection"
-                    );
-                }
+
+#[derive(Deserialize)]
+struct Mutation {
+    channel: Channel,
+    // Explicit null removes a connection. An omitted value is invalid.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    value: Option<ChannelValue>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ChannelValue {
+    enabled: bool,
+    #[serde(flatten)]
+    fields: PublicFields,
+    secret: Option<String>,
+}
+
+impl Mutation {
+    fn update(self, data: &mut V) -> Result<()> {
+        let channel = self.channel.label();
+        let Some(mut value) = self.value else {
+            data[channel] = json!({});
+            return Ok(());
+        };
+        if value.secret.as_deref().is_none_or(str::is_empty) {
+            if matches!(self.channel, Channel::Email) {
+                ensure!(
+                    value.fields.smtp_connection()
+                        == public_channel(&data[channel]).fields.smtp_connection(),
+                    "Re-enter password when changing SMTP connection"
+                );
             }
-            v["secret"] = data[&k]["secret"].clone();
+            value.secret = data[channel]["secret"].as_str().map(str::to_owned);
         }
-        let secret = v["secret"].as_str().unwrap_or("");
-        ensure!(!secret.is_empty(), "Enter a password or webhook URL");
-        match k.as_str() {
-            "email" => {
-                for field in ["email_from", "email_to"] {
+        let secret = value
+            .secret
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .context("Enter a password or webhook URL")?;
+        match self.channel {
+            Channel::Email => {
+                for address in [&value.fields.email_from, &value.fields.email_to] {
                     ensure!(
-                        v[field]
-                            .as_str()
+                        address
+                            .as_deref()
                             .unwrap_or("")
                             .parse::<lettre::message::Mailbox>()
                             .is_ok(),
@@ -180,33 +250,76 @@ pub fn change(req: &mut tiny_http::Request) -> Result<V> {
                     );
                 }
                 ensure!(
-                    v["smtp_port"]
-                        .as_u64()
-                        .is_some_and(|n| (1..=65535).contains(&n))
-                        && v["smtp_host"].as_str().is_some_and(|s| !s.is_empty())
-                        && v["smtp_user"].is_string(),
+                    value.fields.smtp_port.is_some_and(|port| port != 0)
+                        && value
+                            .fields
+                            .smtp_host
+                            .as_deref()
+                            .is_some_and(|host| !host.is_empty())
+                        && value.fields.smtp_user.is_some(),
                     "Check SMTP settings"
                 );
             }
-            "discord" => ensure!(
-                secret.starts_with("https://discord.com/api/webhooks/"),
+            Channel::Discord => ensure!(
+                secret.starts_with("https://discord.com/api/webhooks/") && https_webhook(secret),
                 "Use a Discord webhook URL"
             ),
-            _ => ensure!(
-                secret.starts_with("https://")
-                    && secret
-                        .parse::<ureq::http::Uri>()
-                        .ok()
-                        .and_then(|u| u.host().map(str::to_owned))
-                        .is_some(),
-                "Use an HTTPS webhook URL"
-            ),
+            Channel::Generic => ensure!(https_webhook(secret), "Use an HTTPS webhook URL"),
         }
-        data[&k] = v;
+        data[channel] = serde_json::to_value(value)?;
+        Ok(())
     }
-    store(&data)?;
-    public()
 }
+
+fn https_webhook(secret: &str) -> bool {
+    secret.starts_with("https://")
+        && secret
+            .parse::<ureq::http::Uri>()
+            .is_ok_and(|uri| uri.host().is_some())
+}
+
+fn parse_mutation(bytes: &[u8]) -> Result<Mutation> {
+    serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!("Invalid input"))
+}
+
+pub fn change(req: &mut tiny_http::Request) -> Result<PublicChannels> {
+    ensure!(local_run(req.headers()), "Local requests only");
+    let bytes = bounded_body(req.as_reader(), 16384, "Request too large")?;
+    let mutation = parse_mutation(&bytes)?;
+    let mut data = load()?;
+    mutation.update(&mut data)?;
+    store(&data)?;
+    Ok(public_settings(&data))
+}
+
+#[test]
+fn mutations_require_value_and_protect_saved_credentials() -> Result<()> {
+    let mut data = json!({"email":{
+        "enabled":true,"secret":"saved-password","smtp_host":"smtp.example.com","smtp_port":465,
+        "starttls":false,"smtp_user":"from@example.com","email_from":"from@example.com","email_to":"to@example.com"
+    }});
+    let decode = |value: V| parse_mutation(value.to_string().as_bytes());
+    assert!(decode(json!({"channel":"email"})).is_err());
+    let malformed = decode(json!({"channel":"email","value":{"enabled":"saved-password"}}));
+    assert_eq!(malformed.err().unwrap().to_string(), "Invalid input");
+    let mut changed = data["email"].clone();
+    changed["secret"] = json!("");
+    changed["enabled"] = json!(false);
+    decode(json!({"channel":"email","value":changed}))?.update(&mut data)?;
+    assert_eq!(data["email"]["secret"], "saved-password");
+    assert_eq!(data["email"]["enabled"], false);
+    changed["smtp_host"] = json!("smtp.other.example.com");
+    assert!(
+        decode(json!({"channel":"email","value":changed}))?
+            .update(&mut data)
+            .is_err()
+    );
+    assert_eq!(data["email"]["smtp_host"], "smtp.example.com");
+    decode(json!({"channel":"email","value":null}))?.update(&mut data)?;
+    assert_eq!(data["email"], json!({}));
+    Ok(())
+}
+
 // One instance per delivery job. Credentials and connections never outlive the job.
 pub struct Delivery<'a> {
     config: &'a V,

@@ -61,7 +61,66 @@ function batch(mode,n){
 }
 cdp('HeapProfiler.collectGarbage')
 snapshot('baseline')
-if(process.argv.includes('--quick')){
+if(process.argv.includes('--photos')){
+ // Distinct URLs exercise decode and release without contacting a photo CDN.
+ // Generate deterministic textured JPEGs at the production thumbnail dimensions.
+ const init=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
+ ;(async()=>{
+  const canvas=document.createElement('canvas')
+  canvas.width=352;canvas.height=264
+  const ctx=canvas.getContext('2d'),pixels=ctx.createImageData(352,264)
+  let seed=72
+  window.blobs=[]
+  for(let j=0;j<10;j++){
+   for(let i=0;i<pixels.data.length;i+=4){
+    seed=(Math.imul(1664525,seed)+1013904223)>>>0
+    const y=(i/1408)|0,v=(seed>>>25)+y/3
+    pixels.data.set([v,v+j*4,v+40,255],i)
+   }
+   ctx.putImageData(pixels,0,0)
+   blobs.push(await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.76)))
+  }
+  window.urls=[]
+  const original=photo
+  photo=(c,large,first)=>{
+   const url=URL.createObjectURL(blobs[Number(c.listing_id)%10])
+   urls.push(url)
+   return original({...c,photo:'1.jpg'},large,first).replace(/src="[^"]+"/,'src="'+url+'"')
+  }
+  window.photoBatch=async start=>{
+   const timings=[]
+   for(let i=start;i<start+40;i++){
+    const old=urls.splice(0),t=performance.now()
+    page=i;await results()
+    const images=Array.from(document.querySelectorAll('tbody img.thumb'))
+    if(images.length!==10)throw Error('thumbnail count '+images.length)
+    await Promise.all(images.map(img=>img.decode()))
+    if(images.some(img=>img.naturalWidth!==352))throw Error('decode')
+    old.forEach(url=>URL.revokeObjectURL(url))
+    timings.push(performance.now()-t)
+    performance.clearResourceTimings()
+    await new Promise(resolve=>setTimeout(resolve,180))
+   }
+   return timings
+  }
+  done(blobs.map(b=>b.size))
+ })().catch(e=>done(String(e)))`})
+ if(!Array.isArray(init))throw Error(init)
+ console.log('JPEG bytes',init.join(','))
+ const times=[]
+ const batches=Number(process.argv[process.argv.indexOf('--photos')+1])
+ for(let start=1;start<=batches*40;start+=40){
+  const result=req(path+'/execute/async',{args:[start],script:'const done=arguments[1];photoBatch(arguments[0]).then(done).catch(e=>done(String(e)))'})
+  if(!Array.isArray(result))throw Error(result)
+  times.push(...result)
+  cdp('HeapProfiler.collectGarbage')
+  snapshot('photos'+(start+39))
+ }
+ times.sort((a,b)=>a-b)
+ console.log('JPEG pages',times.length,'p50',times[Math.ceil(times.length*.50)-1],'p95',times[Math.ceil(times.length*.95)-1])
+ sleep(15000)
+ snapshot('settled')
+}else if(process.argv.includes('--quick')){
  console.log('PROFILE initial',js("return performance.getEntriesByName('dashboard')[0].duration"))
  batch('full',40)
  batch('dialog',40)
@@ -90,8 +149,8 @@ if(process.argv.includes('--quick')){
   const reference=await api('browse',{...args,dir:-1})
   if(reverse.markets||JSON.stringify(reverse.marketOrder)!==JSON.stringify(reference.markets.map(m=>m.key)))throw Error('chart order')
   const current=await api('deals')
-  const next=await api('deals',{start:50,known:current.revision})
-  if(next.ids||!next.revision)throw Error('preview revision')
+  const next=await api('deals',{start:50})
+  if(next.ids||!next.revision||next.revision!==current.revision||next.total!==current.total)throw Error('preview revision')
   done({burst})
  })().catch(e=>done(String(e)))`})
  if(!outcome.burst)throw Error(String(outcome))
@@ -141,7 +200,7 @@ if(process.argv.includes('--quick')){
 }else if(process.argv.includes('--charts')){
  js('window.drawMarket=market')
  for(const mode of ['normal','noDots','noCharts','normal','noCharts','noDots']){
-  js("market="+({normal:'window.drawMarket',noDots:'rows=>window.drawMarket(rows.map(r=>({...r,bins:[]})))',noCharts:'()=>{}'})[mode])
+  js("document.querySelector('#summary').replaceChildren();delete document.querySelector('#summary').revision;market="+({normal:'window.drawMarket',noDots:'(rows,order)=>window.drawMarket(rows?.map(r=>({...r,bins:[]})),order)',noCharts:'()=>{}'})[mode])
   console.log('PROFILE mode',mode)
   batch('full',100)
  }

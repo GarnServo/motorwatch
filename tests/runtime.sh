@@ -24,6 +24,33 @@ check_response() {
     echo "$route headers passed"
 }
 
+check_assets() {
+    local route etag module
+    exec 3<>/dev/tcp/127.0.0.1/5000
+    printf 'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+    route=$(grep -oE '/assets/[[:xdigit:]]+/app.js' <&3)
+    exec 3>&-
+    exec 3<>/dev/tcp/127.0.0.1/5000
+    printf 'GET %s HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n' "$route" >&3
+    cat <&3 > "$work/asset"
+    exec 3>&-
+    sed '/^\r$/,$d' "$work/asset" | tr -d '\r' > "$work/asset.headers"
+    grep -ixq 'Cache-Control: public, max-age=31536000, immutable' "$work/asset.headers"
+    grep -ixq 'Content-Encoding: gzip' "$work/asset.headers"
+    grep -ixq 'Vary: Accept-Encoding' "$work/asset.headers"
+    sed '1,/^\r$/d' "$work/asset" | gzip -t
+    for module in state api view alerts dialogs filters jobs listings markets navigation settings; do
+        check_response "${route%/*}/ui/$module.js" 'public, max-age=31536000, immutable'
+        grep -iq '^Content-Type: text/javascript' "$work/headers"
+    done
+    etag=$(awk 'tolower($1)=="etag:" {print $2}' "$work/asset.headers")
+    exec 3<>/dev/tcp/127.0.0.1/5000
+    printf 'GET %s HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: %s\r\nConnection: close\r\n\r\n' "$route" "$etag" >&3
+    grep -Eq '^HTTP/[^ ]+ 304 ' <&3
+    exec 3>&-
+    echo 'Versioned gzip and conditional revalidation passed'
+}
+
 check_startup() {
     motors &
     local pid=$!
@@ -34,8 +61,11 @@ check_startup() {
     done
     check_response / no-store
     check_response /api/settings no-store
+    check_response /api/dashboard no-store
     check_response /app.js no-cache
     check_response /app.css no-cache
+    check_response /ui/state.js no-cache
+    check_assets
     test "$(stat -c '%a:%s' "$KEY_DIR/master.key")" = 600:32
     kill "$pid"
     wait "$pid" || test "$?" = 143

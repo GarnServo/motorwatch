@@ -1,13 +1,44 @@
 # Run with PowerShell 7 from the Motorwatch repository root.
 # Requires Docker Desktop with Linux containers. No host data or keys mounted.
 # Default mode reports observations. -Strict fails on premature expiry or missing fields.
-param([switch]$Strict,[switch]$Profile,[switch]$Quick)
+param([switch]$Markets,[switch]$Projection,[switch]$Strict,[switch]$Writes,[switch]$Profile,[switch]$Quick)
 $ErrorActionPreference='Stop'
 $tag="mw-fixtures-"+[guid]::NewGuid().ToString("N")
 $df=Get-Content Dockerfile -Raw
 $tests=@'
 COPY <<'END_SCRAPE' /tmp/scrape_tests
 
+#[test]
+fn audit_listing_writes()->Result<()>{
+    let file=std::env::temp_dir().join("writes.db");
+    let mut c=Connection::open(&file)?;
+    init(&c)?;
+    c.execute_batch("PRAGMA wal_autocheckpoint=0;")?;
+    for pass in 0..9 {
+        if pass==7 {
+            assert!(!deals::write_probe_matches(&c)?.is_empty());
+            assert_eq!(c.query_row("SELECT count(*) FROM alert_results",[],|r|r.get::<_,i64>(0))?,1);
+        }
+        if pass>0 {c.execute_batch("UPDATE listings SET last_seen='yesterday',is_new=0")?;}
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        let changed=[5000,0,1,50,500,1250,5000,0,5000][pass];
+        let cars=(1..=5000).map(|i|(i.to_string(),json!({"title":"Example","make":"bmw","model":format!("model{}",i%20),"year":2020,"price":10000+i+if pass==7 { 6 } else if pass>1 && i<=changed { pass as i32 } else { 0 },"km":1000,"kind":"classifieds","url":"link"}))).collect();
+        let before=c.total_changes();
+        let start=std::time::Instant::now();
+        save(&mut c,cars,&[])?;
+        let elapsed=start.elapsed();
+        let bytes=std::fs::metadata(file.with_extension("db-wal"))?.len();
+        eprintln!("WRITES pass={pass} changed={changed}/5000 ({:.2}%) elapsed={elapsed:?} changes={} wal={bytes}",changed as f64/50.,c.total_changes()-before);
+        let (n,price):(i64,i64)=c.query_row("SELECT count(*),min(price) FROM listings WHERE last_seen<>'yesterday'",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        assert_eq!((n,price),(5000,10001+[0,0,1,3,4,5,6,6,8][pass]));
+        if pass==8 {
+            let patched=deals::write_probe_matches(&c)?;
+            c.execute("DELETE FROM alert_results",[])?;
+            assert_eq!(patched,deals::write_probe_matches(&c)?);
+        }
+    }
+    Ok(())
+}
 #[test]
 fn audit_local_navigation() -> Result<()> {
     use std::time::Instant;
@@ -129,6 +160,12 @@ fn audit_relisting()->Result<()> {
 END_SCRAPE
 COPY <<'END_DEALS' /tmp/deal_tests
 
+pub(super) fn write_probe_matches(c:&Connection)->Result<Vec<V>> {
+    let cfg=json!({"generic":{"enabled":true}});
+    queue(c,vec![Filter{min_discount:Some(10.),..Default::default()}],&[],&Default::default(),&cfg)?
+        .iter().map(|item| Ok(serde_json::to_value(item.review())?)).collect()
+}
+
 #[test]
 fn audit_markets() -> Result<()> {
     use std::time::Instant;
@@ -155,6 +192,10 @@ fn audit_markets() -> Result<()> {
         let t=Instant::now();
         let items=queue(&c,vec![Filter{min_discount:Some(10.),..Default::default()}],&[],&Default::default(),&cfg)?;
         eprintln!("AUDIT queue n=100000 older90pct={age} items={} elapsed={:?}",items.len(),t.elapsed());
+        let repeat=Instant::now();
+        let cached=queue(&c,vec![Filter{min_discount:Some(10.),..Default::default()}],&[],&Default::default(),&cfg)?;
+        eprintln!("AUDIT persisted n=100000 older90pct={age} elapsed={:?}",repeat.elapsed());
+        assert!(items.iter().map(Item::id).eq(cached.iter().map(Item::id)));
     }
     Ok(())
 }
@@ -180,8 +221,8 @@ fn audit_delivery() -> Result<()> {
         let c=Connection::open_in_memory()?;
         init(&c)?;
         let items:Vec<_>=(1..=n).map(|i|Item{
-            deal:Deal{id:i.to_string(),alert:alert::Alert::sample()},rules:vec!["cars".into()],
-            channels:vec!["email","discord","generic"],comparisons:["email","discord","generic"].into_iter().map(|k|(k,(88250.,2))).collect()
+            expires:i64::MAX,deal:Deal{market:Default::default(),scraped:0,id:i.to_string(),alert:alert::Alert::sample()},rules:vec!["cars".into()],
+            channels:vec!["email","discord","generic"],overrides:vec![]
         }).collect();
         let all=Instant::now();
         let mut sent=Duration::ZERO;
@@ -232,12 +273,14 @@ RUN --mount=type=cache,id=motorwatch-fixture-tests,target=/work/target --mount=t
 set -eu
 cat /tmp/scrape_tests >> src/scrape.rs
 cat /tmp/deal_tests >> src/deals.rs
+cat /tmp/projection_tests >> src/browse.rs
 sed -i '/fn post(\&self, url: \&str, data: V) -> Result<V> {/a\        let mut data=data; if url.ends_with("/url") {let dest=data["url"].as_str().unwrap().replace("https://www.trademe.co.nz","http://127.0.0.1:18963");data["url"]=json!(dest);}' src/scrape.rs
 touch src/main.rs && cargo test --release --locked --no-run 2>/tmp/log || { cat /tmp/log; exit 1; }
 cat /tmp/log
 cp "$(sed -n 's/^.*(\(target\/release\/.*\/motors-[a-f0-9]*\))$/\1/p' /tmp/log)" /audit
 END_BUILD
 '@
+$tests="COPY <<'END_PROJECTION' /tmp/projection_tests`n"+(Get-Content "$PSScriptRoot/ProjectionProfile.rs" -Raw)+"`nEND_PROJECTION`n"+$tests
 if($Quick){
     $tests=$tests.Replace('(50000,100),(100000,100)','(25000,100)').Replace('queue n=100000','queue n=25000').Replace('131072','8192').Replace('131073','8193')
 }
@@ -246,6 +289,25 @@ $df=$df.Substring(0,$df.IndexOf('RUN --mount'))+$tests+[char]10+$df.Substring($d
 $df | docker build --progress plain -t $tag -f - .
 if($LASTEXITCODE){throw 'Fixture build failed'}
 try {
+    if ($Projection){
+        docker run --rm --init --network none $tag --test-threads=1 --nocapture audit_projection
+        if($LASTEXITCODE){throw 'Projection probe failed'}
+        return
+    }
+    if ($Markets){
+        docker run --rm --init --network none $tag --test-threads=1 --nocapture audit_markets
+        if($LASTEXITCODE){throw 'Market probe failed'}
+        return
+    }
+    if ($Writes){
+        # Fresh containers keep WAL history and insertion order independent.
+        foreach ($sample in 1..5) {
+            Write-Output "WRITE SAMPLE $sample"
+            docker run --rm --init --network none $tag --test-threads=1 --nocapture audit_listing_writes
+            if($LASTEXITCODE){throw 'Write probe failed'}
+        }
+        return
+    }
     if ($Profile){
         $runner=@'
 set -eu

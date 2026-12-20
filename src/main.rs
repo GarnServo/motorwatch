@@ -1,26 +1,12 @@
 use anyhow::{Context, Result, ensure};
 use chrono::{Local, Timelike};
 use rusqlite::{Connection, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as V, json};
 use std::{env, fs, path::PathBuf, sync::Mutex, thread, time::Duration};
 mod alert;
 mod browse;
 mod deals;
-fn listing(row: &rusqlite::Row<'_>) -> Result<V> {
-    let mut v = json!({});
-    for (i, col) in row.as_ref().column_names().into_iter().enumerate() {
-        use rusqlite::types::ValueRef::*;
-        v[col] = match row.get_ref(i)? {
-            Text(s) if col == "specs" => serde_json::from_slice(s).unwrap_or(V::Null),
-            Text(s) => V::String(std::str::from_utf8(s)?.to_owned()),
-            Integer(n) => json!(n),
-            Real(n) => json!(n),
-            _ => V::Null,
-        };
-    }
-    Ok(v)
-}
 mod email;
 mod filters;
 mod notify;
@@ -39,7 +25,7 @@ fn config(name: &str) -> Result<V> {
         Err(e) => Err(e.into()),
     }
 }
-#[derive(Clone, Default, Deserialize, Debug)]
+#[derive(Clone, Default, Deserialize, serde::Serialize, Debug)]
 #[serde(default)]
 struct Filter {
     name: String,
@@ -80,11 +66,43 @@ fn db() -> Result<Connection> {
     c.busy_timeout(Duration::from_secs(5))?;
     Ok(c)
 }
+const LISTING_FIELDS: [&str; 18] = [
+    "listing_id",
+    "make",
+    "model",
+    "listed_as",
+    "title",
+    "price",
+    "kilometres",
+    "year",
+    "region_id",
+    "url",
+    "photo",
+    "location",
+    "fuel",
+    "engine",
+    "specs",
+    "date_scraped",
+    "expired_at",
+    "relisted_as",
+];
+fn listing_event(action: &str) -> String {
+    if action == "UPDATE" {
+        format!("UPDATE OF {}", LISTING_FIELDS.join(","))
+    } else {
+        action.to_owned()
+    }
+}
+fn listing_changes() -> String {
+    LISTING_FIELDS
+        .map(|field| format!("OLD.{field} IS NOT NEW.{field}"))
+        .join(" OR ")
+}
+
 fn init(c: &Connection) -> Result<()> {
     c.execute_batch("PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS listings(listing_id TEXT PRIMARY KEY,title TEXT,price INTEGER,kilometres INTEGER,year INTEGER,make TEXT,model TEXT,url TEXT,date_scraped TEXT,is_new INTEGER DEFAULT 1);
  CREATE INDEX IF NOT EXISTS by_date ON listings(date_scraped DESC,listing_id);
- CREATE INDEX IF NOT EXISTS market ON listings(make COLLATE NOCASE,model COLLATE NOCASE,year);
  CREATE TABLE IF NOT EXISTS sent(filter TEXT,id TEXT,price INTEGER,PRIMARY KEY(filter,id,price));
  CREATE INDEX IF NOT EXISTS sent_by_id ON sent(id);
  CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,job TEXT,started TEXT,result TEXT,slot TEXT UNIQUE);")?;
@@ -119,59 +137,92 @@ fn init(c: &Connection) -> Result<()> {
     );
     INSERT OR IGNORE INTO cache_revisions VALUES(1,0,0);",
     )?;
-    for table in ["listings", "sent"] {
-        for action in ["INSERT", "UPDATE", "DELETE"] {
-            c.execute_batch(&format!(
-                "CREATE TRIGGER IF NOT EXISTS revision_{table}_{action}
-             AFTER {action} ON {table} BEGIN
-             UPDATE cache_revisions SET {table}={table}+1 WHERE id=1; END;"
-            ))?;
-        }
+    deals::materialized::init(c)?;
+    browse::init_changes(c)?;
+    for action in ["INSERT", "UPDATE", "DELETE"] {
+        c.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS revision_sent_{action}
+             AFTER {action} ON sent BEGIN
+             UPDATE cache_revisions SET sent=sent+1 WHERE id=1; END;"
+        ))?;
     }
     Ok(())
 }
-fn run(job: &str, names: &[String]) -> Result<String> {
-    if let Some(k) = job.strip_prefix("test-") {
-        return notify::test(k);
+#[derive(Clone, Copy)]
+enum JobKind {
+    Scraper,
+    Mailer,
+    Test(notify::Channel),
+}
+
+impl JobKind {
+    fn from_route(route: &str) -> Option<Self> {
+        use notify::Channel;
+        Some(match route {
+            "/api/scraper" => Self::Scraper,
+            "/api/mailer" => Self::Mailer,
+            "/api/test-email" => Self::Test(Channel::Email),
+            "/api/test-discord" => Self::Test(Channel::Discord),
+            "/api/test-generic" => Self::Test(Channel::Generic),
+            _ => return None,
+        })
     }
-    let s = job == "scraper";
-    let cfg = config(settings::file(if s { "searches" } else { "alerts" })?)?;
-    let mut filters: Vec<Filter> = serde_json::from_value(if s {
-        cfg["filter_sets"].clone()
-    } else {
-        cfg.clone()
-    })
-    .context("Check filter configuration")?;
-    filters.retain(|f| names.is_empty() || names.contains(&f.name));
-    ensure!(!filters.is_empty(), "No matching filters configured");
-    let mut c = db()?;
-    if s {
-        scrape::collect(&mut c, filters, cfg["max_pages"].as_u64().unwrap_or(10))
-    } else {
-        deals::notify(&c, filters)
+
+    fn label(self) -> &'static str {
+        use notify::Channel;
+        match self {
+            Self::Scraper => "scraper",
+            Self::Mailer => "mailer",
+            Self::Test(Channel::Email) => "test-email",
+            Self::Test(Channel::Discord) => "test-discord",
+            Self::Test(Channel::Generic) => "test-generic",
+        }
+    }
+
+    fn progress(self) -> &'static str {
+        match self {
+            Self::Scraper => "Starting Chromium…",
+            Self::Mailer => "Checking alert rules…",
+            Self::Test(_) => "Sending test notification…",
+        }
+    }
+}
+
+fn run(job: JobKind, names: &[String]) -> Result<String> {
+    match job {
+        JobKind::Scraper => {
+            let cfg = config(settings::file("searches")?)?;
+            let mut filters: Vec<Filter> = serde_json::from_value(cfg["filter_sets"].clone())
+                .context("Check filter configuration")?;
+            filters.retain(|f| names.is_empty() || names.contains(&f.name));
+            ensure!(!filters.is_empty(), "No matching filters configured");
+            scrape::collect(&mut db()?, filters, cfg["max_pages"].as_u64().unwrap_or(10))
+        }
+        JobKind::Mailer => deals::notify(&db()?, names),
+        JobKind::Test(channel) => notify::test(channel.label()),
     }
 }
 use std::sync::atomic::{AtomicI64, Ordering};
 static LAST_RUN: AtomicI64 = AtomicI64::new(0);
 static BUSY: Mutex<bool> = Mutex::new(false);
-fn start(job: &'static str, names: Vec<String>, slot: Option<String>) -> Result<V> {
+#[derive(Serialize)]
+struct StartedRun {
+    id: i64,
+}
+
+fn start(job: JobKind, names: Vec<String>, slot: Option<String>) -> Result<Option<StartedRun>> {
     let mut busy = BUSY.lock().unwrap();
     ensure!(!*busy, "Another job is running");
     let c = db()?;
     if c.execute(
         "INSERT OR IGNORE INTO runs(job,started,result,slot) VALUES(?,?,'running',?)",
-        params![job, Local::now().to_rfc3339(), slot],
+        params![job.label(), Local::now().to_rfc3339(), slot],
     )? == 0
     {
-        return Ok(V::Null);
+        return Ok(None);
     }
     let id = c.last_insert_rowid();
-    *PROGRESS.lock().unwrap() = match job {
-        "scraper" => "Starting Chromium…",
-        "mailer" => "Checking alert rules…",
-        _ => "Sending test notification…",
-    }
-    .into();
+    *PROGRESS.lock().unwrap() = job.progress().into();
     LAST_RUN.store(id, Ordering::Relaxed);
     *busy = true;
     thread::spawn(move || {
@@ -180,13 +231,13 @@ fn start(job: &'static str, names: Vec<String>, slot: Option<String>) -> Result<
             Ok(Err(e)) => format!("Error: {e:#}"),
             Err(_) => "Worker failed".into(),
         };
-        eprintln!("{job}: {result}");
+        eprintln!("{}: {result}", job.label());
         if let Err(e) = c.execute("UPDATE runs SET result=? WHERE id=?", params![result, id]) {
             eprintln!("{e}")
         }
         *BUSY.lock().unwrap() = false;
     });
-    Ok(json!({"id":id}))
+    Ok(Some(StartedRun { id }))
 }
 fn local_run(headers: &[tiny_http::Header]) -> bool {
     headers
@@ -237,7 +288,7 @@ impl Reader {
     }
 }
 
-fn listing_page(q: &str) -> Result<(u32, u32)> {
+fn run_offset(q: &str) -> Result<u32> {
     let mut offset = 0;
     let mut limit = 100;
     for param in q.split('&') {
@@ -249,20 +300,110 @@ fn listing_page(q: &str) -> Result<(u32, u32)> {
         }
     }
     ensure!((1..=1000).contains(&limit), "Invalid page size");
-    Ok((offset, limit))
+    Ok(offset)
 }
 
 #[test]
 fn bounded_pages() {
-    assert_eq!(listing_page("").unwrap(), (0, 100));
-    assert_eq!(listing_page("offset=100").unwrap(), (100, 100));
-    assert_eq!(
-        listing_page("offset=2000&limit=1000").unwrap(),
-        (2000, 1000)
-    );
+    assert_eq!(run_offset("").unwrap(), 0);
+    assert_eq!(run_offset("offset=100").unwrap(), 100);
+    assert_eq!(run_offset("offset=2000&limit=1000").unwrap(), 2000);
     for q in ["limit=0", "limit=1001", "offset=-1"] {
-        assert!(listing_page(q).is_err())
+        assert!(run_offset(q).is_err())
     }
+}
+
+#[derive(Serialize)]
+struct Run {
+    id: i64,
+    job: Option<String>,
+    started: Option<String>,
+    result: Option<String>,
+    slot: Option<String>,
+}
+
+fn runs(c: &Connection, offset: u32) -> Result<Vec<Run>> {
+    let mut stmt = c.prepare_cached(
+        "SELECT id,job,started,result,slot FROM runs ORDER BY id DESC LIMIT 20 OFFSET ?",
+    )?;
+    let rows = stmt.query_map([offset], |row| {
+        Ok(Run {
+            id: row.get(0)?,
+            job: row.get(1)?,
+            started: row.get(2)?,
+            result: row.get(3)?,
+            slot: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[test]
+fn run_history_keeps_order_page_size_and_wire_fields() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    c.execute_batch(
+        "CREATE TABLE runs(id INTEGER PRIMARY KEY, job TEXT, started TEXT, result TEXT, slot TEXT);",
+    )?;
+    for id in 1..=22 {
+        c.execute(
+            "INSERT INTO runs VALUES(?, 'scraper', '2026-01-01', 'done', NULL)",
+            [id],
+        )?;
+    }
+    let history = runs(&c, 1)?;
+    assert_eq!(history.len(), 20);
+    assert_eq!(history[0].id, 21);
+    assert_eq!(history[19].id, 2);
+    assert_eq!(
+        serde_json::to_value(&history[0])?,
+        json!({
+            "id":21,"job":"scraper","started":"2026-01-01","result":"done","slot":null
+        })
+    );
+    let unchanged = Dashboard {
+        runs: history,
+        revision: "7".into(),
+        settings: None,
+        channels: None,
+    };
+    let wire = serde_json::to_value(unchanged)?;
+    assert_eq!(wire["revision"], "7");
+    assert!(wire.get("settings").is_none());
+    assert!(wire.get("channels").is_none());
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Health {
+    queue: schedule::Backlog,
+    busy: bool,
+    last: i64,
+    progress: String,
+}
+
+#[derive(Serialize)]
+struct Dashboard {
+    runs: Vec<Run>,
+    revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings: Option<settings::Settings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channels: Option<notify::PublicChannels>,
+}
+
+fn dashboard(c: &Connection, known: &str) -> Result<Dashboard> {
+    let runs = runs(c, 0)?;
+    let _guard = CONFIG.read().unwrap();
+    let settings = settings::load()?;
+    let channels = notify::public()?;
+    let revision = browse::fingerprint((&settings, &channels)).to_string();
+    let changed = known != revision;
+    Ok(Dashboard {
+        runs,
+        revision,
+        settings: changed.then_some(settings),
+        channels: changed.then_some(channels),
+    })
 }
 
 fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
@@ -280,114 +421,92 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
         let _guard = CONFIG.write().unwrap();
         let value = notify::change(req)?;
         browse::EPOCH.fetch_add(1, Ordering::Release);
-        return Ok(value.to_string());
+        return Ok(serde_json::to_string(&value)?);
     }
     if req.url() == "/api/settings" {
-        return Ok(match req.method().as_str() {
+        let value = match req.method().as_str() {
             "POST" => {
                 let _guard = CONFIG.write().unwrap();
                 let value = settings::save(req)?;
                 browse::EPOCH.fetch_add(1, Ordering::Release);
-                Ok(value)
+                value
             }
-            "GET" => settings::load(),
+            "GET" => {
+                let _guard = CONFIG.read().unwrap();
+                settings::load()?
+            }
             _ => anyhow::bail!("Invalid method"),
-        }?
-        .to_string());
+        };
+        return Ok(serde_json::to_string(&value)?);
     }
     let (route, q) = req.url().split_once('?').unwrap_or((req.url(), ""));
-    let value = match (req.method().as_str(), route) {
-        ("GET", "/api/channels") => notify::public(),
+    match (req.method().as_str(), route) {
+        ("GET", "/api/dashboard") => Ok(serde_json::to_string(&dashboard(
+            reader.get()?,
+            q.strip_prefix("known=").unwrap_or(""),
+        )?)?),
+        ("GET", "/api/channels") => {
+            let _guard = CONFIG.read().unwrap();
+            Ok(serde_json::to_string(&notify::public()?)?)
+        }
         ("GET", "/api/deals" | "/api/options")
         | ("POST", "/api/point" | "/api/browse" | "/api/vehicle" | "/api/deals") => {
             let route = route.to_owned();
-            let args = if req.method().as_str() == "POST" {
+            let body = if req.method().as_str() == "POST" {
                 ensure!(local_run(req.headers()), "Missing X-Local-Run");
-                serde_json::from_slice(&bounded_body(req.as_reader(), 8 << 20, "Query too large")?)?
+                Some(bounded_body(req.as_reader(), 8 << 20, "Query too large")?)
             } else {
-                json!({})
+                None
             };
-            ensure!(args.is_object(), "Expected query");
+            let query = browse::ReadQuery::parse(
+                &route,
+                body.as_deref().map_or(b"{}".as_slice(), Vec::as_slice),
+            )?;
             reader.get()?;
             let db = reader.0.as_ref().unwrap();
-            if route == "/api/deals" {
-                return reader.1.read(db, &route, args);
+            if query.is_review() {
+                // The isolated review worker can publish derived matches after its read snapshot.
+                db.pragma_update(None, "query_only", false)?;
+                return reader.1.read_query(db, query);
             }
             let tx = db.unchecked_transaction()?;
-            return reader.1.read(&tx, &route, args);
+            reader.1.read_query(&tx, query)
         }
-        ("GET", "/api/health") => Ok(
-            json!({"queue":schedule::backlog(),"busy":*BUSY.lock().unwrap(),"last":LAST_RUN.load(Ordering::Relaxed),"progress":*PROGRESS.lock().unwrap()}),
-        ),
-        ("GET", "/api/runs") | ("GET", "/api/listings") => {
-            let c = reader.get()?;
-            let listings = route.ends_with("listings");
-            let (offset, limit) = listing_page(q)?;
-            let sql = if listings {
-                "SELECT * FROM listings ORDER BY date_scraped DESC,listing_id LIMIT ?2 OFFSET ?1"
-            } else {
-                "SELECT * FROM runs ORDER BY id DESC LIMIT ?2 OFFSET ?1"
-            };
-            let mut st = c.prepare_cached(sql)?;
-
-            let mut rows = st.query([offset, if listings { limit } else { 20 }])?;
-            // Serialize each row before advancing. Large pages retain only the wire bytes.
-            let mut out = Vec::new();
-            out.push(b'[');
-            let searches = if listings {
-                filters::searches()?
-            } else {
-                Vec::new()
-            };
-            while let Some(row) = rows.next()? {
-                let mut v = listing(row)?;
-                if listings {
-                    let attrs =
-                        filters::attributes(&v["specs"], v["fuel"].as_str(), v["engine"].as_str());
-                    v["tracked"] = json!(filters::tracked(
-                        &searches,
-                        v["make"].as_str().unwrap_or(""),
-                        v["model"].as_str().unwrap_or(""),
-                        &attrs
-                    ));
-                    v["attributes"] = json!(attrs);
-                }
-                if out.len() > 1 {
-                    out.push(b',')
-                }
-                serde_json::to_writer(&mut out, &v)?;
-            }
-            out.push(b']');
-            return Ok(String::from_utf8(out)?);
-        }
-        (
-            "POST",
-            "/api/scraper" | "/api/mailer" | "/api/test-email" | "/api/test-discord"
-            | "/api/test-generic",
-        ) => {
+        ("GET", "/api/health") => Ok(serde_json::to_string(&Health {
+            queue: schedule::backlog(),
+            busy: *BUSY.lock().unwrap(),
+            last: LAST_RUN.load(Ordering::Relaxed),
+            progress: PROGRESS.lock().unwrap().clone(),
+        })?),
+        ("GET", "/api/runs") => Ok(serde_json::to_string(&runs(
+            reader.get()?,
+            run_offset(q)?,
+        )?)?),
+        ("POST", _) => {
+            let job = JobKind::from_route(route).context("Unknown endpoint")?;
             ensure!(local_run(req.headers()), "Missing X-Local-Run");
-            start(
-                if route == "/api/test-email" {
-                    "test-email"
-                } else if route == "/api/test-discord" {
-                    "test-discord"
-                } else if route == "/api/test-generic" {
-                    "test-generic"
-                } else if route.ends_with("mailer") {
-                    "mailer"
-                } else {
-                    "scraper"
-                },
-                vec![],
-                None,
-            )
+            Ok(serde_json::to_string(&start(job, Vec::new(), None)?)?)
         }
         _ => anyhow::bail!("Unknown endpoint"),
-    }?;
-    Ok(value.to_string())
+    }
 }
+
 fn nosniff() -> tiny_http::Header {
     "X-Content-Type-Options: nosniff".parse().unwrap()
+}
+
+fn browse_sequence(req: &tiny_http::Request) -> Option<(&str, u64)> {
+    if req.url() != "/api/browse" {
+        return None;
+    }
+    let (client, seq) = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("X-Browse-Sequence"))?
+        .value
+        .as_str()
+        .rsplit_once(':')?;
+    Some((client, seq.parse().ok()?))
 }
 
 fn main() -> Result<()> {
@@ -417,14 +536,32 @@ fn main() -> Result<()> {
     drop(c);
     thread::spawn(schedule::worker);
     let queue = || {
-        let (tx, rx) = std::sync::mpsc::sync_channel(16);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Queued>(16);
         thread::spawn(move || {
             let mut reader = Reader::default();
             while let Ok(first) = rx.recv() {
-                for req in std::iter::once(first).chain(std::iter::from_fn(|| {
-                    rx.recv_timeout(Duration::from_secs(120)).ok()
-                })) {
-                    respond(req, &mut reader);
+                let mut first = first;
+                loop {
+                    // Bound each drain so a busy tab cannot starve other clients.
+                    let batch: Vec<_> = std::iter::once(first)
+                        .chain(rx.try_iter().take(15))
+                        .collect();
+                    let mut latest = std::collections::HashMap::new();
+                    for (client, seq) in batch.iter().filter_map(|(req, _)| browse_sequence(req)) {
+                        let n = latest.entry(client.to_owned()).or_insert(seq);
+                        *n = seq.max(*n);
+                    }
+                    for (req, queued) in batch {
+                        if browse_sequence(&req).is_some_and(|(id, n)| n < latest[id]) {
+                            let _ = req.respond(tiny_http::Response::empty(204));
+                        } else {
+                            respond(req, &mut reader, Some(queued.elapsed()));
+                        }
+                    }
+                    let Ok(next) = rx.recv_timeout(Duration::from_secs(120)) else {
+                        break;
+                    };
+                    first = next;
                 }
                 reader = Reader::default();
             }
@@ -443,21 +580,35 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-type Queue = std::sync::mpsc::SyncSender<tiny_http::Request>;
+type Queued = (tiny_http::Request, std::time::Instant);
+type Queue = std::sync::mpsc::SyncSender<Queued>;
+fn gzip(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(bytes)?;
+    encoder.finish()
+}
+fn accepts_gzip(req: &tiny_http::Request) -> bool {
+    req.headers()
+        .iter()
+        .filter(|h| h.field.equiv("Accept-Encoding"))
+        .any(|h| {
+            h.value.as_str().split(',').any(|entry| {
+                let mut parts = entry.split(';').map(str::trim);
+                parts.next().is_some_and(|s| s.eq_ignore_ascii_case("gzip"))
+                    && parts.all(|p| {
+                        p.strip_prefix("q=")
+                            .and_then(|v| v.parse::<f32>().ok())
+                            .is_some_and(|v| v > 0. && v <= 1.)
+                    })
+            })
+        })
+}
+mod assets;
+
 fn serve(server: &tiny_http::Server, browse: &Queue, preview: &Queue) {
     let mut reader = Reader::default();
-    let js = include_str!("app.js");
-    let css = include_str!("app.css");
-    let tag = |s: &str| {
-        format!(
-            "\"{:x}\"",
-            std::hash::BuildHasher::hash_one(
-                &std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(),
-                s
-            )
-        )
-    };
-    let tags = [tag(js), tag(css)];
+    let html = &assets::SITE.html;
     for req in server.incoming_requests() {
         let lane = match req.url().split('?').next().unwrap() {
             "/api/point" | "/api/browse" | "/api/options" | "/api/vehicle" => Some(browse),
@@ -466,9 +617,9 @@ fn serve(server: &tiny_http::Server, browse: &Queue, preview: &Queue) {
         };
         if let Some(lane) = lane {
             if let Err(
-                std::sync::mpsc::TrySendError::Full(r)
-                | std::sync::mpsc::TrySendError::Disconnected(r),
-            ) = lane.try_send(req)
+                std::sync::mpsc::TrySendError::Full((r, _))
+                | std::sync::mpsc::TrySendError::Disconnected((r, _)),
+            ) = lane.try_send((req, std::time::Instant::now()))
             {
                 let _ = r.respond(
                     tiny_http::Response::from_string(
@@ -477,6 +628,28 @@ fn serve(server: &tiny_http::Server, browse: &Queue, preview: &Queue) {
                     .with_status_code(503),
                 );
             }
+            continue;
+        }
+        if req.url() == "/" {
+            let _ = req.respond(
+                tiny_http::Response::from_data(html.as_bytes())
+                    .with_header(nosniff())
+                    .with_header(
+                        "Content-Type: text/html; charset=utf-8"
+                            .parse::<tiny_http::Header>()
+                            .unwrap(),
+                    )
+                    .with_header(
+                        "Cache-Control: no-store"
+                            .parse::<tiny_http::Header>()
+                            .unwrap(),
+                    )
+                    .with_header(
+                        "X-Frame-Options: DENY"
+                            .parse::<tiny_http::Header>()
+                            .unwrap(),
+                    ),
+            );
             continue;
         }
         let font: Option<&[u8]> = match req.url() {
@@ -505,44 +678,61 @@ fn serve(server: &tiny_http::Server, browse: &Queue, preview: &Queue) {
             );
             continue;
         }
-        let asset = match req.url() {
-            "/app.js" => Some(("text/javascript", js, &tags[0])),
-            "/app.css" => Some(("text/css", css, &tags[1])),
-            _ => None,
-        };
-        if let Some((mime, body, etag)) = asset {
+        if let Some((asset, immutable)) = assets::SITE.lookup(req.url()) {
+            let compressed = accepts_gzip(&req);
+            let etag = &asset.etag;
+            let mime = asset.mime;
             let unchanged = req
                 .headers()
                 .iter()
-                .any(|h| h.field.equiv("If-None-Match") && h.value.as_str() == etag);
-            let bytes = if unchanged { &[][..] } else { body.as_bytes() };
+                .any(|h| h.field.equiv("If-None-Match") && h.value.as_str() == etag.as_str());
+            let bytes = if unchanged {
+                &[][..]
+            } else if compressed {
+                &asset.compressed[..]
+            } else {
+                asset.body.as_bytes()
+            };
             let _ = req.respond(tiny_http::Response::new(
                 tiny_http::StatusCode(if unchanged { 304 } else { 200 }),
-                vec![
-                    nosniff(),
-                    tiny_http::Header::from_bytes("ETag", etag.as_bytes()).unwrap(),
-                    tiny_http::Header::from_bytes("Content-Type", format!("{mime}; charset=utf-8"))
+                {
+                    let mut headers = vec![
+                        nosniff(),
+                        "Vary: Accept-Encoding".parse().unwrap(),
+                        tiny_http::Header::from_bytes("ETag", etag.as_bytes()).unwrap(),
+                        tiny_http::Header::from_bytes(
+                            "Content-Type",
+                            format!("{mime}; charset=utf-8"),
+                        )
                         .unwrap(),
-                    "Cache-Control: no-cache"
+                        (if immutable {
+                            "Cache-Control: public, max-age=31536000, immutable"
+                        } else {
+                            "Cache-Control: no-cache"
+                        })
                         .parse::<tiny_http::Header>()
                         .unwrap(),
-                    "X-Frame-Options: DENY"
-                        .parse::<tiny_http::Header>()
-                        .unwrap(),
-                ],
+                        "X-Frame-Options: DENY"
+                            .parse::<tiny_http::Header>()
+                            .unwrap(),
+                    ];
+                    if compressed {
+                        headers.push("Content-Encoding: gzip".parse().unwrap());
+                    }
+                    headers
+                },
                 bytes,
                 Some(bytes.len()),
                 None,
             ));
             continue;
         }
-        respond(req, &mut reader);
+        respond(req, &mut reader, None);
     }
 }
-fn respond(mut req: tiny_http::Request, reader: &mut Reader) {
-    let (code, mime, body) = if req.url() == "/" {
-        (200, "text/html", include_str!("index.html").to_owned())
-    } else {
+fn respond(mut req: tiny_http::Request, reader: &mut Reader, wait: Option<Duration>) {
+    let started = std::time::Instant::now();
+    let (code, mime, body) = {
         let result = api(&mut req, reader);
         let (code, v) = match result {
             Ok(v) => (200, v),
@@ -550,8 +740,44 @@ fn respond(mut req: tiny_http::Request, reader: &mut Reader) {
         };
         (code, "application/json", v)
     };
+    let compressed = code == 200
+        && body.len() >= 2048
+        && matches!(
+            req.url().split('?').next(),
+            Some("/api/browse" | "/api/deals" | "/api/point" | "/api/options")
+        )
+        && accepts_gzip(&req);
+    let response = if let Some(bytes) = compressed
+        .then(|| gzip(body.as_bytes()).ok())
+        .flatten()
+        .filter(|v| v.len() < body.len())
+    {
+        tiny_http::Response::from_data(bytes).with_header(
+            "Content-Encoding: gzip"
+                .parse::<tiny_http::Header>()
+                .unwrap(),
+        )
+    } else {
+        tiny_http::Response::from_data(body.into_bytes())
+    };
+    let response = if let Some(wait) = wait {
+        let ms = |duration: Duration| duration.as_secs_f64() * 1000.;
+        let timing = format!(
+            "Server-Timing: queue;dur={:.2}, worker;dur={:.2}",
+            ms(wait),
+            ms(started.elapsed())
+        );
+        response.with_header(timing.parse::<tiny_http::Header>().unwrap())
+    } else {
+        response
+    };
     let _ = req.respond(
-        tiny_http::Response::from_string(body)
+        response
+            .with_header(
+                "Vary: Accept-Encoding"
+                    .parse::<tiny_http::Header>()
+                    .unwrap(),
+            )
             .with_header(nosniff())
             .with_status_code(code)
             .with_header(

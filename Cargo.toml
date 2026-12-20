@@ -6,6 +6,7 @@ edition="2024"
 [dependencies]
 socket2="0.6"
 memchr="2"
+flate2="1"
 ring="0.17"
 zeroize="1"
 anyhow="1"
@@ -22,3 +23,7 @@ strip=true
 opt-level="s"
 lto="thin"
 codegen-units=1
+
+# Optimise application hot loops for speed while keeping dependencies compact.
+[profile.release.package.motors]
+opt-level=3

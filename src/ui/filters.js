@@ -1,0 +1,46 @@
+import { appState, listingState } from './state.js'
+import { api } from './api.js'
+import { esc, modelLabel, numericOrder } from './view.js'
+
+async function loadOptions(){
+ if(listingState.filterChoices)return listingState.filterChoices
+ const data=await api('options')
+ data.locations.sort()
+ data.models=data.models.map(key=>[key,modelLabel({marketKey:key})])
+ return listingState.filterChoices=data
+}
+
+const suggestions={
+ Transmission:['manual','automatic','cvt','tiptronic'],
+ 'Body style':['convertible','coupe','hatchback','sedan','station wagon','suv','ute'],
+ 'Fuel type':['petrol','diesel','electric','hybrid','plug-in hybrid'],
+ 'Import history':['nz new','imported']
+}
+const names=new Map([['nz new','NZ New'],['cvt','CVT'],['suv','SUV']])
+const pretty=v=>names.get(v)||v.charAt(0).toUpperCase()+v.slice(1)
+const specLabel=k=>k==='Engine size'?'Engine size (cc)':k
+function describe(attrs={}){
+ return Object.entries(attrs).map(([k,v])=>['Seats','Doors','Cylinders','Number of owners','Engine size'].includes(k)?specLabel(k)+' '+v:pretty(v)).join(' · ')
+}
+function vehicleFields(attrs={},local=false){
+ return appState.config.attribute_fields.map((key,i)=>{
+  const current=attrs[key]||''
+  const choices=new Set([...(listingState.filterChoices.attributes[key]||[]),...(suggestions[key]||[]),current].filter(Boolean))
+  const options=[...choices].sort(numericOrder.compare).map(v=>`<option value="${esc(v)}" ${v===current?'selected':''}>${esc(pretty(v))}</option>`).join('')
+  const name='spec-'+key
+  const control=local||key==='Transmission'||key==='Import history'?
+   `<select name="${name}"><option value="">Any</option>${options}</select>`:
+   `<input name="${name}" list="suggest-${i}" value="${esc(current)}" placeholder="Any" maxlength="80"><datalist id="suggest-${i}">${options}</datalist>`
+  return `<label>${specLabel(key)}${control}</label>`
+ }).join('')
+}
+function readAttributes(fd){
+ const attrs={}
+ for(const key of appState.config.attribute_fields){
+  const raw=String(fd.get('spec-'+key)||'').trim().toLowerCase()
+  if(raw)attrs[key]=raw
+ }
+ return attrs
+}
+
+export { describe, loadOptions, readAttributes, vehicleFields }

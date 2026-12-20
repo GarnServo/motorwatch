@@ -1,12 +1,21 @@
 # PowerShell 7, Node 20+ and Docker Desktop. Run in the Motorwatch root.
 # No host ports or host volumes. The runtime is disconnected from external networks.
-param([ValidateRange(1000,250000)][int]$Rows=250000,[ValidateRange(1,480)][int]$Minutes=60,[switch]$Benchmark,[switch]$Profile,[switch]$Server,[switch]$Charts,[switch]$Replay,[switch]$Quick)
+param([ValidateRange(1000,250000)][int]$Rows=250000,[ValidateRange(1,480)][int]$Minutes=60,[switch]$Benchmark,[switch]$Profile,[switch]$Server,[switch]$Changes,[switch]$History,[switch]$Photos,[ValidateRange(1,250)][int]$PhotoBatches=4,[switch]$Charts,[switch]$Replay,[switch]$Quick,[switch]$Production)
 $ErrorActionPreference='Stop'
+if ($Production -and ($Quick -or $Profile -or $Charts -or $Replay -or $Server -or $Changes -or $Photos -or $Benchmark)){throw 'Run -Production separately'}
+if ($PSBoundParameters.ContainsKey('PhotoBatches') -and !$Photos){throw 'Use -PhotoBatches with -Photos'}
+if ($Photos -and ($Quick -or $Benchmark -or $Server -or $Charts -or $Changes -or $Replay -or $Profile -or $Rows -ne 250000)){throw 'Run -Photos separately at 250000 rows'}
+if ($History -and !$Changes){throw 'Use -History with -Changes'}
 if ($Quick -and !$PSBoundParameters.ContainsKey('Rows')){$Rows=25000}
-if ($Quick -and ($Replay -or $Profile -or $Charts -or $Server -or $Benchmark)){throw 'Run -Quick separately'}
+if ($Quick -and ($Replay -or $Profile -or $Charts -or $Server -or $Changes -or $Benchmark)){throw 'Run -Quick separately'}
 if (($Benchmark -or $Profile -or $Charts -or $Replay) -and $Rows -ne 250000){throw 'Benchmark expects 250000 rows'}
 $tag="mw-soak-"+[guid]::NewGuid().ToString('N')
 $df=Get-Content Dockerfile -Raw
+if (!$Replay -and !$Changes -and !$Server -and !$Production){
+ $hooks=node "$PSScriptRoot/ui-fixture.mjs"
+ if($LASTEXITCODE){throw 'Browser fixture setup failed'}
+ $df=$df.Replace('COPY src src',"COPY src src"+[char]10+($hooks -join [char]10))
+}
 if ($Replay){
  # Reconstruct only the old embedded UI inside the disposable image.
  foreach($asset in 'app.js','app.css','index.html'){
@@ -15,16 +24,8 @@ if ($Replay){
   $df=$df.Replace("COPY src src","COPY src src`nCOPY <<'END_ASSET' src/$asset`n"+($original -join "`n")+"`nEND_ASSET")
  }
 }
-$helper=@'
-fn main(){
- let db=rusqlite::Connection::open("/data/motorwatch.db").unwrap();
- for sql in std::env::args().skip(1){
- if sql.starts_with("EXPLAIN"){let mut s=db.prepare(&sql).unwrap();for row in s.query_map([],|row|row.get::<_,String>(3)).unwrap(){println!("{}",row.unwrap())}}
- else {db.execute_batch(&sql).unwrap()}
- }
-}
-'@
-$df=$df.Replace('FROM debian:',"RUN --mount=type=cache,target=/work/target --mount=type=cache,target=/usr/local/cargo/registry mkdir -p src/bin && echo '$($helper.Replace([char]10,[char]32))' > src/bin/sql.rs && cargo build --locked --release --bin sql -j 3 && cp target/release/sql /sql`nFROM debian:").Replace('ENTRYPOINT','COPY --from=build /sql /usr/local/bin/'+[char]10+'ENTRYPOINT')
+$helper=Get-Content "$PSScriptRoot/SqlProbe.rs" -Raw
+$df=$df.Replace('FROM debian:',"COPY <<'RUST_PROBE' src/bin/sql.rs`n$helper`nRUST_PROBE`nRUN --mount=type=cache,target=/work/target --mount=type=cache,target=/usr/local/cargo/registry cargo build --locked --release --bin sql -j 3 && cp target/release/sql /sql`nFROM debian:").Replace('ENTRYPOINT','COPY --from=build /sql /usr/local/bin/'+[char]10+'ENTRYPOINT')
 
 $df | docker build -t $tag -f - .
 if ($LASTEXITCODE){throw 'Build failed'}
@@ -38,10 +39,17 @@ INSERT INTO listings(listing_id,title,price,kilometres,year,make,model,url,date_
 SELECT i,'BMW Example '||i,10000+((i*7919)%10001),10000+i,2019,'BMW','Model'||(i%20),'https://www.trademe.co.nz/a/motors/cars/bmw/example/listing/'||i,datetime('now'),'Auckland',json_object('Transmission','Manual','Body style','Sedan','Fuel type','Petrol'),'classifieds' FROM ids;
 '@
  $sql=$sql.Replace("i<10000","i<$Rows")
+ # Exercise unique plates, mixed transmissions, multiple dates and expired inventory.
+ if($History){
+  $sql=$sql.Replace("location,specs,listed_as)","location,specs,listed_as,expired_at)").Replace("datetime('now'),'Auckland'","datetime('now',printf('-%d days',i%365)),'Auckland'").Replace("'Transmission','Manual'","'Number plate',printf('NZ%d',i),'Transmission',CASE WHEN i%2=0 THEN 'Manual' ELSE 'Automatic' END").Replace("'classifieds' FROM ids","'classifieds',CASE WHEN i%100<90 THEN datetime('now') END FROM ids")
+  # Concentrate half of inventory in one model and omit specs on every seventh row.
+  $sql=$sql.Replace("'Model'||(i%20)","'Model'||(CASE WHEN i%41<20 THEN 0 ELSE i%20 END)").Replace("json_object(","CASE WHEN i%7<>0 THEN json_object(").Replace("'Petrol'),","'Petrol') END,")
+ }
  docker exec $id sql $sql
  if ($LASTEXITCODE){throw 'Seeding failed'}
- if ($Server){
-  Get-Content "$PSScriptRoot/ServerProfile.js" -Raw | node - $id
+ if ($Server -or $Changes){
+  if($Changes){ $mode="changes" } else { $mode="idle" }
+  Get-Content "$PSScriptRoot/ServerProfile.js" -Raw | node - $id $mode
   if($LASTEXITCODE){throw 'Server profile failed'}
   return
  }
@@ -58,9 +66,20 @@ return val}
 const s=req('',{capabilities:{alwaysMatch:{browserName:"chrome","goog:chromeOptions":{binary:"/usr/lib/chromium/chromium-headless-shell",args:["--no-sandbox","--disable-dev-shm-usage","--disable-background-networking","--enable-precise-memory-info"]}}}})
 console.log(s.sessionId)
 const path='/'+s.sessionId
+if(process.env.MW_RENDER_PROBE){
+ req(path+'/goog/cdp/execute',{cmd:'Page.addScriptToEvaluateOnNewDocument',params:{source:`
+  new MutationObserver((_,observer)=>{
+   if(!document.querySelector('#results tbody tr'))return
+   observer.disconnect()
+   window.firstRows=performance.now()
+   requestAnimationFrame(()=>requestAnimationFrame(()=>window.rowsFrames=performance.now()))
+  }).observe(document,{subtree:true,childList:true})
+ `}})
+}
 req(path+'/url',{url:"http://127.0.0.1:5000/"})
 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,12000)
 const js=script=>req(path+'/execute/sync',{script,args:[]})
+if(process.env.MW_RENDER_PROBE)console.log('Navigation to first rows and two frames ms',js('return [window.firstRows,window.rowsFrames]'))
 console.log(js(`if(listingTotal!==DATA_ROWS)throw Error('not ready '+listingTotal)
 performance.setResourceTimingBufferSize(300)
 window.soak={t:performance.now(),n:0,errors:[],times:[],events:[],peak:0}
@@ -101,8 +120,11 @@ if(m[5])break
 console.log(js("const a=soak;return [a.peak,a.errors.slice(0,4),...[a.times,a.events].map(v=>{v.sort((a,b)=>a-b);return [v.length,v[0],v[Math.floor(v.length/2)],v[Math.floor(v.length*.95)],v.at(-1)]})]"))
 if(!js("return !!soak.done && soak.errors.length===0 && soak.n>0"))throw Error("Soak failed or timed out")
 '@
- if ($Profile -or $Charts -or $Replay -or $Quick){
+ if ($Production){
+  $probe=$probe.Substring(0,$probe.IndexOf("req(path+'/url'"))+(Get-Content "$PSScriptRoot/ProductionDashboard.js" -Raw)
+ }elseif ($Photos -or $Profile -or $Charts -or $Replay -or $Quick){
   $probe=$probe.Substring(0,$probe.IndexOf('console.log(js('))+(Get-Content "$PSScriptRoot/MemoryProfile.js" -Raw)
+  if ($Photos){$probe="process.argv.push('--photos','$PhotoBatches')"+[char]10+$probe}
   if ($Replay){$probe="process.argv.push('--replay')"+[char]10+$probe}
   if ($Quick){$probe="process.argv.push('--quick')"+[char]10+$probe.Replace("250000",[string]$Rows).Replace("12345",$(if($Rows -eq 25000){'12345'}else{[string]$Rows}))}
   if ($Charts){$probe="process.argv.push('--charts')"+[char]10+$probe}
