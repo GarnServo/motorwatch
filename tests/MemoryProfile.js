@@ -151,7 +151,10 @@ if(process.argv.includes('--photos')){
   const current=await api('deals')
   const next=await api('deals',{start:50})
   if(next.ids||!next.revision||next.revision!==current.revision||next.total!==current.total)throw Error('preview revision')
-  done({burst})
+  const timing=performance.getEntriesByType('resource').filter(e=>e.name.endsWith('/browse')).at(-1).serverTiming
+  const durations=Object.fromEntries(timing.map(t=>[t.name,t.duration]))
+  for(const phase of ['queue','worker'])if(!(durations[phase]>=0))throw Error('missing timing '+phase)
+  done({burst,durations})
  })().catch(e=>done(String(e)))`})
  if(!outcome.burst)throw Error(String(outcome))
  console.log('PROFILE burst',outcome.burst,'Server-Timing',outcome.durations)

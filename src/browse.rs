@@ -500,7 +500,6 @@ impl Preview {
             .enumerate()
             .map(|(rank, item)| (item.id().to_owned(), rank))
             .collect();
-        let ids = items.iter().map(|i| i.id().to_owned()).collect();
         let mut hash = DefaultHasher::new();
         for item in &items {
             item.id().hash(&mut hash);
