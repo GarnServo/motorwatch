@@ -80,10 +80,13 @@ impl Browser {
             session: String::new(),
             _profile: profile,
         };
-        for _ in 0..50 {
-            thread::sleep(Duration::from_millis(100));
+        for attempt in 0..50 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(100));
+            }
             ensure!(b.driver.try_wait()?.is_none(), "ChromeDriver exited");
-            if ureq::get("http://127.0.0.1:9515/status")
+            if b.agent
+                .get("http://127.0.0.1:9515/status")
                 .config()
                 .timeout_global(Some(Duration::from_secs(1)))
                 .build()

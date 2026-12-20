@@ -474,7 +474,7 @@ fn deliver(
                     alert
                 })
                 .collect();
-            if let Err(e) = send(k, &selected.iter().collect::<Vec<_>>()) {
+            if let Err(e) = send(k, &selected.iter().map(|a| a.as_ref()).collect::<Vec<_>>()) {
                 errors.push(format!("{k}: {e}"));
                 break;
             }

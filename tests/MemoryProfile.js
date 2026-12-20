@@ -154,7 +154,34 @@ if(process.argv.includes('--photos')){
   done({burst})
  })().catch(e=>done(String(e)))`})
  if(!outcome.burst)throw Error(String(outcome))
- console.log('PROFILE burst',outcome.burst)
+ console.log('PROFILE burst',outcome.burst,'Server-Timing',outcome.durations)
+ // Open two independent browse streams over the same worker. A newer
+ // sequence on one stream must never cancel the other stream.
+ const concurrent=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
+ ;(async()=>{
+  const stream=async(term,base)=>{
+   const client=crypto.randomUUID()
+   const samples=[]
+   for(let i=0;i<12;i++){
+    const q=term.slice(0,term.length-2+i%3)
+    const started=performance.now()
+    const response=await fetch('/api/browse',{method:'POST',
+     headers:{'X-Local-Run':'1','Content-Type':'application/json','X-Browse-Sequence':client+':'+(base+i)},
+     body:JSON.stringify({scope:scope(),q,tab:'Active',sort:'date_scraped',dir:-1,size:10})})
+    if(response.status!==200)throw Error('independent client '+response.status)
+    const page=await response.json()
+    if(!page.rows.length||page.rows.some(row=>!row.title.toLowerCase().includes(q)))throw Error('wrong client result')
+    samples.push(performance.now()-started)
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,20-samples.at(-1))))
+   }
+   return samples
+  }
+  const results=await Promise.all([stream('bmw example 123',100),stream('bmw example 987',1)])
+  const times=results.flat().sort((a,b)=>a-b)
+  done({requests:times.length,p50:times[11],p95:times[22]})
+ })().catch(e=>done(String(e)))`})
+ if(concurrent.requests!==24)throw Error(String(concurrent))
+ console.log('PROFILE clients',concurrent)
  const stages=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
  ;(async()=>{
  const times=[]

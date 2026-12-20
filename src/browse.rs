@@ -500,6 +500,7 @@ impl Preview {
             .enumerate()
             .map(|(rank, item)| (item.id().to_owned(), rank))
             .collect();
+        let ids = items.iter().map(|i| i.id().to_owned()).collect();
         let mut hash = DefaultHasher::new();
         for item in &items {
             item.id().hash(&mut hash);
@@ -1595,9 +1596,57 @@ impl Index {
 }
 
 #[test]
+fn incremental_queries_match_fresh_snapshots() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    super::init(&c)?;
+    c.execute_batch(
+        "INSERT INTO listings(listing_id,title,make,model,price,date_scraped,expired_at)
+        VALUES ('x','Blue','A','B',12000,'2025',NULL),('y','Blush','A','B',22000,'2026',NULL),
+               ('z','Été','A','B',18000,'2025','2026')",
+    )?;
+    let mut cache = Cache::default();
+    for sql in [
+        "",
+        "UPDATE listings SET price=30000 WHERE listing_id='x'",
+        "UPDATE listings SET price=NULL WHERE listing_id='x'",
+        "UPDATE listings SET price=price+1; UPDATE listings SET price=9000 WHERE listing_id='y'",
+        "UPDATE listings SET title='Blue',price=14000 WHERE listing_id='z'",
+        "UPDATE listings SET price=1; DELETE FROM listing_changes",
+        "UPDATE listings SET date_scraped=NULL WHERE listing_id='z'",
+        "UPDATE listings SET date_scraped='2026' WHERE listing_id='x'",
+        "DELETE FROM listings WHERE listing_id='x'",
+    ] {
+        c.execute_batch(sql)?;
+        for id in ["y", "z"] {
+            let args = json!({"scope":{}, "id":id});
+            let detail: V = serde_json::from_str(&cache.read(&c, "/api/vehicle", args)?)?;
+            assert_eq!(detail["listing_id"], id);
+        }
+        for (tab, q) in [
+            ("All", "b"),
+            ("All", "blu"),
+            ("Active", "blue"),
+            ("All", ""),
+            ("Expired", "été"),
+        ] {
+            let args = json!({"scope":{},"tab":tab,"q":q,"sort":"date_scraped","dir":-1});
+            let mut fresh = Cache::default();
+            for route in ["/api/options", "/api/browse"] {
+                assert_eq!(
+                    cache.read(&c, route, args.clone())?,
+                    fresh.read(&c, route, args.clone())?,
+                    "{sql} {tab} {q}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn only_market_changes_rebuild_listings() -> Result<()> {
     let c = Connection::open_in_memory()?;
-    init(&c)?;
+    super::init(&c)?;
     c.execute_batch(
         "INSERT INTO listings(listing_id,make,model,price) VALUES('x','a','b',10),('y','a','b',20)",
     )?;
@@ -1755,7 +1804,7 @@ fn listing_contract_preserves_market_revisions_and_wire_fields() -> Result<()> {
 #[test]
 fn scope_counts_order_and_history() -> Result<()> {
     let c = Connection::open_in_memory()?;
-    init(&c)?;
+    super::init(&c)?;
     c.execute_batch("INSERT INTO listings(listing_id,make,model,price,date_scraped,listed_as,expired_at,relisted_as,specs) VALUES
  ('1','BMW','i8',100,'2026','classifieds',NULL,NULL,'{\"Transmission\":\"Manual\"}'),
  ('2','bmw','I8',201,'2026','classifieds',NULL,NULL,NULL),
@@ -1797,7 +1846,7 @@ fn scope_counts_order_and_history() -> Result<()> {
 #[test]
 fn point_lookup_preserves_ties() -> Result<()> {
     let c = Connection::open_in_memory()?;
-    init(&c)?;
+    super::init(&c)?;
     c.execute_batch("INSERT INTO listings(listing_id,make,model,price,listed_as,expired_at) VALUES ('a','BMW','i8',100,NULL,NULL),('b','BMW','i8',100,NULL,NULL),('c','BMW','i8',40,'auctions',NULL),('d','BMW','i8',20,NULL,'2025');")?;
     let mut cache = Cache::default();
     let mut get = |args: V| -> Result<V> {
