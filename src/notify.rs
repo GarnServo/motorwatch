@@ -113,7 +113,7 @@ impl Channel {
     }
 }
 
-#[derive(Deserialize, Hash, Serialize)]
+#[derive(Clone, Deserialize, Hash, Serialize)]
 struct PublicFields {
     provider: Option<String>,
     smtp_host: Option<String>,
@@ -135,7 +135,7 @@ impl PublicFields {
     }
 }
 
-#[derive(Hash, Serialize)]
+#[derive(Clone, Hash, Serialize)]
 struct PublicChannel {
     enabled: Option<bool>,
     configured: bool,
@@ -143,7 +143,7 @@ struct PublicChannel {
     fields: PublicFields,
 }
 
-#[derive(Hash, Serialize)]
+#[derive(Clone, Hash, Serialize)]
 pub struct PublicChannels {
     email: PublicChannel,
     discord: PublicChannel,
@@ -151,7 +151,17 @@ pub struct PublicChannels {
 }
 
 pub fn public() -> Result<PublicChannels> {
-    Ok(public_settings(&load()?))
+    static VIEW: Mutex<Option<(Stamp, PublicChannels)>> = Mutex::new(None);
+    let current = stamp(&path(FILE))?;
+    if let Some((known, view)) = VIEW.lock().unwrap().as_ref()
+        && *known == current
+    {
+        return Ok(view.clone());
+    }
+    // Keep only the view without credentials in memory.
+    let view = public_settings(&load()?);
+    *VIEW.lock().unwrap() = Some((current, view.clone()));
+    Ok(view)
 }
 
 fn public_channel(data: &V) -> PublicChannel {

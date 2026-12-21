@@ -320,7 +320,7 @@ snapshot finish
 '@
         foreach($case in 'audit_local_navigation','audit_delivery','audit_markets'){
             Write-Output "RESOURCE $case"
-            docker run --rm --init --network none -e MOTORWATCH_TIMINGS=1 --entrypoint bash $tag -c $runner bash $case
+            docker run --rm --init --network none --entrypoint bash $tag -c $runner bash $case
             if($LASTEXITCODE){throw "Profile failed for $case"}
         }
         Write-Output "RESOURCE audit_delivery with 50 ms imposed per webhook"
@@ -330,9 +330,9 @@ snapshot finish
     }
     $flag = [int]$Strict.IsPresent
     # Each browser fixture owns its loopback listener until the process exits.
-    docker run --rm --init --network none -e MOTORWATCH_TIMINGS=1 $tag --test-threads=1 --nocapture audit_ --skip audit_delayed
+    docker run --rm --init --network none $tag --test-threads=1 --nocapture audit_ --skip audit_delayed
     if($LASTEXITCODE){throw 'Load or navigation test failed'}
-    docker run --rm --init --network none -e MOTORWATCH_TIMINGS=1 -e "AUDIT_STRICT=$flag" $tag --test-threads=1 --nocapture audit_delayed
+    docker run --rm --init --network none -e "AUDIT_STRICT=$flag" $tag --test-threads=1 --nocapture audit_delayed
     if($LASTEXITCODE){throw 'Fixture assertions failed. Review the AUDIT lines above.'}
 } finally {
     docker image rm $tag

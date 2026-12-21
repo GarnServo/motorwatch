@@ -731,9 +731,11 @@ fn enrich(
             missing += batch.len();
             continue;
         }
-        *PROGRESS.lock().unwrap() = format!(
-            "Vehicle details · {} of {total}",
-            total - pending.len() + fresh + missing + 1
+        let current = total - pending.len() + fresh + missing + 1;
+        activity::report(
+            format!("Vehicle details · {current} of {total}"),
+            current,
+            total,
         );
         let url = |id: &String| cars[id]["url"].as_str().unwrap_or("");
         let mut answers = Vec::new();
@@ -781,10 +783,10 @@ fn enrich(
     Ok((fresh, missing))
 }
 pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<String> {
-    let started = std::time::Instant::now();
+    activity::stage("browser");
     history::init(c)?;
     let browser = Browser::open()?;
-    let opened = std::time::Instant::now();
+    activity::stage("searches");
     let mut cars = HashMap::new();
     let mut scopes = vec![];
     let mut searches = 0;
@@ -793,16 +795,23 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
         f.check_attributes()?;
         for model in f.models()? {
             searches += 1;
+            let started = std::time::Instant::now();
+            let mut pages = 0;
             let mut ids = std::collections::HashSet::new();
             let mut total = None;
             let mut consistent = true;
             let mut terminal = false;
             for page in 1..=limit {
-                *PROGRESS.lock().unwrap() = format!(
-                    "{} {} · page {page} of up to {limit} · {} vehicles found",
-                    f.name,
-                    model,
-                    cars.len()
+                pages = page;
+                activity::report(
+                    format!(
+                        "{} {} · page {page} of up to {limit} · {} vehicles found",
+                        f.name,
+                        model,
+                        cars.len()
+                    ),
+                    searches - 1,
+                    0,
                 );
                 let mut v = browser.page(&search(&f, model, page)?)?;
                 if page == 1 {
@@ -841,10 +850,11 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
                     scopes.push((f.clone(), model.to_owned()));
                 }
             }
+            activity::searched(&f.name, model, pages, ids.len(), started.elapsed());
             source_filters.push((f.clone(), ids, model.to_owned()));
         }
     }
-    let pages_done = std::time::Instant::now();
+    activity::stage("details");
     let (fresh, missing) = enrich(&browser, c, &mut cars)?;
     for card in cars.values_mut() {
         if card["url"]
@@ -855,25 +865,17 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
             card["model"] = card["specs"]["Model"].clone();
         }
     }
+    activity::stage("closures");
     let checks = history::check_missing(c, &cars, &scopes, |id, url| {
         browser.confirmed_closed(id, url)
     })?;
-    let enriched = std::time::Instant::now();
+    activity::stage("matching");
     drop(browser);
     let matched = matched_count(&cars, &source_filters);
-    let cached = cars.len() - fresh - missing;
     let saving = std::time::Instant::now();
     let result = save_checked(c, cars, &scopes, &source_filters, &checks)?;
-    if env::var_os("MOTORWATCH_TIMINGS").is_some() {
-        eprintln!(
-            "scraper startup={:?} pages={:?} details={:?} cleanup_and_match={:?} save={:?} cached={cached} fresh={fresh} missing={missing}",
-            opened - started,
-            pages_done - opened,
-            enriched - pages_done,
-            saving - enriched,
-            saving.elapsed()
-        );
-    }
+    activity::saved(saving.elapsed());
+    eprintln!("scraper timings {}", activity::timings());
     Ok(format!(
         "{result} out of {searches} · {matched} matches · {fresh} details updated, {missing} unavailable"
     ))

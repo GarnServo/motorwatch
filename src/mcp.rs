@@ -428,7 +428,7 @@ fn call(tool: &str, args: V, reader: &mut Reader, schema: &V) -> Result<V> {
                 return stmt.query_row([id],|r|Ok(json!({"busy":busy,"id":id,"job":r.get::<_,String>(0)?,"started":r.get::<_,String>(1)?,"result":r.get::<_,String>(2)?}))).context("Unknown run");
             }
             Ok(
-                json!({"busy":busy,"progress":PROGRESS.lock().unwrap().clone(),"runs":runs(reader.get()?,0)?}),
+                json!({"busy":busy,"progress":activity::progress().progress,"runs":runs(reader.get()?,0)?}),
             )
         }
         "listings" => query::read(reader.get()?, &args, false),

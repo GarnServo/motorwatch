@@ -447,10 +447,12 @@ fn queue(
     Ok(items)
 }
 pub fn notify(c: &Connection, names: &[String]) -> Result<String> {
+    activity::stage("matching");
     let (items, cfg) = pending(c, Some(names))?;
+    activity::stage("sending");
     let mut delivery = notify::Delivery::new(&cfg);
     deliver(c, &items, |k, alerts| {
-        *PROGRESS.lock().unwrap() = format!("Sending {} vehicles via {k}", alerts.len());
+        activity::report(format!("Sending {} vehicles via {k}", alerts.len()), 0, 0);
         delivery.send(
             k,
             &format!(

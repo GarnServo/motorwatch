@@ -4,6 +4,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as V, json};
 use std::{env, fs, path::PathBuf, sync::Mutex, thread, time::Duration};
+mod activity;
 mod alert;
 mod browse;
 mod deals;
@@ -12,7 +13,6 @@ mod filters;
 mod mcp;
 mod mcp_access;
 mod notify;
-static PROGRESS: Mutex<String> = Mutex::new(String::new());
 mod schedule;
 mod scrape;
 mod settings;
@@ -21,12 +21,35 @@ mod vehicle;
 fn path(name: &str) -> PathBuf {
     PathBuf::from(env::var("DATA_DIR").unwrap_or("data".into())).join(name)
 }
-fn config(name: &str) -> Result<V> {
-    match fs::read(path(name)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes).with_context(|| name.to_owned())?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(V::Null),
+type Stamp = Option<(std::time::SystemTime, u64)>;
+fn stamp(path: &std::path::Path) -> Result<Stamp> {
+    match fs::metadata(path) {
+        Ok(meta) => Ok(Some((meta.modified()?, meta.len()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+// Reading a bind mount costs several times more than checking a timestamp.
+// Take the stamp before the content, so a replacement between them is reread.
+fn config(name: &str) -> Result<V> {
+    type Documents = std::collections::BTreeMap<PathBuf, (Stamp, V)>;
+    static DOCUMENTS: Mutex<Documents> = Mutex::new(Documents::new());
+    let path = path(name);
+    let current = stamp(&path)?;
+    if current.is_none() {
+        return Ok(V::Null);
+    }
+    if let Some((known, value)) = DOCUMENTS.lock().unwrap().get(&path)
+        && *known == current
+    {
+        return Ok(value.clone());
+    }
+    let value: V = serde_json::from_slice(&fs::read(&path)?).with_context(|| name.to_owned())?;
+    DOCUMENTS
+        .lock()
+        .unwrap()
+        .insert(path, (current, value.clone()));
+    Ok(value)
 }
 #[derive(Clone, Copy, Default, Deserialize, serde::Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -169,28 +192,30 @@ fn init(c: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS sent(filter TEXT,id TEXT,price INTEGER,PRIMARY KEY(filter,id,price));
  CREATE INDEX IF NOT EXISTS sent_by_id ON sent(id);
  CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,job TEXT,started TEXT,result TEXT,slot TEXT UNIQUE);")?;
-    for (col, ty) in [
-        ("listed_as", "TEXT"),
-        ("region_id", "INTEGER"),
-        ("expired_at", "TEXT"),
-        ("last_seen", "TEXT"),
-        ("photo", "TEXT"),
-        ("photos", "TEXT"),
-        ("photos_due_at", "INTEGER"),
-        ("location", "TEXT"),
-        ("fuel", "TEXT"),
-        ("engine", "TEXT"),
-        ("specs", "TEXT"),
-        ("details_at", "INTEGER"),
-        ("relisted_as", "TEXT"),
+    for (table, col, ty) in [
+        ("runs", "finished", "TEXT"),
+        ("runs", "timings", "TEXT"),
+        ("listings", "listed_as", "TEXT"),
+        ("listings", "region_id", "INTEGER"),
+        ("listings", "expired_at", "TEXT"),
+        ("listings", "last_seen", "TEXT"),
+        ("listings", "photo", "TEXT"),
+        ("listings", "photos", "TEXT"),
+        ("listings", "photos_due_at", "INTEGER"),
+        ("listings", "location", "TEXT"),
+        ("listings", "fuel", "TEXT"),
+        ("listings", "engine", "TEXT"),
+        ("listings", "specs", "TEXT"),
+        ("listings", "details_at", "INTEGER"),
+        ("listings", "relisted_as", "TEXT"),
     ] {
         if c.query_row(
-            "SELECT count(*) FROM pragma_table_info('listings') WHERE name=?",
-            [col],
+            "SELECT count(*) FROM pragma_table_info(?) WHERE name=?",
+            [table, col],
             |r| r.get::<_, i64>(0),
         )? == 0
         {
-            c.execute_batch(&format!("ALTER TABLE listings ADD COLUMN {col} {ty}"))?;
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"))?;
         }
     }
     // Earlier Motors extraction mistook the JSON-LD cover for a full gallery.
@@ -306,7 +331,7 @@ fn start(job: JobKind, names: Vec<String>, slot: Option<String>) -> Result<Optio
         return Ok(None);
     }
     let id = c.last_insert_rowid();
-    *PROGRESS.lock().unwrap() = job.progress().into();
+    activity::begin(job.progress());
     LAST_RUN.store(id, Ordering::Relaxed);
     *busy = true;
     thread::spawn(move || {
@@ -316,7 +341,15 @@ fn start(job: JobKind, names: Vec<String>, slot: Option<String>) -> Result<Optio
             Err(_) => "Worker failed".into(),
         };
         eprintln!("{}: {result}", job.label());
-        if let Err(e) = c.execute("UPDATE runs SET result=? WHERE id=?", params![result, id]) {
+        if let Err(e) = c.execute(
+            "UPDATE runs SET result=?,finished=?,timings=? WHERE id=?",
+            params![
+                result,
+                Local::now().to_rfc3339(),
+                activity::timings().to_string(),
+                id
+            ],
+        ) {
             eprintln!("{e}")
         }
         *BUSY.lock().unwrap() = false;
@@ -402,13 +435,14 @@ struct Run {
     id: i64,
     job: Option<String>,
     started: Option<String>,
+    finished: Option<String>,
     result: Option<String>,
     slot: Option<String>,
 }
 
 fn runs(c: &Connection, offset: u32) -> Result<Vec<Run>> {
     let mut stmt = c.prepare_cached(
-        "SELECT id,job,started,result,slot FROM runs ORDER BY id DESC LIMIT 20 OFFSET ?",
+        "SELECT id,job,started,result,slot,finished FROM runs ORDER BY id DESC LIMIT 20 OFFSET ?",
     )?;
     let rows = stmt.query_map([offset], |row| {
         Ok(Run {
@@ -417,6 +451,7 @@ fn runs(c: &Connection, offset: u32) -> Result<Vec<Run>> {
             started: row.get(2)?,
             result: row.get(3)?,
             slot: row.get(4)?,
+            finished: row.get(5)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -426,11 +461,11 @@ fn runs(c: &Connection, offset: u32) -> Result<Vec<Run>> {
 fn run_history_keeps_order_page_size_and_wire_fields() -> Result<()> {
     let c = Connection::open_in_memory()?;
     c.execute_batch(
-        "CREATE TABLE runs(id INTEGER PRIMARY KEY, job TEXT, started TEXT, result TEXT, slot TEXT);",
+        "CREATE TABLE runs(id INTEGER PRIMARY KEY, job TEXT, started TEXT, result TEXT, slot TEXT, finished TEXT);",
     )?;
     for id in 1..=22 {
         c.execute(
-            "INSERT INTO runs VALUES(?, 'scraper', '2026-01-01', 'done', NULL)",
+            "INSERT INTO runs VALUES(?, 'scraper', '2026-01-01', 'done', NULL, NULL)",
             [id],
         )?;
     }
@@ -441,7 +476,7 @@ fn run_history_keeps_order_page_size_and_wire_fields() -> Result<()> {
     assert_eq!(
         serde_json::to_value(&history[0])?,
         json!({
-            "id":21,"job":"scraper","started":"2026-01-01","result":"done","slot":null
+            "id":21,"job":"scraper","started":"2026-01-01","result":"done","slot":null,"finished":null
         })
     );
     let unchanged = Dashboard {
@@ -462,7 +497,8 @@ struct Health {
     queue: schedule::Backlog,
     busy: bool,
     last: i64,
-    progress: String,
+    #[serde(flatten)]
+    progress: activity::Progress,
 }
 
 #[derive(Serialize)]
@@ -566,7 +602,7 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
             queue: schedule::backlog(),
             busy: *BUSY.lock().unwrap(),
             last: LAST_RUN.load(Ordering::Relaxed),
-            progress: PROGRESS.lock().unwrap().clone(),
+            progress: activity::progress(),
         })?),
         ("GET", "/api/runs") => Ok(serde_json::to_string(&runs(
             reader.get()?,
@@ -890,4 +926,22 @@ fn respond(mut req: tiny_http::Request, reader: &mut Reader, wait: Option<Durati
                     .unwrap(),
             ),
     );
+}
+
+#[test]
+fn replaced_documents_are_reread() -> Result<()> {
+    let name = format!("motorwatch-config-{}.json", std::process::id());
+    let file = env::temp_dir().join(&name);
+    let name = file.to_str().unwrap();
+    assert_eq!(config(name)?, V::Null);
+    for value in [json!({"a":1}), json!({"a":22})] {
+        fs::write(&file, value.to_string())?;
+        assert_eq!(config(name)?, value);
+        assert_eq!(config(name)?, value);
+    }
+    fs::write(&file, "{")?;
+    assert!(config(name).is_err());
+    fs::remove_file(&file)?;
+    assert_eq!(config(name)?, V::Null);
+    Ok(())
 }

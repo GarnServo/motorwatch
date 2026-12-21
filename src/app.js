@@ -145,6 +145,10 @@ function renderHeader(){
   actions.rendered=markup
  }
 }
+function duration(run){
+ const seconds=Math.max(0,Math.round((Date.parse(run.finished)-Date.parse(run.started))/1000))
+ return seconds<60?seconds+'s':Math.floor(seconds/60)+'m '+seconds%60+'s'
+}
 function renderContent(){
  const ready=appState.view==='listings'?list():null
  if(['alerts','searches'].includes(appState.view))rules()
@@ -154,7 +158,7 @@ function renderContent(){
   if(appState.view==='ai')return integration()
  }).catch(error)
  status()
- if(appState.view==='activity')content.innerHTML='<div class="panel">'+(appState.runs.map(r=>`<div class="block"><div class="line"><h3>${r.job==='scraper'?'Vehicle search':r.job==='mailer'?'Deal notifications':esc(r.job)}</h3><small>${timestamp(r.started,true)}</small></div><p>${esc(r.result)}</p></div>`).join('')||empty('No jobs yet.'))+'</div>'
+ if(appState.view==='activity')content.innerHTML='<div class="panel">'+(appState.runs.map(r=>`<div class="block"><div class="line"><h3>${r.job==='scraper'?'Vehicle search':r.job==='mailer'?'Deal notifications':esc(r.job)}</h3><small>${timestamp(r.started,true)}${r.finished?' · '+duration(r):''}</small></div><p>${esc(r.result)}</p></div>`).join('')||empty('No jobs yet.'))+'</div>'
  return ready
 }
 
