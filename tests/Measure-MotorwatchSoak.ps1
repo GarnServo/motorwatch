@@ -13,7 +13,7 @@ $tag="mw-soak-"+[guid]::NewGuid().ToString('N')
 $df=Get-Content Dockerfile -Raw
 if (!$Replay -and !$Changes -and !$Server -and !$Production){
  $hooks=node "$PSScriptRoot/ui-fixture.mjs"
- if($LASTEXITCODE){throw 'Browser fixture setup failed'}
+ if($LASTEXITCODE -or !$hooks){throw 'Browser fixture setup failed'}
  $df=$df.Replace('COPY src src',"COPY src src"+[char]10+($hooks -join [char]10))
 }
 if ($Replay){
@@ -25,7 +25,7 @@ if ($Replay){
  }
 }
 $helper=Get-Content "$PSScriptRoot/profiling/SqlProbe.rs" -Raw
-$df=$df.Replace('FROM debian:',"COPY <<'RUST_PROBE' src/bin/sql.rs`n$helper`nRUST_PROBE`nRUN --mount=type=cache,target=/work/target --mount=type=cache,target=/usr/local/cargo/registry cargo build --locked --release --bin sql -j 3 && cp target/release/sql /sql`nFROM debian:").Replace('ENTRYPOINT','COPY --from=build /sql /usr/local/bin/'+[char]10+'ENTRYPOINT')
+$df=$df.Replace('FROM debian:',"COPY <<'RUST_PROBE' src/bin/sql.rs`n$helper`nRUST_PROBE`nRUN --mount=type=cache,target=/work/target,sharing=locked --mount=type=cache,target=/usr/local/cargo/registry cargo build --locked --release --bin sql -j 3 && cp target/release/sql /sql`nFROM debian:").Replace('ENTRYPOINT','COPY --from=build /sql /usr/local/bin/'+[char]10+'ENTRYPOINT')
 
 $df | docker build -t $tag -f - .
 if ($LASTEXITCODE){throw 'Build failed'}
@@ -79,6 +79,9 @@ if(process.env.MW_RENDER_PROBE){
 req(path+'/url',{url:"http://127.0.0.1:5000/"})
 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,12000)
 const js=script=>req(path+'/execute/sync',{script,args:[]})
+if(typeof js("return typeof listingTotal==='number'?listingTotal:null")!=='number'){
+ throw Error('Missing browser fixture bindings '+JSON.stringify(js("return [document.readyState,document.querySelector('#notice')?.textContent,document.querySelectorAll('tbody tr').length,performance.getEntriesByType('resource').map(r=>[r.name,r.responseStatus])]")))
+}
 if(process.env.MW_RENDER_PROBE)console.log('Navigation to first rows and two frames ms',js('return [window.firstRows,window.rowsFrames]'))
 console.log(js(`if(listingTotal!==DATA_ROWS)throw Error('not ready '+listingTotal)
 performance.setResourceTimingBufferSize(300)

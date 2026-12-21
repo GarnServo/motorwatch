@@ -3,7 +3,7 @@ WORKDIR /work
 COPY Cargo.toml Cargo.lock ./
 COPY src src
 # Cached binaries can be newer than copied include_str! assets.
-RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/work/target \
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/work/target,sharing=locked \
     touch src/main.rs && cargo test --locked --release -j 3 \
     && cargo build --frozen --release && cp target/release/motors /motors
 

@@ -1,6 +1,6 @@
 import { alertState, appState, listingState, saved, changeQuery, clearFilters, cancelBrowse } from './ui/state.js'
 import { api } from './ui/api.js'
-import { syncAlertCount, applyBadges, deliveryNames, loadDeals } from './ui/alerts.js'
+import { syncAlertCount, applyBadges, deliveryNames, loadDeals, watchAlertExpiry } from './ui/alerts.js'
 import { setText, $, btn, content, dialog, empty, error, esc, field, icon, listingFocus, pages, persist, submit, timestamp } from './ui/view.js'
 import { progress, status, toastTimer } from './ui/jobs.js'
 import { marketPeek } from './ui/markets.js'
@@ -11,6 +11,7 @@ import { openSheet, vehicle } from './ui/dialogs.js'
 
 const {channelEdit,channelPage,edit,rules,settings,update}=createSettings({refresh,render})
 installNavigation(render)
+watchAlertExpiry(()=>appState.view==='listings'?applyBadges():appState.view==='alerts'?render():undefined)
 
 function refresh(){
  if(appState.loading)return appState.loading.promise
@@ -28,7 +29,6 @@ async function loadDashboard(signal){
  // load cannot appear completed alongside an older set of vehicles.
  const bootstrap=await api('dashboard'+(appState.config&&appState.settingsRevision?'?known='+appState.settingsRevision:''),undefined,signal)
  const preview=loadDeals(0,signal).then(value=>({value}),failure=>({failure}))
- const generation=alertState.previewGeneration
  signal.throwIfAborted()
  appState.runs=bootstrap.runs
  if(bootstrap.settings){
@@ -36,18 +36,15 @@ async function loadDashboard(signal){
   appState.channels=bootstrap.channels
   appState.settingsRevision=bootstrap.revision
  }
+ marketPeek.reset()
  listingState.filterChoices=null
  $('#notice').textContent=''
  const waitForReview=location.hash==='#alerts'
  const ready=waitForReview?null:render()
  const {value,failure}=await preview
  signal.throwIfAborted()
- if(generation===alertState.previewGeneration&&value){
-  alertState.deals=value
-  alertState.reviewStart=0
-  if(!waitForReview&&appState.view!=='alerts')await applyBadges()
- }
- if(waitForReview||appState.view==='alerts')await render()
+ if(waitForReview||value&&appState.view==='alerts')await render()
+ else if(value&&appState.view==='listings')await applyBadges()
  await ready
  if(failure)throw failure
  performance.clearMeasures('dashboard')
@@ -63,9 +60,7 @@ async function refreshJobs(){
  const changed=latest.slice(0,index+(previous?.result==='running'?1:0))
  if(index<0||(!previous&&latest.length===20)||changed.some(r=>r.job==='scraper'&&r.result!=='running'))return refresh()
  if(changed.some(r=>r.job==='mailer')){
-  const next=await loadDeals()
-  if(!next)return
-  alertState.deals=next
+  await loadDeals()
  }
  appState.runs=latest
  if(appState.view==='listings'&&$('#results')){
@@ -94,15 +89,30 @@ document.addEventListener('visibilitychange',()=>{
 })
 
 function render(){
- alertState.badgeRequest?.abort()
- marketPeek.reset()
  if(!appState.config)return
  cancelBrowse()
  appState.detailToken++
- if(!alertState.reviewStart||alertState.deals.start!==alertState.reviewStart)alertState.reviewStart=0
+ const previous=appState.view
  appState.view=Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'listings'
+ if(appState.view!==previous){
+  marketPeek.reset()
+  if(previous==='alerts')alertState.reviewReady=false
+  if(previous==='listings'){
+   alertState.badges?.controller.abort()
+   alertState.badges=null
+  }
+ }
  renderHeader()
- return renderContent()
+ const ready=renderContent()
+ if(appState.view==='alerts'&&!alertState.reviewReady){
+  return loadDeals().then(next=>{
+   if(next&&appState.view==='alerts'&&location.hash==='#alerts'){
+    renderHeader()
+    rules()
+   }
+  }).catch(error)
+ }
+ return ready
 }
 function renderHeader(){
  const title=pages[appState.view]+' · Motorwatch'
@@ -128,7 +138,7 @@ function renderHeader(){
  const markup={
  listings:btn('scraper',appState.busy?'Running…':'Run search','run','primary'),
  searches:btn('edit:new','New search','plus','primary'),
- alerts:btn('edit:new','New rule','plus')+(alertState.deals.total&&deliveryNames().length?btn('mailer','Send alerts','mail','primary'):'')
+ alerts:btn('edit:new','New rule','plus')+(alertState.reviewReady&&alertState.deals.total&&deliveryNames().length?btn('mailer','Send alerts','mail','primary'):'')
  }[appState.view]||''
  if(actions.rendered!==markup){
   actions.innerHTML=markup
@@ -171,9 +181,9 @@ document.addEventListener('click',async e=>{
  switch(k){
  case 'review':{
  const token=++appState.detailToken
- const next=await loadDeals(+v).catch(error)
+ const next=await loadDeals(+v,undefined,()=>token===appState.detailToken).catch(error)
  if(next&&token===appState.detailToken){
-  alertState.deals=next;alertState.reviewStart=next.start;render();$('h1').focus()
+  render();$('h1').focus()
  }
  break
  }

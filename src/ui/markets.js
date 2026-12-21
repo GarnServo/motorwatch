@@ -222,10 +222,10 @@ const marketPeek=(()=>{
  return {bind,hide,reset}
 })()
 function market(markets,order){
- if(markets)marketPeek.reset()
- else marketPeek.hide()
  const summary=$('#summary')
  if(order&&order.length===summary.childElementCount&&order.every((key,i)=>summary.children[i].marketKey===key))return
+ if(markets)marketPeek.reset()
+ else marketPeek.hide()
  const cards=new Map(Array.from(summary.children,el=>[el.marketKey,el]))
  const next=order?order.map(key=>cards.get(key)):markets.map(data=>{
   const signature=data.revision

@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8'}).trim()
 const id=docker('run','-d','--rm','-p','127.0.0.1::5000','-e','BIND=0.0.0.0:5000',
- 'motorwatch-mcp-check','/motors')
+ process.argv[2]||'motorwatch-mcp-check','/motors')
 try {
  const base='http://'+docker('port',id,'5000/tcp')
  const post=(path,body,headers={})=>fetch(base+path,{method:'POST',headers:{

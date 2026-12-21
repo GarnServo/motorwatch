@@ -168,7 +168,7 @@ export function createSettings({refresh,render}){
  function rules(){
   const alerts=appState.view==='alerts'
   const items=alerts?appState.config.alerts:appState.config.searches.filter_sets
-  content.innerHTML=(alerts?`<div class="panel"><div class="block"><h2>Ready to send · ${alertState.deals.total}</h2><p>Choose all matching listings or only deals below the median for similar vehicles.</p>${deliveryNames().length?'<p>Up to 500 vehicles per digest · '+deliveryNames().join(', ')+'</p>':'<p><a class="btn" href="#channels">Set up notifications</a></p>'}</div>${alertState.deals.items.map(review).join('')||empty('No pending deals for the enabled channels.')}${alertState.deals.total>50?reviewPager():''}</div>`:'')+
+  content.innerHTML=(alerts?`<div class="panel"><div class="block"><h2>Ready to send · ${alertState.deals.total}</h2><p>Choose all matching listings or only deals below the median for similar vehicles.</p>${deliveryNames().length?'<p>Up to 500 vehicles per digest · '+deliveryNames().join(', ')+'</p>':'<p><a class="btn" href="#channels">Set up notifications</a></p>'}</div>${alertState.reviewReady?(alertState.deals.items.map(review).join('')||empty('No pending deals for the enabled channels.'))+(alertState.deals.total>50?reviewPager():''):'<p class="empty" role="status">Loading deals…</p>'}</div>`:'')+
   `<div class="panel"><div class="block line"><h2>${alerts?'Alert rules':'Vehicle searches'}</h2>${alerts?'':btn('pages',appState.config.searches.max_pages+' pages per search','settings')}</div>
   ${items.map((f,i)=>`<div class="line block"><div><h3>${esc(f.name)}</h3><p>${esc([vehicleSummary(f),describe(f.attributes),f.max_price&&'Up to '+money(f.max_price),f.max_kms&&num(f.max_kms)+' km max',alerts&&f.all_matches&&'All matches',alerts&&'Last '+(f.days_back??3)+' days'].filter(Boolean).join(' · ')||'All vehicles')}</p></div>${btn('edit:'+i,'Edit<span class="sr"> '+esc(f.name)+'</span>')}</div>`).join('')||empty('Create your first rule to get started.')}</div>`
  }
@@ -177,7 +177,6 @@ export function createSettings({refresh,render}){
   if(key==='searches'){listingState.includeOutside=false;appState.loading?.abort();appState.loading=null;await refresh();return}
   const next=await loadDeals()
   if(!next)return
-  alertState.deals=next
   await render()
  }
  async function edit(index){
@@ -369,7 +368,6 @@ export function createSettings({refresh,render}){
   appState.channels=await api('channels',{channel:k,value})
   const next=await loadDeals()
   if(!next)return
-  alertState.deals=next
   await render()
   })
   if(email){
@@ -391,7 +389,7 @@ export function createSettings({refresh,render}){
    appState.channels=await api('channels',{channel:k,value:null})
    dialog.close()
    const next=await loadDeals()
-   if(next){alertState.deals=next;render()}
+   if(next)await render()
   }catch(e){error(e)}
   }
  }

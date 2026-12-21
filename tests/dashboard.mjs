@@ -24,6 +24,7 @@ function setup(){
    return reply(listings.slice(0,120).map((car,rank)=>({...car,rank,total:120,bin:Math.round(rank*1024/119),delta:rank-59.5})))
   }
   if(url==='/api/vehicle')return reply({...listings.find(c=>c.listing_id===args.id),related:[]})
+  if(url==='/api/deals'&&args.summary)return reply({...fixtures.deals,items:[]})
   if(url!=='/api/browse')return reply(fixtures[url.slice(5)])
   const {q,tab,dir,page,size,saved}=args
   const all=listings.filter(c=>c.title.toLowerCase().includes(q))
@@ -216,6 +217,18 @@ async function galleryProbe(check){
   await dismissed
   dispose()
   check(!retained(),'released all pool sources')
+  sheet.innerHTML='<div class="gallery"></div>'
+  const budgetRoot=sheet.firstChild
+  const releaseBudget=mountGallery(budgetRoot,{title:'Budget probe',photos:['200.jpg','201.jpg','202.jpg']})
+  try{
+   const displayed=()=>budgetRoot.querySelector('.frame img')
+   await waitFor(()=>displayed()?.naturalWidth===1024,'full-size budget fixture')
+   for(const id of [201,202]){
+    budgetRoot.querySelector('[data-photo=next]').click()
+    await waitFor(()=>displayed()?.src.endsWith('/'+id+'.jpg')&&displayed().naturalWidth,'full-size photo navigation')
+   }
+   check(retained()<=2&&!images.some(img=>img.getAttribute('src')?.endsWith('/200.jpg')),'decoded pixel budget evicts the oldest full-size photo')
+  }finally{releaseBudget()}
   return 'Gallery cached swap '+cached.toFixed(2)+'ms, pool '+held+' before disposal, '+writes+' redundant zoom writes. '
  }finally{
   window.Image=NativeImage
@@ -355,11 +368,17 @@ async function verify(dark,measure,reduced,fallback){
  Object.defineProperty(window,'localStorage',{value:originalStorage})
  let finishPreview
  const delayed=new Promise(resolve=>finishPreview=resolve)
- window.fetch=(url,options)=>url==='/api/deals'?delayed:fetchDashboard(url,options)
+ window.fetch=(url,options)=>{
+  if(url!=='/api/deals')return fetchDashboard(url,options)
+  const args=JSON.parse(options.body)
+  if(args.visible)return Response.json({total:1,matches:['1'],revision:'late'})
+  check(args.summary,'listings request only the alert summary')
+  return delayed
+ }
  const waiting=refresh()
  await settle()
  check($('tbody')&&$('#summary article'),'listings visible during pending preview')
- finishPreview(Response.json({total:1,items:[{listing_id:'1'}],channels:[]}))
+ finishPreview(Response.json({total:1,items:[],channels:[],revision:'late'}))
  await waiting
  check($('tbody tr .match'),'late alert badge')
  // A listing can change between the two independent worker snapshots.
@@ -373,19 +392,43 @@ async function verify(dark,measure,reduced,fallback){
  const tones=[luminance(style.color),luminance(style.backgroundColor)].sort((a,b)=>a-b)
  check((tones[1]+.05)/(tones[0]+.05)>=4.5,'alert badge contrast')
  check(openerBadge.getBoundingClientRect().height>=24,'alert badge hit area')
+ let completeVehicle,vehicleSignal,alertSignal
+ window.fetch=(url,options)=>{
+  if(url==='/api/vehicle'){
+   vehicleSignal=options.signal
+   return new Promise(resolve=>{completeVehicle=resolve})
+  }
+  if(url==='/api/deals'){
+   alertSignal=options.signal
+   return new Promise((resolve,reject)=>alertSignal.addEventListener('abort',()=>reject(alertSignal.reason),{once:true}))
+  }
+  return fetchDashboard(url,options)
+ }
+ openerBadge.click()
+ check(dialog.open&&dialog.textContent.includes('Loading vehicle details'),'immediate detail shell')
+ const cancelled=new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}))
+ dialog.requestClose()
+ await cancelled
+ check(vehicleSignal.aborted&&alertSignal.aborted,'closing detail cancels both requests')
+ completeVehicle(Response.json({title:'Cancelled',related:[]}))
+ await settle()
+ check(!dialog.open&&!dialog.textContent.includes('Cancelled'),'late response cannot reopen detail')
  for(const inventory of ['old','current']){
+  let finishEvidence
+  const evidence=new Promise(resolve=>{finishEvidence=resolve})
   window.fetch=async(url,options)=>{
    if(url==='/api/deals'){
     check(JSON.parse(options.body).listing_id==='1','badge targets exact listing')
-    return Response.json({inventory,item:{listing_id:'1',price:10000,median:12500,comparisons:9,discount:20,comparisonRule:'Daily'}})
+    return evidence
    }
    const response=await fetchDashboard(url,options)
    return url==='/api/vehicle'?Response.json({...await response.json(),inventory:'current',photo:'7.jpg',photos:['7.jpg','8.jpg','invalid']}):response
   }
   openerBadge.focus()
   openerBadge.click()
-  for(let i=0;i<30&&!dialog.open;i++)await settle()
-  check(dialog.open&&$('.detail-evidence'),'badge opens vehicle')
+  for(let i=0;i<30&&!$('.detail-evidence');i++)await settle()
+  check(dialog.open&&$('.detail-evidence')&&$('.alert-evidence [role=status]'),'vehicle details appear during pending alert evidence')
+  for(let i=0;i<30&&!$('dialog img.hero');i++)await settle()
   const hero=$('dialog img.hero')
   check(hero&&new URL(hero.src).origin===location.origin,'isolated photo fixture')
   if(inventory==='old')check(!hero.complete,'comparison available before slow photo')
@@ -418,6 +461,8 @@ async function verify(dark,measure,reduced,fallback){
    await returned
    check(dialog.open&&document.activeElement===gallery.querySelector('.frame'),'return to preview')
   }
+  finishEvidence(Response.json({inventory,item:{listing_id:'1',price:10000,median:12500,comparisons:9,discount:20,comparisonRule:'Daily'}}))
+  await settle()
   check(Boolean($('.alert-evidence .saving'))===(inventory==='current'),'only show current alert evidence')
   if(inventory==='old')check($('.alert-evidence [data-act=retry]'),'stale alert recovery')
   else check($('.alert-evidence').textContent.includes('9 other vehicles'),'alert excludes listing')
@@ -430,15 +475,18 @@ async function verify(dark,measure,reduced,fallback){
  // A membership request may finish after pagination or a new generation.
  const pending={total:101,items:[],channels:[],revision:'a'}
  deals=pending
- let obsolete
+ let obsolete,badgeRequests=0
  window.fetch=(url,options)=>{
   if(url!=='/api/deals')return fetchDashboard(url,options)
   const {visible}=JSON.parse(options.body)
+  badgeRequests++
   check(visible.length===10,'visible badge bound')
   if(!obsolete)return new Promise(resolve=>{obsolete=resolve})
-  return Response.json({matches:['2'],revision:'a',total:101})
+  return Response.json({matches:['2'],revision:'a2',total:101})
  }
- const oldBadges=applyBadges()
+ const oldBadges=Promise.all([applyBadges(),applyBadges()])
+ check(badgeRequests===1,'coalesce pending badge lookups')
+ deals={...pending,revision:'a2'}
  await applyBadges()
  obsolete(Response.json({matches:['1'],revision:'a',total:101}))
  await oldBadges
@@ -446,8 +494,22 @@ async function verify(dark,measure,reduced,fallback){
  window.fetch=(url,options)=>url==='/api/deals'?
   Response.json(JSON.parse(options.body).visible?{revision:'b',matches:[],total:0}:{revision:'b',total:0,channels:[],items:[]}):
   fetchDashboard(url,options)
+ deals={...pending,revision:'a3'}
  await applyBadges()
  check(!$('.match')&&deals.total===0,'badge generation change')
+ let expiryCalls=0
+ window.fetch=(url,options)=>{
+  if(url!=='/api/deals')return fetchDashboard(url,options)
+  if(JSON.parse(options.body).visible)return Response.json({revision:'timed',matches:['1'],total:1})
+  expiryCalls++
+  return Response.json(expiryCalls===1?{revision:'timed',total:1,channels:[],items:[],expires:Date.now()/1000+.3}:
+   {revision:'expired',total:0,channels:[],items:[]})
+ }
+ await loadDeals()
+ await applyBadges()
+ check($('tr[data-id="1"] .match'),'badge before expiry')
+ for(let i=0;i<50&&expiryCalls<2;i++)await new Promise(resolve=>setTimeout(resolve,25))
+ check(expiryCalls===2&&!$('.match')&&deals.total===0,'expire badges without a navigation')
  window.fetch=fetchDashboard
  const chart=$('#summary article')
  await refresh()
@@ -905,7 +967,8 @@ const server=createServer(async(req,res)=>{
   res.writeHead(503,{'Cache-Control':'no-store'}).end()
  }else if(req.url.startsWith('/photo?')){
   res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store'})
-  setTimeout(()=>res.end('<svg xmlns="http://www.w3.org/2000/svg" width="352" height="264"><rect width="352" height="264"/></svg>'),req.url.startsWith('/photo?slow=')?350:15)
+  const size=/\/20[0-2]\.jpg$/.test(req.url)?'width="1024" height="1024"':'width="352" height="264"'
+  setTimeout(()=>res.end('<svg xmlns="http://www.w3.org/2000/svg" '+size+'><rect '+size+'/></svg>'),req.url.startsWith('/photo?slow=')?350:15)
  }else if(/^\/(app|ui\/[a-z]+)\.js$/.test(req.url)){
   const name=req.url.slice(1)
   res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'})

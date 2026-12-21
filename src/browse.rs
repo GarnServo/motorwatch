@@ -252,6 +252,13 @@ impl ReadQuery {
             "/api/deals" => {
                 let query: ReviewQuery = decode_request(body)?;
                 ensure!(
+                    !query.summary
+                        || (query.start == 0
+                            && query.visible.is_none()
+                            && query.listing_id.is_none()),
+                    "Summary does not take page or listing selectors"
+                );
+                ensure!(
                     query.listing_id.is_some()
                         || query.visible.as_ref().is_none_or(|ids| ids.len() <= 100),
                     "Too many badge lookups"
@@ -490,6 +497,7 @@ struct VehicleDetail<'a> {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct ReviewQuery {
+    summary: bool,
     start: usize,
     visible: Option<Vec<String>>,
     listing_id: Option<String>,
@@ -503,6 +511,8 @@ struct ReviewDetail<'a> {
 
 #[derive(Serialize)]
 struct ReviewBadges<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires: Option<i64>,
     revision: &'a str,
     total: usize,
     matches: Vec<String>,
@@ -510,6 +520,8 @@ struct ReviewBadges<'a> {
 
 #[derive(Serialize)]
 struct ReviewPage<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires: Option<i64>,
     start: usize,
     items: Vec<deals::ReviewItem<'a>>,
     channels: &'a BTreeSet<&'static str>,
@@ -558,9 +570,14 @@ impl Preview {
                 inventory: inventory.to_string(),
             })?);
         }
+        // Deal windows are local wall-clock seconds. Send the remaining
+        // lifetime against a Unix clock so browsers can expire badge caches.
+        let expires = (self.expires != i64::MAX)
+            .then(|| chrono::Utc::now().timestamp() + (self.expires - deals::materialized::now()));
         if let Some(mut ids) = args.visible {
             ids.retain(|id| self.positions.contains_key(id));
             return Ok(serde_json::to_string(&ReviewBadges {
+                expires,
                 revision: &self.revision,
                 total: self.items.len(),
                 matches: ids,
@@ -571,10 +588,11 @@ impl Preview {
             .items
             .iter()
             .skip(start)
-            .take(50)
+            .take(if args.summary { 0 } else { 50 })
             .map(deals::Item::review)
             .collect::<Vec<_>>();
         Ok(serde_json::to_string(&ReviewPage {
+            expires,
             start,
             items,
             channels: &self.channels,
@@ -663,9 +681,7 @@ impl Cache {
                     index.reprice(scope, None);
                 }
                 match query {
-                    ListingQuery::Browse(query) => {
-                        Ok(serde_json::to_string(&index.page(c, *query)?)?)
-                    }
+                    ListingQuery::Browse(query) => index.page(c, *query),
                     ListingQuery::Point(query) => {
                         Ok(serde_json::to_string(&index.points(c, query)?)?)
                     }
@@ -774,8 +790,17 @@ impl Market {
         }
     }
 }
+// The selection owns a single bounded response. A reprice or changed
+// vehicle type invalidates the selection, forcing select() before reuse.
+struct RenderedPage {
+    start: usize,
+    size: usize,
+    reorder: bool,
+    body: String,
+}
 #[derive(Default)]
 struct Index {
+    last_page: Option<RenderedPage>,
     selected_type: Option<VehicleType>,
     vehicle_counts: VehicleCounts,
     sorted_by: Option<(Sort, bool)>,
@@ -1429,6 +1454,7 @@ impl Index {
     }
 
     fn select(&mut self, args: BrowseFilter) {
+        self.last_page = None;
         let BrowseFilter {
             q,
             location,
@@ -1571,21 +1597,21 @@ impl Index {
         self.query = Some(args);
     }
 
-    fn page(&mut self, c: &Connection, query: BrowseQuery) -> Result<BrowsePage<'_>> {
+    fn page(&mut self, c: &Connection, query: BrowseQuery) -> Result<String> {
         if self.query.as_ref() != Some(&query.filter) {
             self.select(query.filter);
         }
         let total = self.matches.len();
         let size = query.size.clamp(1, 100);
         let start = query.page.min(total.saturating_sub(1) / size) * size;
-        let rows = self
-            .matches
-            .iter()
-            .skip(start)
-            .take(size)
-            .map(|&i| self.summary(c, &self.rows[i]))
-            .collect::<Result<Vec<_>>>()?;
-        let markets = if query.known.as_deref() == Some(&self.revision) {
+        let reorder = query.known.as_deref() == Some(&self.revision);
+        if let Some(last) = &self.last_page
+            && (last.start, last.size, last.reorder) == (start, size, reorder)
+        {
+            return Ok(last.body.clone());
+        }
+        let rows = self.summaries(c, &self.matches[start..(start + size).min(total)])?;
+        let markets = if reorder {
             MarketUpdate::Reorder {
                 order: self
                     .markets
@@ -1602,7 +1628,7 @@ impl Index {
                     .collect(),
             }
         };
-        Ok(BrowsePage {
+        let body = serde_json::to_string(&BrowsePage {
             total,
             rows,
             groups: &self.groups,
@@ -1610,7 +1636,14 @@ impl Index {
             revision: &self.revision,
             empty: self.rows.is_empty(),
             markets,
-        })
+        })?;
+        self.last_page = (body.len() <= 256 * 1024).then(|| RenderedPage {
+            start,
+            size,
+            reorder,
+            body: body.clone(),
+        });
+        Ok(body)
     }
 
     fn points(&self, c: &Connection, query: PointQuery) -> Result<PointResponse<'_>> {
@@ -1687,15 +1720,29 @@ impl Index {
         }
     }
 
-    fn summary<'a>(&'a self, c: &Connection, car: &'a Car) -> Result<ListingSummary<'a>> {
-        let id = &self.strings[car.start..car.text];
+    fn summaries<'a>(
+        &'a self,
+        c: &Connection,
+        positions: &[usize],
+    ) -> Result<Vec<ListingSummary<'a>>> {
+        if positions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<_> = positions.iter().map(|&i| self.row_id(i)).collect();
         let mut stmt = c.prepare_cached(
             "SELECT title,photo,location,date_scraped,fuel,engine,
             CASE WHEN json_valid(specs) THEN json_extract(specs,'$.Transmission') END,
-            expired_at,relisted_as,listed_as FROM listings WHERE listing_id=?",
+            expired_at,relisted_as,listed_as,j.key
+            FROM json_each(?1) j JOIN listings ON listing_id=j.value",
         )?;
-        let mut row = stmt.query_row([id], |r| {
-            Ok(ListingSummary {
+        let mut rows = stmt.query([serde_json::to_string(&ids)?])?;
+        // json_each supplies the original array index regardless of SQLite join order.
+        let mut page: Vec<_> = (0..positions.len()).map(|_| None).collect();
+        while let Some(r) = rows.next()? {
+            let offset: usize = r.get(10)?;
+            let car = &self.rows[positions[offset]];
+            let id = ids[offset];
+            let mut row = ListingSummary {
                 bike: car.bike.as_deref(),
                 listing_id: id,
                 title: r.get(0)?,
@@ -1715,33 +1762,36 @@ impl Index {
                 median: self.models[car.model].median,
                 priced: self.models[car.model].by_price.len(),
                 revision: String::new(),
-            })
-        })?;
-        row.revision = fingerprint((
-            row.bike,
-            (
-                &row.title,
-                &row.photo,
-                &row.location,
-                &row.date_scraped,
-                &row.fuel,
-                &row.engine,
-                &row.transmission,
-            ),
-            (
-                &row.expired_at,
-                &row.relisted_as,
-                &row.listed_as,
-                row.price,
-                row.kilometres,
-                row.delta.map(f64::to_bits),
-                row.median.map(f64::to_bits),
-                row.priced,
-                row.in_scope,
-            ),
-        ))
-        .to_string();
-        Ok(row)
+            };
+            row.revision = fingerprint((
+                row.bike,
+                (
+                    &row.title,
+                    &row.photo,
+                    &row.location,
+                    &row.date_scraped,
+                    &row.fuel,
+                    &row.engine,
+                    &row.transmission,
+                ),
+                (
+                    &row.expired_at,
+                    &row.relisted_as,
+                    &row.listed_as,
+                    row.price,
+                    row.kilometres,
+                    row.delta.map(f64::to_bits),
+                    row.median.map(f64::to_bits),
+                    row.priced,
+                    row.in_scope,
+                ),
+            ))
+            .to_string();
+            page[offset] = Some(row);
+        }
+        page.into_iter()
+            .map(|row| row.context("Listing unavailable"))
+            .collect()
     }
     fn vehicle(&self, c: &Connection, car: &Car, inventory: i64) -> Result<VehicleDetail<'_>> {
         let id = &self.strings[car.start..car.text];
@@ -1878,6 +1928,41 @@ pub(super) fn vehicle_record(c: &Connection, id: &str) -> Result<V> {
 }
 
 #[test]
+fn repeated_page_respects_revision_scope_and_payload_shape() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    init(&c)?;
+    c.execute_batch(
+        "INSERT INTO listings(listing_id,title,price,make,model) VALUES
+        ('a','Alpha',10,'X','Y'),('b','Bravo',20,'X','Y');",
+    )?;
+    let mut cache = Cache::default();
+    let mut q = json!({"scope":{},"tab":"All","size":1,"sort":"price","dir":1});
+    let first = cache.read(&c, "/api/browse", q.clone())?;
+    assert_eq!(first, cache.read(&c, "/api/browse", q.clone())?);
+    q["known"] = serde_json::from_str::<V>(&first)?["revision"].clone();
+    for patch in [
+        json!({}),
+        json!({"page":1}),
+        json!({"size":2}),
+        json!({"scope":{"vehicle_type":"motorcycle"}}),
+        json!({"scope":{}}),
+    ] {
+        q.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        for _ in 0..2 {
+            assert_eq!(
+                cache.read(&c, "/api/browse", q.clone())?,
+                Cache::default().read(&c, "/api/browse", q.clone())?
+            );
+        }
+    }
+    c.execute_batch("UPDATE listings SET title='Changed' WHERE listing_id='a'")?;
+    assert!(cache.read(&c, "/api/browse", q)?.contains("Changed"));
+    Ok(())
+}
+
+#[test]
 fn incremental_queries_match_fresh_snapshots() -> Result<()> {
     let c = Connection::open_in_memory()?;
     super::init(&c)?;
@@ -1994,6 +2079,7 @@ fn listing_requests_validate_types_and_point_choices() {
         ("/api/point", r#"{"scope":{},"key":"BMW I8","bin":512}"#),
         ("/api/vehicle", r#"{"scope":{},"id":"1"}"#),
         ("/api/deals", r#"{"visible":["1"]}"#),
+        ("/api/deals", r#"{"summary":true}"#),
     ] {
         assert!(
             ReadQuery::parse(route, body.as_bytes()).is_ok(),
@@ -2023,6 +2109,7 @@ fn listing_requests_validate_types_and_point_choices() {
         ("/api/point", r#"{"scope":{},"key":"BMW I8","window":true}"#),
         ("/api/vehicle", r#"{"scope":{},"id":1}"#),
         ("/api/deals", r#"[]"#),
+        ("/api/deals", r#"{"summary":true,"start":50}"#),
     ] {
         assert!(
             ReadQuery::parse(route, body.as_bytes()).is_err(),

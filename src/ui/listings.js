@@ -1,7 +1,7 @@
 import { $, btn, comparison, content, error, esc, icon, mark, money, num, placeBefore, setText, persist, photo, submit, timestamp } from './view.js'
 import { describe, loadOptions, readAttributes, vehicleFields } from './filters.js'
-import { alertState, appState, listingState, pageSizes, saved, browseQuery, cancelBrowse, changeQuery } from './state.js'
-import { applyBadges, badge } from './alerts.js'
+import { appState, listingState, pageSizes, saved, browseQuery, cancelBrowse, changeQuery } from './state.js'
+import { applyBadges } from './alerts.js'
 import { api } from './api.js'
 import { market, marketPeek } from './markets.js'
 import { openSheet } from './dialogs.js'
@@ -23,56 +23,61 @@ function describeBike(b){
 }
 
 function list(){
- const previousSummary=$('#summary')
  const specText=[describeBike(listingState.bikeFilters),describe(listingState.specFilter)].filter(Boolean).join(' · ')
  const savedSpecs=appState.config.searches.filter_sets.filter(f=>Object.keys(f.attributes||{}).length).map(f=>f.name+' · '+describe(f.attributes))
  const constrained=savedSpecs.length>0
  const scope=[specText,constrained?(listingState.includeOutside?'Including vehicles outside searches':savedSpecs.join(' / ')):''].filter(Boolean).join(' · ')
  const n=[listingState.selectedModel,listingState.selectedLocation,listingState.low||listingState.high,listingState.includeOutside,...Object.keys(listingState.specFilter),...Object.keys(listingState.bikeFilters)].filter(Boolean).length
- const panelKey=JSON.stringify([scope,n,listingState.vehicleType])
- if(previousSummary?.panelKey===panelKey&&$('#results')){
-  const input=$('.search input')
-  if(input.value!==listingState.q)input.value=listingState.q
-  return results()
+ if(!$('#results')){
+  const keys=[['delta','vs median'],['year','Year'],['price','Price'],['kilometres','Odometer'],['date_scraped','First seen']]
+  content.innerHTML=`<div class="vehicle-types" role="group" aria-label="Vehicle type">${Object.entries(vehicleTypes).map(([key,label])=>`<button type="button" data-type="${key}" aria-pressed="${listingState.vehicleType===key}">${label}<span></span></button>`).join('')}</div>
+  <div id="listing-scope"></div><div id="summary"></div><div class="list-panel">
+  <div class="listing-tools">
+  <select id="statusFilter" aria-label="Listing status"></select>
+  <label class="search">${icon('searches')}<input type="search" aria-label="Search vehicles" placeholder="Search vehicles" value="${esc(listingState.q)}"></label>
+  ${btn('filter',n?'Filters · '+n:'Filters','settings')}
+  <label class="mobile-sort">Sort<select id="sort" aria-label="Sort listings">${keys.flatMap(([k,v])=>[1,-1].map(d=>`<option value="${k}:${d}" ${listingState.sort===k&&listingState.dir===d?'selected':''}>${v} ${d===1?'↑':'↓'}</option>`)).join('')}</select></label>
+  </div><div id="results"></div></div>`
+  $('.vehicle-types').onclick=e=>{
+   const button=e.target.closest('[data-type]')
+   if(!button||button.getAttribute('aria-pressed')==='true')return
+   const vehicleType=button.dataset.type
+   changeQuery({vehicleType,selectedModel:'',specFilter:{},bikeFilters:{}})
+   list()
+  }
+  $('#statusFilter').onchange=e=>{changeQuery({tab:e.target.value});results()}
+  $('.search input').oninput=e=>{
+   changeQuery({q:e.target.value})
+   cancelBrowse()
+   listingState.searchFrame=requestAnimationFrame(()=>results())
+  }
+  $('#sort').onchange=e=>{const [k,d]=e.target.value.split(':');changeQuery({sort:k,dir:+d});results()}
  }
- const keys=[['delta','vs median'],['year','Year'],['price','Price'],['kilometres','Odometer'],['date_scraped','First seen']]
- content.innerHTML=`<div class="vehicle-types" role="group" aria-label="Vehicle type">${Object.entries(vehicleTypes).map(([key,label])=>`<button type="button" data-type="${key}" aria-pressed="${listingState.vehicleType===key}">${label}<span></span></button>`).join('')}</div>
- ${scope?'<div class="scope line"><span>'+esc(scope)+'</span>'+btn('filter','Adjust')+'</div>':''}<div id="summary"></div><div class="list-panel">
- <div class="listing-tools">
- <select id="statusFilter" aria-label="Listing status"></select>
- <label class="search">${icon('searches')}<input type="search" aria-label="Search vehicles" placeholder="Search vehicles" value="${esc(listingState.q)}"></label>
- ${btn('filter',n?'Filters · '+n:'Filters','settings')}
- <label class="mobile-sort">Sort<select id="sort" aria-label="Sort listings">${keys.flatMap(([k,v])=>[1,-1].map(d=>`<option value="${k}:${d}" ${listingState.sort===k&&listingState.dir===d?'selected':''}>${v} ${d===1?'↑':'↓'}</option>`)).join('')}</select></label>
- </div><div id="results"></div></div>`
- if(previousSummary)$('#summary').replaceWith(previousSummary)
- $('#summary').panelKey=panelKey
- $('.vehicle-types').onclick=e=>{
-  const button=e.target.closest('[data-type]')
-  if(!button||button.getAttribute('aria-pressed')==='true')return
-  const vehicleType=button.dataset.type
-  changeQuery({vehicleType,selectedModel:'',specFilter:{},bikeFilters:{}})
-  list()
-  $('.vehicle-types [data-type="'+vehicleType+'"]').focus({preventScroll:true})
+ for(const button of document.querySelectorAll('.vehicle-types button')){
+  const pressed=String(button.dataset.type===listingState.vehicleType)
+  if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed)
  }
- $('#statusFilter').onchange=e=>{changeQuery({tab:e.target.value});results()}
- $('.search input').oninput=e=>{
-  changeQuery({q:e.target.value})
-  cancelBrowse()
-  listingState.searchFrame=requestAnimationFrame(()=>results())
+ const filter=$('.listing-tools [data-act="filter"]')
+ setText(filter.lastChild,n?'Filters · '+n:'Filters')
+ const scopePanel=$('#listing-scope')
+ if(scopePanel.scope!==scope){
+  scopePanel.scope=scope
+  scopePanel.innerHTML=scope?'<div class="scope line"><span>'+esc(scope)+'</span>'+btn('filter','Adjust')+'</div>':''
  }
- $('#sort').onchange=e=>{const [k,d]=e.target.value.split(':');changeQuery({sort:k,dir:+d});results()}
+ const input=$('.search input')
+ if(input.value!==listingState.q)input.value=listingState.q
  return results()
 }
 
 function row(c,first){
- const id=esc(c.listing_id),deal=alertState.dealIds.has(c.listing_id)
+ const id=esc(c.listing_id)
  const specs=(c.vehicle_type==='motorcycle'
   ?[c.engine_cc!=null?num(c.engine_cc)+' cc':c.engine,c.style,lamsLabels[c.lams],c.engine_hours!=null?num(c.engine_hours)+' h':'',c.fuel]
   :[c.transmission,c.fuel,c.engine]).filter(Boolean).join(' · ')
  return `<tr role="row" data-id="${id}">
  <td role="cell" class="name"><div class="vehicle"><div class="picture">${photo(c,false,first)||'<span>No photo</span>'}</div>
  <div><button class="title" type="button" data-act="car:${id}" aria-label="View ${esc(c.title)}, listing ${id}">${esc(c.title||'Untitled listing')}</button>
- <small>${esc(specs||'#'+c.listing_id)}</small>${Number.isFinite(c.delta)&&c.priced?`<small>${num(c.priced)} priced in this model</small>`:''}${deal?badge(c.listing_id):''}</div></div></td>
+ <small>${esc(specs||'#'+c.listing_id)}</small>${Number.isFinite(c.delta)&&c.priced?`<small>${num(c.priced)} priced in this model</small>`:''}</div></div></td>
  <td role="cell" class="cost"><b>${c.price?money(c.price):'—'}</b>${comparison(c)}</td>
  <td role="cell" class="distance"><span class="mobile" aria-hidden="true">Odometer</span>${c.kilometres==null?'—':num(c.kilometres)+' km'}</td>
  <td role="cell" class="place"><span class="mobile" aria-hidden="true">Location</span>${esc(c.location||'—')}</td>
@@ -85,13 +90,20 @@ async function results(){
  const controller=listingState.request=new AbortController()
  // One chart tree per vehicle type. Revalidate its revision before reattaching.
  const current=$('#summary'),type=listingState.vehicleType
+ const query=browseQuery()
+ const marketScope=JSON.stringify(query.scope)
+ if(current.marketScope!==marketScope){
+  marketPeek.reset()
+  current.inert=true
+ }
  const trees=current.trees??=new Map()
  const target=trees.get(type)??(trees.size?document.createElement('div'):current)
  let data
  try{
-  data=await api('browse',browseQuery(target.revision),controller.signal)
+  data=await api('browse',{...query,known:target.revision},controller.signal)
  }catch(e){
   if(!controller.signal.aborted&&e.name!=='AbortError'){
+   current.inert=false
    $('#subtitle').textContent=$('tbody tr')?'Showing previous results':'Listings unavailable'
    error(e)
   }
@@ -119,12 +131,15 @@ async function results(){
  filter.value=listingState.tab
  $('#sort').value=listingState.sort+':'+listingState.dir
  if(target!==current){
-  marketPeek.reset()
+  current.removeAttribute('id')
+  current.hidden=true
   target.id='summary'
   target.trees=trees
-  target.panelKey=current.panelKey
-  current.replaceWith(target)
+  if(!target.isConnected)current.after(target)
+  target.hidden=false
  }
+ target.marketScope=marketScope
+ target.inert=false
  trees.set(type,target)
  if(markets||data.marketOrder)market(markets,data.marketOrder)
  $('#summary').revision=data.revision
@@ -137,7 +152,7 @@ async function results(){
  if(!rows.length){
   const fresh=data.empty,unmarked=listingState.tab==='Saved'&&!saved.size
   output.innerHTML='<div class="empty">'+(unmarked?'<h2>No saved vehicles</h2><p>Use the bookmark beside a vehicle to save it here.</p><button data-act="tab:Active">Browse listings</button>':fresh?'<h2>No listings yet</h2><p>Set up a search, then run it to see vehicles here.</p><a class="btn" href="#searches">Manage searches</a>':'<h2>No matching listings</h2><p>Try another model, price range or listing status.</p>'+btn('reset','Show all listings'))+'</div>'
-  return
+  return applyBadges()
  }
  function heading(cls,key,label,secondary,caption){
  const active=[key,secondary].includes(listingState.sort)

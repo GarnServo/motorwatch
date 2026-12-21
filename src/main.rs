@@ -215,6 +215,9 @@ fn init(c: &Connection) -> Result<()> {
     INSERT OR IGNORE INTO cache_revisions VALUES(1,0,0);",
     )?;
     vehicle::init(c)?;
+    // Complete searches cover raw slugs. Canonical market aliases must never
+    // broaden expiry to a nearby model or trim.
+    c.execute_batch("CREATE INDEX IF NOT EXISTS active_search_scope ON listings(make COLLATE NOCASE,model COLLATE NOCASE,vehicle_type) WHERE expired_at IS NULL")?;
     deals::materialized::init(c)?;
     browse::init_changes(c)?;
     for action in ["INSERT", "UPDATE", "DELETE"] {

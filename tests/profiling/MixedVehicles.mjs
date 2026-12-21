@@ -12,6 +12,7 @@ assert.ok(images.length===1||images.length===2,'Pass one current image or the le
 const dir=mkdtempSync(join(tmpdir(),'motorwatch-bench-'))
 const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8'}).trim()
 const median=values=>values.toSorted((a,b)=>a-b)[Math.floor(values.length/2)]
+const p95=values=>values.toSorted((a,b)=>a-b)[Math.ceil(values.length*.95)-1]
 function seed(){
  const db=new DatabaseSync(join(dir,'sample.db'))
  try{db.exec(`CREATE TABLE listings(listing_id TEXT PRIMARY KEY,title TEXT,price INTEGER,kilometres INTEGER,year INTEGER,make TEXT,model TEXT,url TEXT,date_scraped TEXT,is_new INTEGER DEFAULT 1,location TEXT,specs TEXT,listed_as TEXT);
@@ -35,10 +36,17 @@ async function switches(){
  }
  await until(()=>$('tbody tr')&&$('#summary article'))
  const samples={}
+ performance.setResourceTimingBufferSize(3000)
  for(let i=0;i<10;i++){
   for(const [type,total,markets] of [['motorcycle',20000,100],['car',80000,400],['',100000,500]]){
    const button=$('.vehicle-types [data-type="'+type+'"]')
    const start=performance.now()
+   let dom=0,mutations=0
+   const observer=new MutationObserver(records=>{
+    mutations+=records.length
+    if(!dom&&$('#count')?.textContent.startsWith(total+' ')&&$('#summary').childElementCount===markets)dom=performance.now()
+   })
+   observer.observe(document.body,{subtree:true,childList:true})
    if(button)button.click()
    else{
     $('[data-act="filter"]').click()
@@ -52,7 +60,17 @@ async function switches(){
     $('tbody tr')&&$('#summary').childElementCount===markets)
    await frame()
    await frame()
-   if(i)(samples[type||'all']??=[]).push(performance.now()-start)
+   const end=performance.now()
+   observer.disconnect()
+   const browse=performance.getEntriesByType('resource').findLast(r=>r.startTime>=start&&r.name.endsWith('/api/browse'))
+   if(!browse||!dom)throw Error('Missing timing sample for '+type)
+   const worker=browse.serverTiming.find(t=>t.name==='worker')?.duration
+   if(i)for(const [stage,value] of Object.entries({total:end-start,dispatch:browse.startTime-start,
+    request:browse.responseEnd-browse.startTime,worker,commit:dom-browse.responseEnd,
+    frames:end-dom,mutations,bytes:browse.encodedBodySize})){
+    if(!Number.isFinite(value))throw Error('Missing '+stage)
+    ;(samples[(type||'all')+' '+stage]??=[]).push(value)
+   }
   }
  }
  return samples
@@ -77,7 +95,8 @@ async function browserCheck(id){
  try{
   await post(path+'/url',{url:'http://127.0.0.1:5000/'})
   const samples=await post(path+'/execute/async',{script:`const done=arguments[0];(${switches})().then(done,e=>done({error:e.message}))`,args:[]})
-  for(const [name,v] of Object.entries(samples))console.log('browser',name,median(v).toFixed(2)+' ms')
+  assert.ok(!samples.error,samples.error)
+  for(const [name,v] of Object.entries(samples))console.log('browser',name,median(v).toFixed(2),'p95',p95(v).toFixed(2))
  }finally{await fetch(driver+path,{method:'DELETE'})}
 }
 
@@ -120,7 +139,7 @@ async function benchmark(image,cacheTypes){
   }
   console.log(image)
   for(const [key,{ms,bytes,worker}] of Object.entries(times)){
-   console.log(key,median(ms).toFixed(2)+' ms',median(worker)+' worker ms',median(bytes)+' decoded bytes')
+   console.log(key,median(ms).toFixed(2)+' ms','p95',p95(ms).toFixed(2),median(worker)+' worker ms',median(bytes)+' decoded bytes')
   }
   await browserCheck(id)
  }finally{docker('stop','-t','2',id)}

@@ -100,8 +100,11 @@ for(const price of [10009,10099,10399]){
  const value=[{name:'testprice',max_price:price,min_discount:5}]
  config=await api('settings',{key:'alerts',previous:config.alerts,value})
  const start=performance.now();deals=await api('deals');const mid=performance.now()
- view='alerts';rules();document.body.offsetHeight
- results.push([deals.total,Math.round(mid-start),Math.round(performance.now()-mid),document.querySelectorAll('*').length,document.querySelectorAll('.review').length])
+ view='alerts';reviewReady=true;rules();document.body.offsetHeight
+ const paint=performance.now()
+ const summary=await api('deals',{summary:true})
+ if(summary.items.length||summary.total!==deals.total||summary.revision!==deals.revision||JSON.stringify(summary.channels)!==JSON.stringify(deals.channels))throw Error('summary parity')
+ results.push([deals.total,Math.round(mid-start),Math.round(paint-mid),document.querySelectorAll('*').length,document.querySelectorAll('.review').length,JSON.stringify(summary).length,JSON.stringify(deals).length])
 }
 render()
 const timings=[]
@@ -160,14 +163,14 @@ const ui=req(path+'/execute/async',{args:[],script:`const done=arguments[0]
  const first=document.querySelector('tbody tr').dataset.id
  const query=document.querySelector('.search input').value
  document.querySelector('tbody .match').click()
- await until(()=>dialog.open&&dialog.querySelector('.alert-evidence')&&dialog.querySelector('.detail-evidence'))
+ await until(()=>dialog.open&&dialog.querySelector('.alert-evidence .saving')&&dialog.querySelector('.detail-evidence'))
  if(!dialog.querySelector('.alert-evidence .saving')||!dialog.querySelector('[data-act="save:'+first+'"]'))throw Error('wrong alert evidence')
  dialog.close()
  await until(()=>!dialog.open)
  await until(()=>location.hash==='#listings'&&document.querySelector('tbody tr')?.dataset.id===first&&document.querySelector('.search input')?.value===query)
  if(document.querySelector('tbody tr').dataset.id!==first||document.querySelector('.search input').value!==query)throw Error('listing return after alert review')
  document.querySelector('tbody .title').click()
- await until(()=>dialog.open)
+ await until(()=>dialog.open&&dialog.querySelector('.detail-evidence'))
  dialog.querySelector('[data-act^="save:"]').click()
  await until(()=>document.querySelector('#statusFilter option[value="Saved"]').textContent.endsWith('1'))
  dialog.close()

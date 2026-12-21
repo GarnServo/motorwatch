@@ -396,8 +396,6 @@ fn reconcile(
         tx.prepare("INSERT OR IGNORE INTO sent SELECT filter,?1,price FROM sent WHERE id=?2")?;
     let columns = "SELECT listing_id,year,kilometres,price,location,photo,canonical_make,canonical_model,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.\"Number plate\"') END,vehicle_type,make,model FROM listings WHERE expired_at IS NULL";
     // A complete Trade Me search covers only the requested raw slugs.
-    let mut broad=tx.prepare(&format!("{columns} AND vehicle_type=?1 AND (?2='' OR make=?2 COLLATE NOCASE) AND (?3='' OR model=?3 COLLATE NOCASE)"))?;
-    let mut single = tx.prepare(&format!("{columns} AND listing_id=?1 AND last_seen IS ?2"))?;
     enum Coverage<'a> {
         Market(&'a str, &'a str, &'a str),
         Confirmed(&'a str, &'a Option<String>),
@@ -417,13 +415,37 @@ fn reconcile(
         .iter()
         .filter_map(|(id, (stamp, closed))| closed.then_some(Coverage::Confirmed(id, stamp)));
     for batch in markets.chain(confirmed) {
-        let mut rows = match batch {
-            Coverage::Market("car", make, model) => {
-                broad.query(params!["car", path_slug(make), path_slug(model)])?
+        let (predicate, values) = match batch {
+            Coverage::Market(kind, make, model) => {
+                let (make, model) = if kind == "car" {
+                    (path_slug(make), path_slug(model))
+                } else {
+                    (make.to_owned(), model.to_owned())
+                };
+                let mut values = vec![Some(kind.to_owned())];
+                let predicate = match (make.is_empty(), model.is_empty()) {
+                    (true, true) => "vehicle_type=?",
+                    (false, true) => "vehicle_type=? AND make=? COLLATE NOCASE",
+                    (true, false) => "vehicle_type=? AND model=? COLLATE NOCASE",
+                    (false, false) => {
+                        "vehicle_type=? AND make=? COLLATE NOCASE AND model=? COLLATE NOCASE"
+                    }
+                };
+                values.extend(
+                    [make, model]
+                        .into_iter()
+                        .filter(|v| !v.is_empty())
+                        .map(Some),
+                );
+                (predicate, values)
             }
-            Coverage::Market(kind, make, model) => broad.query(params![kind, make, model])?,
-            Coverage::Confirmed(id, stamp) => single.query(params![id, stamp])?,
+            Coverage::Confirmed(id, stamp) => (
+                "listing_id=? AND last_seen IS ?",
+                vec![Some(id.to_owned()), stamp.clone()],
+            ),
         };
+        let mut stmt = tx.prepare_cached(&format!("{columns} AND {predicate}"))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
         while let Some(r) = rows.next()? {
             let id: String = r.get(0)?;
             if cars.contains_key(&id) {
@@ -838,19 +860,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     })?;
     let enriched = std::time::Instant::now();
     drop(browser);
-    let matched = cars
-        .iter()
-        .filter(|(id, card)| {
-            let attrs = filters::attributes(
-                &card["specs"],
-                card["fuel"].as_str(),
-                card["engine"].as_str(),
-            );
-            source_filters
-                .iter()
-                .any(|(f, ids, _)| ids.contains(id.as_str()) && f.accepts(&attrs))
-        })
-        .count();
+    let matched = matched_count(&cars, &source_filters);
     let cached = cars.len() - fresh - missing;
     let saving = std::time::Instant::now();
     let result = save_checked(c, cars, &scopes, &source_filters, &checks)?;
@@ -867,6 +877,29 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     Ok(format!(
         "{result} out of {searches} · {matched} matches · {fresh} details updated, {missing} unavailable"
     ))
+}
+
+fn matched_count(
+    cars: &HashMap<String, V>,
+    sources: &[(Filter, std::collections::HashSet<String>, String)],
+) -> usize {
+    let mut memberships: HashMap<&str, Vec<&Filter>> = HashMap::new();
+    for (filter, ids, _) in sources {
+        for id in ids {
+            memberships.entry(id).or_default().push(filter);
+        }
+    }
+    cars.iter()
+        .filter_map(|(id, card)| Some((memberships.get(id.as_str())?, card)))
+        .filter(|(filters, card)| {
+            let attrs = filters::attributes(
+                &card["specs"],
+                card["fuel"].as_str(),
+                card["engine"].as_str(),
+            );
+            filters.iter().any(|f| f.accepts(&attrs))
+        })
+        .count()
 }
 pub fn smoke() -> Result<()> {
     let b = Browser::open()?;
@@ -886,6 +919,40 @@ mod tests {
     fn car(id: &str, model: &str) -> V {
         json!({"id":id,"year":2015,"make":"bmw","model":model,"price":89500,"km":33500,"title":"Car","url":"test"})
     }
+
+    #[test]
+    fn source_matches_use_only_searches_that_saw_each_listing() -> Result<()> {
+        let manual: Filter =
+            serde_json::from_value(json!({"attributes":{"Transmission":"manual"}}))?;
+        let unrestricted: Filter = serde_json::from_value(json!({}))?;
+        let cars = HashMap::from([
+            (
+                "overlap".into(),
+                json!({"specs":{"Transmission":"Automatic"}}),
+            ),
+            (
+                "restricted".into(),
+                json!({"specs":{"Transmission":"Automatic"}}),
+            ),
+            ("manual".into(), json!({"specs":{"Transmission":"Manual"}})),
+            ("unseen".into(), json!({"specs":{"Transmission":"Manual"}})),
+        ]);
+        let sources = [
+            (
+                manual,
+                ["overlap", "restricted", "manual"].map(String::from).into(),
+                String::new(),
+            ),
+            (
+                unrestricted,
+                ["overlap"].map(String::from).into(),
+                String::new(),
+            ),
+        ];
+        assert_eq!(matched_count(&cars, &sources), 2);
+        Ok(())
+    }
+
     #[test]
     fn extended_car_filters_and_scope() -> Result<()> {
         let mut f: Filter = serde_json::from_value(json!({

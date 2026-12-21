@@ -1,12 +1,13 @@
-import { mountGallery } from './gallery.js'
 import { marketPeek } from './markets.js'
 import { $, btn, comparison, dialog, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, timestamp } from './view.js'
 import { appState, listingState, scope } from './state.js'
 import { api } from './api.js'
 import { ruleEvidence } from './alerts.js'
 
-let disposeGallery
+let disposeGallery,detailRequest
 function openSheet(title,body,actions='',submit){
+ detailRequest?.abort()
+ detailRequest=null
  disposeGallery?.()
  disposeGallery=null
  marketPeek.hide()
@@ -67,23 +68,50 @@ function vehicleDetails(c){
  <h3>Listing history</h3><dl class="specifications">${cells(listing)}</dl>`
 }
 async function vehicle(id,withAlert=false){
- const token=++appState.detailToken
- let c,preview
+ openSheet('Vehicle details','<p role="status">Loading vehicle details…</p>')
+ ++appState.detailToken
+ const request=new AbortController()
+ detailRequest=request
+ const {signal}=request
+ const sheet=$('#sheet')
+ // A dashboard refresh can advance detailToken while this sheet remains open.
+ const active=()=>dialog.open&&!signal.aborted&&detailRequest===request
+ dialog.addEventListener('close',()=>{if(!dialog.open)request.abort()},{signal})
+ const preview=withAlert?api('deals',{listing_id:id},signal).catch(()=>null):null
+ let c
  try{
-  ;[c,preview]=await Promise.all([api('vehicle',{id,scope:scope()}),withAlert?api('deals',{listing_id:id}):null])
- }catch(e){if(token===appState.detailToken)error(e);return}
- if(token!==appState.detailToken)return
- const alert=preview?.item
- const current=alert&&alert.listing_id===id&&alert.price===c.price&&preview.inventory===c.inventory
- const explanation=withAlert?`<div class="alert-evidence"><b>Deal alert</b>${current?ruleEvidence(alert):'<p>This alert has changed or is no longer pending.</p>'+btn('retry','Reload data')}</div>`:''
+  c=await api('vehicle',{id,scope:scope()},signal)
+ }catch(e){
+  if(active()){
+   sheet.querySelector('form .block').replaceChildren()
+   error(e)
+  }
+  request.abort()
+  return
+ }
+ if(!active()){request.abort();return}
+ const explanation=withAlert?'<div class="alert-evidence"><b>Deal alert</b><div role="status">Loading alert evidence…</div></div>':''
  const link=/^https:\/\/www\.trademe\.co\.nz\//.test(c.url)?c.url:'https://www.trademe.co.nz/a/motors/cars/listing/'+encodeURIComponent(id)
- openSheet(c.title,`<div class="gallery"></div><div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
+ const gallery=[c.photo,...(Array.isArray(c.photos)?c.photos:[])].some(f=>typeof f==='string'&&/^\d+\.jpg$/.test(f))
+ sheet.querySelector('h2').textContent=c.title
+ sheet.querySelector('form .block').innerHTML=`${gallery?'<div class="gallery"></div>':''}<div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
  ${explanation}
  <div class="detail-evidence"><b>Active ${esc(modelLabel(c))} market</b>${comparison(c)}
  ${Number.isFinite(c.delta)&&c.priced?`<p>${num(c.priced)} priced listings, including this vehicle. Alert rules exclude it and may use a different group.</p>`:''}</div><p>Trade Me #${esc(id)}</p><hr style="border:0;border-bottom:1px solid var(--line);margin:20px 0">
- ${vehicleDetails(c)}${historyLinks(c)}`,
- `<a class="btn primary" target="_blank" rel="noopener noreferrer" href="${esc(link)}">View on Trade Me ${icon('open')}</a>`)
- disposeGallery=mountGallery($('#sheet .gallery'),c)
+ ${vehicleDetails(c)}${historyLinks(c)}`
+ sheet.querySelector('form .bar').innerHTML=`<a class="btn primary" target="_blank" rel="noopener noreferrer" href="${esc(link)}">View on Trade Me ${icon('open')}</a>`
+ const root=sheet.querySelector('.gallery')
+ if(root)import('./gallery.js').then(({mountGallery})=>{
+  if(active())disposeGallery=mountGallery(root,c)
+ }).catch(()=>{if(active())root.textContent='Photos unavailable'})
+ if(preview)preview.then(result=>{
+  if(!active())return
+  const alert=result?.item
+  const current=alert&&alert.listing_id===id&&alert.price===c.price&&result.inventory===c.inventory
+  const evidence=sheet.querySelector('.alert-evidence')
+  evidence.innerHTML='<b>Deal alert</b>'+(current?ruleEvidence(alert):'<p>'+
+   (result?'This alert has changed or is no longer pending.':'Could not load alert evidence.')+'</p>'+btn('retry','Reload data'))
+ })
 }
 
 export { openSheet, vehicle }

@@ -3,10 +3,25 @@ import { icon, photoURL } from './view.js'
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 const control=(action,label)=>`<button type="button" data-photo="${action}" aria-label="${label}" title="${label}">${icon(action)}</button>`
 
-// Keep the displayed node and the two most recently requested neighbours.
-// A pending decode belongs to its image, never to a particular navigation.
+// Two full-size CDN photos, or three smaller images. The displayed image
+// and the requested replacement stay pinned through the transition.
+const pixelBudget=2*1024*1024
 function imagePool(title,files){
  const images=new Map()
+ function discard(index,entry){
+  images.delete(index)
+  entry.img.removeAttribute('src')
+ }
+ function trim(visible,requested){
+  let pixels=0
+  for(const entry of images.values())pixels+=entry.pixels
+  for(const [index,entry] of images){
+   if(images.size<=3&&pixels<=pixelBudget)break
+   if(entry.img===visible||entry.img===requested)continue
+   pixels-=entry.pixels
+   discard(index,entry)
+  }
+ }
  function get(index,visible,preload=false){
   let entry=images.get(index)
   if(entry)images.delete(index)
@@ -20,30 +35,26 @@ function imagePool(title,files){
    img.fetchPriority=preload?'low':'high'
    // Start the request after setting priority, including for off-DOM images.
    img.src=photoURL(files[index],true)
-   entry={img,ready:false}
-   entry.decoded=img.decode().then(()=>entry.ready=true,()=>{
-    if(images.get(index)===entry)images.delete(index)
-    img.removeAttribute('src')
+   entry={img,ready:false,pixels:0}
+   entry.decoded=img.decode().then(()=>{
+    if(images.get(index)!==entry)return false
+    entry.pixels=img.naturalWidth*img.naturalHeight
+    return entry.ready=true
+   },()=>{
+    if(images.get(index)===entry)discard(index,entry)
     return false
    })
   }
   if(!preload)entry.img.fetchPriority='high'
   images.set(index,entry)
-  if(images.size>3){
-   for(const [key,item] of images){
-    if(item.img===visible)continue
-    images.delete(key)
-    item.img.removeAttribute('src')
-    break
-   }
-  }
+  trim(visible,entry.img)
   return entry
  }
  function clear(){
   for(const {img} of images.values())img.removeAttribute('src')
   images.clear()
  }
- return {get,clear,has:index=>images.has(index)}
+ return {get,trim,clear,has:index=>images.has(index)}
 }
 
 export function mountGallery(root,car){
@@ -62,7 +73,7 @@ export function mountGallery(root,car){
  const status=stage.querySelector('.photo-status')
  const counter=stage.querySelector('span')
  const wrap=n=>(n+count)%count
- let viewer,zoom,index=0,version=0,idle,loading,animation,pendingFrame,preload
+ let viewer,zoom,index=0,version=0,idle,loading,animation,pendingFrame,preload,requested
  function awake(e){
   clearTimeout(idle)
   if(stage.classList.contains('quiet'))stage.classList.remove('quiet')
@@ -85,8 +96,10 @@ export function mountGallery(root,car){
  function load(request,direction){
   const entry=pool.get(index,frame.firstChild)
   const {img}=entry
+  requested=img
   if(!frame.firstChild)frame.append(img)
   function finish(ok){
+   if(!signal.aborted)pool.trim(frame.firstChild,requested)
    if(request!==version||signal.aborted)return
    clearTimeout(loading)
    status.replaceChildren()
@@ -103,10 +116,18 @@ export function mountGallery(root,car){
     if(!reduced.matches)animation=img.animate([{translate:direction*14+'px 0',opacity:.82},{translate:'0 0',opacity:1}],{duration:160,easing:'ease-out'})
    }
    zoom?.fit()
+   pool.trim(img)
    const network=navigator.connection
-   // Give rapid navigation a chance to settle before speculating.
-   if(count>1&&!network?.saveData&&!network?.effectiveType?.endsWith('2g')){
-    preload=setTimeout(()=>pool.get(wrap(index+direction),img,true),80)
+   // A slower connection gets more time to settle before low-priority work.
+   if(count>1&&!network?.saveData&&!network?.effectiveType?.endsWith('2g')&&navigator.deviceMemory!==1){
+    preload=setTimeout(()=>{
+     if(document.hidden)return
+     const next=wrap(index+direction)
+     if(pool.has(next))return
+     pool.get(next,frame.firstChild,true).decoded.then(()=>{
+      if(!signal.aborted)pool.trim(frame.firstChild,requested)
+     })
+    },network?.effectiveType==='3g'?350:120)
    }
   }
   if(entry.ready)finish(true)
@@ -203,7 +224,7 @@ export function mountGallery(root,car){
   pool.clear()
   root.remove()
  }
- sheet.addEventListener('close',dispose,{once:true,signal})
+ sheet.addEventListener('close',()=>{if(!sheet.open)dispose()},{signal})
  show(0)
  return dispose
 }

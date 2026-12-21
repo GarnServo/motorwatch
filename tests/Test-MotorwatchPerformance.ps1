@@ -150,7 +150,7 @@ fn audit_relisting()->Result<()> {
         let seed=t.elapsed();
         let cars=make(100000);
         let start=std::time::Instant::now();
-        let closed=reconcile(&c,&cars,&[(Filter::default(),String::new())],"now")?;
+        let closed=reconcile(&c,&cars,&[(Filter::default(),String::new())],"now",&Default::default())?;
         assert_eq!(closed,n as usize);
         eprintln!("AUDIT reconcile n={n} models={models} seed={seed:?} elapsed={:?}",start.elapsed());
     }

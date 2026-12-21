@@ -70,9 +70,9 @@ const listingState={
 
 const alertState={
  reviewStart: 0,
- dealIds: new Set(),
+ reviewReady: false,
  previewGeneration: 0,
- badgeRequest: undefined,
+ badges: undefined,
  deals: {total:0,items:[],channels:[]}
 }
 

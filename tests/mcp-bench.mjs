@@ -46,13 +46,15 @@ async function instance(image){
 }
 try{
  const servers=[]
- for(const image of ['motorwatch-mcp-baseline','motorwatch-mcp-check'])servers.push(await instance(image))
+ const images=process.argv.slice(2)
+ assert.ok(!images.length||images.length===2)
+ for(const image of images.length?images:['motorwatch-mcp-baseline','motorwatch-mcp-check'])servers.push(await instance(image))
  const rare={make:'nissan',model:'350z',max_price:19999,attributes:{Transmission:'Manual'}}
- for(const [label,tool,args] of [['rare','listings',rare],['empty','listings',{...rare,model:'missing'}],['common','listings',{make:'toyota',model:'corolla'}],['status','status',{}]]){
+ for(const [label,tool,args] of [['rare','listings',rare],['empty','listings',{...rare,model:'missing'}],['common','listings',{make:'toyota',model:'corolla'}],['projected','listings',{make:'toyota',fields:['price']}],['summary','market_summary',{make:'toyota'}],['status','status',{}]]){
   const times=[[],[]]
   const results=await Promise.all(servers.map(fn=>fn(tool,args)))
   assert.deepEqual(...results)
-  if(tool==='listings')assert.equal(results[0].items.length,{rare:20,empty:0,common:25}[label])
+  if(tool==='listings')assert.equal(results[0].items.length,{rare:20,empty:0,common:25,projected:25}[label])
   for(let i=0;i<46;i++)for(const j of [i%2,1-i%2]){
    const t=performance.now()
    const value=await servers[j](tool,args)
@@ -64,7 +66,8 @@ try{
    a.sort((x,y)=>x-y)
    return [a[20],a[38]].map(v=>+v.toFixed(3))
   }))
-  if(label==='rare'||label==='empty')assert.ok(times[1][20]<times[0][20],'Selective query regression')
+  // Only the original pre-index baseline is expected to lose every selective comparison.
+  if(!images.length&&(label==='rare'||label==='empty'))assert.ok(times[1][20]<times[0][20],'Selective query regression')
  }
  const read=servers[1]
  const first=await read('listings',{make:'toyota',fields:['price']})
