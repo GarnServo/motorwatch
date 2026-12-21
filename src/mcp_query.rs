@@ -8,17 +8,14 @@ pub fn read(c: &Connection, args: &V, summary: bool) -> Result<V> {
         FROM listings WHERE listing_id > ? AND vehicle_type=?");
     let after = args["after"].as_str().unwrap_or("");
     let kind_name = f.vehicle_type.as_str();
-    let make = f
-        .make
-        .as_deref()
-        .map(|m| vehicle::market_make(f.motorcycle(), m));
+    let make = f.make.as_deref();
     let kind = f.kind();
     let mut values: Vec<&dyn rusqlite::ToSql> = vec![&after, &kind_name];
     if args["include_expired"] != true {
         sql.push_str(" AND expired_at IS NULL");
     }
     if make.is_some_and(|m| !m.is_empty()) {
-        sql.push_str(" AND canonical_make=? COLLATE NOCASE");
+        sql.push_str(" AND make=? COLLATE NOCASE");
         values.push(&make);
     }
     let mut models = f.models()?;

@@ -9,7 +9,7 @@ pub(super) mod watch;
 
 fn search_index(enabled: bool) -> Result<()> {
     db()?.execute_batch(if enabled {
-        "CREATE INDEX IF NOT EXISTS mcp_active_model ON listings(canonical_make COLLATE NOCASE,canonical_model COLLATE NOCASE,vehicle_type,listing_id) WHERE expired_at IS NULL"
+        "CREATE INDEX IF NOT EXISTS mcp_active_model ON listings(make COLLATE NOCASE,canonical_model COLLATE NOCASE,vehicle_type,listing_id) WHERE expired_at IS NULL"
     } else {
         "DROP INDEX IF EXISTS mcp_active_model"
     })?;

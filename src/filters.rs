@@ -115,20 +115,21 @@ impl Filter {
                 && model.eq_ignore_ascii_case(vehicle::canonical(make, requested)))
     }
     fn covers(&self, make: &str, model: &str) -> bool {
-        self.make.as_deref().is_none_or(|m| {
-            m.is_empty() || vehicle::market_make(self.motorcycle(), m).eq_ignore_ascii_case(make)
-        }) && {
-            let matches = |m: &str| self.matches_model(make, model, m);
-            match &self.model {
-                V::Null => true,
-                V::String(m) => matches(m),
-                V::Array(ms) => {
-                    ms.iter().all(V::is_string)
-                        && ms.iter().any(|m| m.as_str().is_some_and(matches))
+        self.make
+            .as_deref()
+            .is_none_or(|m| m.is_empty() || m.eq_ignore_ascii_case(make))
+            && {
+                let matches = |m: &str| self.matches_model(make, model, m);
+                match &self.model {
+                    V::Null => true,
+                    V::String(m) => matches(m),
+                    V::Array(ms) => {
+                        ms.iter().all(V::is_string)
+                            && ms.iter().any(|m| m.as_str().is_some_and(matches))
+                    }
+                    _ => false,
                 }
-                _ => false,
             }
-        }
     }
 }
 
@@ -155,9 +156,9 @@ pub fn tracked(
     for f in searches.iter().filter(|f| {
         f.motorcycle() == bike
             && (if bike {
-                f.make.as_deref().is_none_or(|m| {
-                    m.is_empty() || vehicle::market_make(true, m).eq_ignore_ascii_case(make)
-                })
+                f.make
+                    .as_deref()
+                    .is_none_or(|m| m.is_empty() || m.eq_ignore_ascii_case(make))
             } else {
                 f.covers(make, model)
             })
@@ -218,7 +219,7 @@ impl Eligibility {
             return Ok(self.last.as_ref().map(|(_, ids)| ids));
         }
         if slot.is_none() {
-            let mut query=c.prepare("SELECT listing_id,canonical_make,canonical_model,specs,fuel,engine FROM listings WHERE vehicle_type=? AND expired_at IS NULL AND price>0 AND make IS NOT NULL AND model IS NOT NULL")?;
+            let mut query=c.prepare("SELECT listing_id,make,canonical_model,specs,fuel,engine FROM listings WHERE vehicle_type=? AND expired_at IS NULL AND price>0 AND make IS NOT NULL AND model IS NOT NULL")?;
             let mut rows = query.query([rule.vehicle_type.as_str()])?;
             let mut vehicles = Groups::new();
             while let Some(r) = rows.next()? {

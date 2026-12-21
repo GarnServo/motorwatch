@@ -9,7 +9,7 @@ type Versions = BTreeMap<Market, i64>;
 
 pub fn init(c: &Connection) -> Result<()> {
     c.execute_batch("CREATE INDEX IF NOT EXISTS active_market_price ON listings(
-        vehicle_type,canonical_make COLLATE NOCASE,canonical_model COLLATE NOCASE,coalesce(listed_as,'classifieds'),price,listing_id,year,kilometres,relisted_as)
+        vehicle_type,make COLLATE NOCASE,canonical_model COLLATE NOCASE,coalesce(listed_as,'classifieds'),price,listing_id,year,kilometres,relisted_as)
         WHERE year IS NOT NULL AND expired_at IS NULL AND price>0;
         DROP INDEX IF EXISTS market;
         CREATE TABLE IF NOT EXISTS alert_results(
@@ -27,7 +27,7 @@ pub fn init(c: &Connection) -> Result<()> {
         let event = listing_event(action);
         let condition = match (action, alias) {
             ("UPDATE", "OLD") => {
-                "OLD.canonical_make IS NOT NEW.canonical_make OR OLD.canonical_model IS NOT NEW.canonical_model"
+                "OLD.make IS NOT NEW.make OR OLD.canonical_model IS NOT NEW.canonical_model"
             }
             ("UPDATE", _) => changes.as_str(),
             _ => "1",
@@ -37,8 +37,8 @@ pub fn init(c: &Connection) -> Result<()> {
         c.execute_batch(&format!(
             "CREATE TRIGGER IF NOT EXISTS alert_{action}_{alias}
             AFTER {event} ON listings WHEN ({condition}) AND EXISTS(SELECT 1 FROM alert_results)
-            AND {alias}.canonical_make<>'' AND {alias}.canonical_model<>''
-            BEGIN INSERT INTO alert_markets VALUES(lower({alias}.canonical_make),lower({alias}.canonical_model),1)
+            AND {alias}.make<>'' AND {alias}.canonical_model<>''
+            BEGIN INSERT INTO alert_markets VALUES(lower({alias}.make),lower({alias}.canonical_model),1)
             ON CONFLICT(make,model) DO UPDATE SET version=version+1; END;"
         ))?;
     }
@@ -46,7 +46,7 @@ pub fn init(c: &Connection) -> Result<()> {
     c.execute_batch(
         "CREATE TRIGGER IF NOT EXISTS alert_replace BEFORE INSERT ON listings
         WHEN EXISTS(SELECT 1 FROM alert_results)
-        BEGIN INSERT INTO alert_markets SELECT lower(canonical_make),lower(canonical_model),1 FROM listings
+        BEGIN INSERT INTO alert_markets SELECT lower(make),lower(canonical_model),1 FROM listings
         WHERE listing_id=NEW.listing_id AND make<>'' AND model<>''
         ON CONFLICT(make,model) DO UPDATE SET version=version+1; END;",
     )?;

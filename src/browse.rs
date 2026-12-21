@@ -830,7 +830,7 @@ impl Index {
             // Date order can jump between distant pages on every row.
             "NOT INDEXED"
         };
-        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,canonical_make,canonical_model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,vehicle_type,style,lams,engine_hours FROM listings {restrict}"))?;
+        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,make,model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,vehicle_type,style,lams,engine_hours FROM listings {restrict}"))?;
         let mut rows = if let Some(ids) = ids {
             st.query([serde_json::to_string(ids)?])?
         } else {
@@ -845,13 +845,13 @@ impl Index {
             };
             let (id, make, place) = (s(0), s(2), s(4));
             let bike = s(15) == "motorcycle";
-            let model = s(3);
-            name.clear();
-            name.push_str(if bike && make == "cf-moto" {
-                "CFMOTO"
+            let model = if bike {
+                vehicle::canonical(make, s(3))
             } else {
-                make
-            });
+                s(3)
+            };
+            name.clear();
+            name.push_str(make);
             name.push(' ');
             name.push_str(model);
             let vehicle_type = if bike {
@@ -1799,12 +1799,9 @@ pub(super) fn vehicle_record(c: &Connection, id: &str) -> Result<V> {
     let (listing, related) = stored_vehicle(&tx, id)?;
     // Match the outside=true dashboard market using only this make/model.
     let inventory: i64 = tx.query_row("SELECT listings FROM read_revisions", [], |r| r.get(0))?;
-    let make = listing
-        .make
-        .as_deref()
-        .map(|m| vehicle::market_make(listing.vehicle_type == VehicleType::Motorcycle, m));
+    let make = listing.make.as_deref();
     let kind = listing.vehicle_type.as_str();
-    let market = " FROM listings WHERE canonical_make IS ?1 COLLATE NOCASE AND canonical_model IS ?2 COLLATE NOCASE AND vehicle_type=?3 AND expired_at IS NULL AND relisted_as IS NULL AND price>0 AND coalesce(listed_as,'')<>'auctions'";
+    let market = " FROM listings WHERE make IS ?1 COLLATE NOCASE AND canonical_model IS ?2 COLLATE NOCASE AND vehicle_type=?3 AND expired_at IS NULL AND relisted_as IS NULL AND price>0 AND coalesce(listed_as,'')<>'auctions'";
     let values = params![make, listing.canonical_model, kind];
     let priced: usize = tx
         .prepare_cached(&format!("SELECT count(*){market}"))?
@@ -2450,45 +2447,5 @@ fn direct_vehicle_matches_dashboard() -> Result<()> {
         let raw = cache.read(&c, "/api/vehicle", json!({"scope":{"outside":true},"id":i}))?;
         assert_eq!(vehicle_record(&c, i)?, serde_json::from_str::<V>(&raw)?);
     }
-    Ok(())
-}
-
-#[test]
-fn cfmoto_markets_keep_trims_separate() -> Result<()> {
-    let c = Connection::open_in_memory()?;
-    super::init(&c)?;
-    for (id, (make, model)) in [
-        ("CF MOTO", "450 SR"),
-        ("CFMOTO", "450SR"),
-        ("cf-moto", "450SR-S"),
-        ("CF MOTO", "450 SR-S"),
-        ("cfmoto", "450SRS"),
-        ("cf-moto", "450SR-S Limited Edition"),
-        ("Other", "450 SR"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        c.execute(
-            "INSERT INTO listings(listing_id,make,model,price,url) VALUES(?1,?2,?3,?4,?5)",
-            params![
-                id,
-                make,
-                model,
-                (id + 1) * 100,
-                format!("{BIKE_ROOT}sports/cf-moto/listing/{id}")
-            ],
-        )?;
-    }
-    let data: V = serde_json::from_str(&Cache::default().read(
-        &c,
-        "/api/browse",
-        json!({"scope":{"vehicle_type":"motorcycle"},"tab":"All","sort":"price","size":10}),
-    )?)?;
-    assert_eq!(vehicle_record(&c, "0")?["median"], 150.);
-    assert_eq!(data["markets"].as_array().unwrap().len(), 4);
-    assert_eq!(data["rows"][0]["median"], 150.);
-    assert_eq!(data["rows"][2]["median"], 400.);
-    assert!(data["rows"][5]["median"].is_null());
     Ok(())
 }

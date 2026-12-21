@@ -222,7 +222,7 @@ fn append_query(url: &mut String, key: &str, value: &str) {
 }
 
 pub(super) fn search(f: &Filter, model: &str, page: u64) -> Result<String> {
-    let make = vehicle::market_make(f.motorcycle(), f.make.as_deref().unwrap_or(""));
+    let make = f.make.as_deref().unwrap_or("");
     let opts = &f.options;
     for (min, max, label) in [
         (f.engine_size_min, f.engine_size_max, "engine size"),
@@ -390,8 +390,8 @@ fn reconcile(
     )?;
     let mut inherit =
         tx.prepare("INSERT OR IGNORE INTO sent SELECT filter,?1,price FROM sent WHERE id=?2")?;
-    let columns = "SELECT listing_id,year,kilometres,price,location,photo,canonical_make,canonical_model,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.\"Number plate\"') END,vehicle_type FROM listings WHERE expired_at IS NULL";
-    let mut broad=tx.prepare(&format!("{columns} AND vehicle_type=?1 AND (?2='' OR canonical_make=?2 COLLATE NOCASE) AND (?3='' OR model=?3 COLLATE NOCASE)"))?;
+    let columns = "SELECT listing_id,year,kilometres,price,location,photo,make,canonical_model,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.\"Number plate\"') END,vehicle_type FROM listings WHERE expired_at IS NULL";
+    let mut broad=tx.prepare(&format!("{columns} AND vehicle_type=?1 AND (?2='' OR make=?2 COLLATE NOCASE) AND (?3='' OR model=?3 COLLATE NOCASE)"))?;
     let mut single = tx.prepare(&format!("{columns} AND listing_id=?1 AND last_seen IS ?2"))?;
     enum Coverage<'a> {
         Market(&'a str, &'a str, &'a str),
@@ -402,7 +402,7 @@ fn reconcile(
             return None;
         }
         let kind = f.vehicle_type.as_str();
-        let make = vehicle::market_make(f.motorcycle(), f.make.as_deref().unwrap_or(""));
+        let make = f.make.as_deref().unwrap_or("");
         seen.insert((kind, make, model))
             .then_some(Coverage::Market(kind, make, model))
     });
@@ -453,10 +453,7 @@ fn reconcile(
                 .filter(|(_, v)| {
                     if bike != v["url"].as_str().is_some_and(|u| u.starts_with(BIKE_ROOT))
                         || year != v["year"].as_i64()
-                        || !make.eq_ignore_ascii_case(vehicle::market_make(
-                            bike,
-                            v["make"].as_str().unwrap_or(""),
-                        ))
+                        || !make.eq_ignore_ascii_case(v["make"].as_str().unwrap_or(""))
                     {
                         return false;
                     }
