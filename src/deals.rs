@@ -165,26 +165,30 @@ fn calculate(
         ""
     };
     let restrict = if market.is_some() {
-        " AND make=?9 COLLATE NOCASE AND canonical_model=?10 COLLATE NOCASE"
+        " AND canonical_make=?9 COLLATE NOCASE AND canonical_model=?10 COLLATE NOCASE"
     } else {
         ""
     };
     let vehicle = f.vehicle_type.as_str();
     let latest = f.year_max.unwrap_or(i64::MAX);
     let mut candidates = c.prepare(&format!(
-        "SELECT listing_id,title,price,year,kilometres,make,canonical_model,url,photo,location,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.Transmission') END,coalesce(listed_as,'classifieds'),relisted_as IS NULL,unixepoch(date_scraped) FROM listings l {scan}
+        "SELECT listing_id,title,price,year,kilometres,canonical_make,canonical_model,url,photo,location,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.Transmission') END,coalesce(listed_as,'classifieds'),relisted_as IS NULL,unixepoch(date_scraped) FROM listings l {scan}
  WHERE expired_at IS NULL AND price>0 AND year IS NOT NULL AND make<>'' AND model<>''
  AND vehicle_type='{vehicle}'
  AND year<={latest} AND unixepoch(date_scraped)>=?1
- AND (?2 IS NULL OR make=?2 COLLATE NOCASE) AND (?3 IS NULL OR year>=?3)
+ AND (?2 IS NULL OR canonical_make=?2 COLLATE NOCASE) AND (?3 IS NULL OR year>=?3)
  AND (?4 IS NULL OR price>=?4) AND (?5 IS NULL OR price<=?5)
  AND (?6 IS NULL OR kilometres<=?6) AND (?7 IS NULL OR region_id=?7)
  AND (?8 IS NULL OR listed_as=?8)
  {restrict}
- ORDER BY make COLLATE NOCASE,canonical_model COLLATE NOCASE,coalesce(listed_as,'classifieds'),year,kilometres",
+ ORDER BY canonical_make COLLATE NOCASE,canonical_model COLLATE NOCASE,coalesce(listed_as,'classifieds'),year,kilometres",
     ))?;
     let cutoff = now - materialized::window(f);
-    let make = f.make.as_deref().filter(|m| !m.is_empty());
+    let make = f
+        .make
+        .as_deref()
+        .filter(|m| !m.is_empty())
+        .map(|m| vehicle::market_make(f.motorcycle(), m));
     let kind = f.kind();
     let mut args: Vec<&dyn rusqlite::ToSql> = vec![
         &cutoff,
@@ -201,7 +205,7 @@ fn calculate(
         args.push(b);
     }
     let mut rows = candidates.query(args.as_slice())?;
-    let mut comps=c.prepare("SELECT listing_id,year,kilometres,price FROM listings WHERE make=?1 COLLATE NOCASE AND canonical_model=?2 COLLATE NOCASE AND year IS NOT NULL AND relisted_as IS NULL AND expired_at IS NULL AND price>0 AND coalesce(listed_as,'classifieds')=?3 AND vehicle_type=?4 ORDER BY price")?;
+    let mut comps=c.prepare("SELECT listing_id,year,kilometres,price FROM listings WHERE canonical_make=?1 COLLATE NOCASE AND canonical_model=?2 COLLATE NOCASE AND year IS NOT NULL AND relisted_as IS NULL AND expired_at IS NULL AND price>0 AND coalesce(listed_as,'classifieds')=?3 AND vehicle_type=?4 ORDER BY price")?;
     let mut previous = None;
     let mut window = PriceWindow::default();
     let mut out = vec![];

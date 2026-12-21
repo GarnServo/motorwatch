@@ -830,7 +830,7 @@ impl Index {
             // Date order can jump between distant pages on every row.
             "NOT INDEXED"
         };
-        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,make,model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,vehicle_type,style,lams,engine_hours FROM listings {restrict}"))?;
+        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,canonical_make,canonical_model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,vehicle_type,style,lams,engine_hours FROM listings {restrict}"))?;
         let mut rows = if let Some(ids) = ids {
             st.query([serde_json::to_string(ids)?])?
         } else {
@@ -845,13 +845,13 @@ impl Index {
             };
             let (id, make, place) = (s(0), s(2), s(4));
             let bike = s(15) == "motorcycle";
-            let model = if bike {
-                vehicle::canonical(make, s(3))
-            } else {
-                s(3)
-            };
+            let model = s(3);
             name.clear();
-            name.push_str(make);
+            name.push_str(if bike && make == "cf-moto" {
+                "CFMOTO"
+            } else {
+                make
+            });
             name.push(' ');
             name.push_str(model);
             let vehicle_type = if bike {
@@ -2368,5 +2368,44 @@ fn upgrading_the_journal_does_not_double_log_changes() -> Result<()> {
             .get::<_, i64>(0))?,
         2
     );
+    Ok(())
+}
+
+#[test]
+fn cfmoto_markets_keep_trims_separate() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    super::init(&c)?;
+    for (id, (make, model)) in [
+        ("CF MOTO", "450 SR"),
+        ("CFMOTO", "450SR"),
+        ("cf-moto", "450SR-S"),
+        ("CF MOTO", "450 SR-S"),
+        ("cfmoto", "450SRS"),
+        ("cf-moto", "450SR-S Limited Edition"),
+        ("Other", "450 SR"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        c.execute(
+            "INSERT INTO listings(listing_id,make,model,price,url) VALUES(?1,?2,?3,?4,?5)",
+            params![
+                id,
+                make,
+                model,
+                (id + 1) * 100,
+                format!("{BIKE_ROOT}sports/cf-moto/listing/{id}")
+            ],
+        )?;
+    }
+    let data: V = serde_json::from_str(&Cache::default().read(
+        &c,
+        "/api/browse",
+        json!({"scope":{"vehicle_type":"motorcycle"},"tab":"All","sort":"price","size":10}),
+    )?)?;
+    assert_eq!(data["markets"].as_array().unwrap().len(), 4);
+    assert_eq!(data["rows"][0]["median"], 150.);
+    assert_eq!(data["rows"][2]["median"], 400.);
+    assert!(data["rows"][5]["median"].is_null());
     Ok(())
 }
