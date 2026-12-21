@@ -131,7 +131,7 @@ Turning MCP off blocks future requests and drops its active-model index. Existin
 2. Name the search `Manual MX-5s`. Enter `mazda` for **Make** and `mx-5` for **Models**. Use the names from the Trade Me search URL.
 3. Under **Vehicle specifications**, set **Transmission** to `Manual`. Select **Save changes**.
 4. Open **Listings** and select **Run search**. Check **Activity** for the result.
-5. Use **Filters** to narrow the results. Each eligible listing shows its asking price, the model median, the gap and the number of priced listings. Open the title for photos, specifications and history.
+5. Use **Filters** to narrow the results. Each eligible listing shows its asking price, the model median, the gap and the number of priced listings. Open the title for photos, specifications and history. Swipe or use the arrow keys to browse photos. Select a photo to expand it. Click, double-tap, pinch or scroll to zoom, then drag to pan. Zoom ranges from 25% to 600% and snaps briefly at 100% to fit the image. Press `0` to reset zoom or `F` for browser fullscreen where supported. Swipe down at the fitted size or click outside the photo to return to the listing.
 
 Select **Alert ready** on a listing to see that vehicle's alert and active market comparisons together. This works even if the alert is on a later review page. If the inventory changed between reads or the alert is no longer pending, select **Reload data** to check again. Closing the dialog returns you to the listing. Within the same tab, returning from another section keeps your filters and page.
 
@@ -139,9 +139,15 @@ Hover over the price line in **Active market** to preview a listing. On a touchs
 
 Leave the search price ceiling blank if you want to compare cheap cars against the wider market. Set your budget on the alert rule instead.
 
+### Narrow a search on Trade Me
+
+Both vehicle types support price, year, engine size, odometer, region, district and special offers. Examples starting with **e.g.** disappear as you type. Leaving a field blank applies no limit.
+
+For cars, **Search keywords** applies to each selected model. Open **More car filters** for condition, availability, body style, fuel, transmission, 4WD, seats, doors, colour, import history, safety rating and background checks. Select **Brand new** to enable availability. Trade Me applies these filters before Motorwatch downloads listings. **Vehicle specifications** applies exact matches to the downloaded details.
+
 ### Search for motorcycles
 
-In **New search**, switch to **Motorcycle** above **Name**. For a Yamaha R3 search, enter `sports` for **Category**, `yamaha` for **Make**, and `R3` for **Search keywords**. Category and make come from the Trade Me URL. Keywords go into `search_string`. You can limit engine size in cc, set the latest year, enter region and district IDs, and select LAMS approval.
+In **New search**, switch to **Motorcycle** above **Name**. For a Yamaha R3 search, select **Sports** under **Motorcycle style**, enter `yamaha` for **Make**, and enter `R3` for **Search keywords**. Choose **Any style** to search across styles. You can also filter by engine hours, fuel type and LAMS approval.
 
 Choose **Motorcycle** on the alert rule too. Alerts use the exact model shown in the listing and compare motorcycles separately from cars. Existing searches and rules default to **Car**.
 
@@ -185,7 +191,7 @@ Each channel receives a listing once at a given price, even when several rules m
 
 For example, a $10,000 listing alongside $12,000 and $16,000 listings has an active model median of $12,000. If both other cars qualify for the rule, the alert median is $14,000. When several rules match, the review names the rule supplying the displayed comparison. A channel can receive a different comparison if its first eligible rule differs. Sending rechecks eligibility and previous deliveries.
 
-Motorwatch can reuse vehicle details for seven days when price and mileage stay unchanged. Only a verified search can close missing listings within its coverage. A closed listing may have sold or moved outside the search. Motorwatch estimates relistings from plate, photo, price, and mileage matches.
+Motorwatch can reuse vehicle details for seven days when price, mileage and cover photo stay unchanged. A changed cover triggers a refresh. If a detail page supplies specifications without photos, Motorwatch retries on the next scrape after 24 hours and keeps any known gallery for the same cover. Only a verified search can close missing listings within its coverage. A closed listing may have sold or moved outside the search. Motorwatch estimates relistings from plate, photo, price, and mileage matches.
 
 ## Local data and backups
 

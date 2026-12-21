@@ -79,6 +79,7 @@ struct ListingSummary<'a> {
 #[derive(Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 struct MarketScope {
+    vehicle_type: Option<VehicleType>,
     outside: bool,
     specs: filters::Attributes,
 }
@@ -345,6 +346,8 @@ struct BrowsePage<'a> {
 #[derive(Serialize)]
 struct ListingOptions {
     models: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    motorcycle_models: Vec<String>,
     locations: Vec<String>,
     attributes: BTreeMap<String, BTreeSet<String>>,
     top: i64,
@@ -432,6 +435,7 @@ struct ListingRecord<'a> {
     location: Option<String>,
     fuel: Option<String>,
     engine: Option<String>,
+    photos: Vec<String>,
     specs: V,
     details_at: Option<i64>,
     relisted_as: Option<String>,
@@ -657,6 +661,7 @@ struct Car {
 #[derive(Default)]
 struct Market {
     key: String,
+    vehicle_type: VehicleType,
     count: usize,
     by_price: Vec<usize>,
     median: Option<f64>,
@@ -758,9 +763,12 @@ impl Index {
             name.push_str(make);
             name.push(' ');
             name.push_str(model);
-            if s(15).starts_with(BIKE_ROOT) {
+            let vehicle_type = if s(15).starts_with(BIKE_ROOT) {
                 name.push_str(" · Motorcycle");
-            }
+                VehicleType::Motorcycle
+            } else {
+                VehicleType::Car
+            };
             if name.is_ascii() {
                 name.make_ascii_uppercase();
             } else {
@@ -775,6 +783,7 @@ impl Index {
                 models.insert(key.to_owned(), id);
                 index.models.push(Market {
                     key: key.to_owned(),
+                    vehicle_type,
                     ..Market::default()
                 });
                 id
@@ -843,7 +852,7 @@ impl Index {
             }
             let tracked = filters::tracked(
                 &searches,
-                s(15).starts_with(BIKE_ROOT),
+                vehicle_type == VehicleType::Motorcycle,
                 make,
                 model,
                 &index.specs[attrs],
@@ -1123,6 +1132,7 @@ impl Index {
         self.options.get_or_insert_with(|| {
             let mut attributes = BTreeMap::<&str, BTreeSet<&str>>::new();
             let mut models = Vec::new();
+            let mut motorcycle_models = Vec::new();
             let mut locations = Vec::new();
             let mut used_models = vec![false; self.models.len()];
             let mut used_places = vec![false; self.places.len()];
@@ -1131,7 +1141,11 @@ impl Index {
             for v in &self.rows {
                 top = top.max(v.price.unwrap_or_default());
                 if !std::mem::replace(&mut used_models[v.model], true) {
-                    models.push(self.models[v.model].key.clone());
+                    let market = &self.models[v.model];
+                    if market.vehicle_type == VehicleType::Motorcycle {
+                        motorcycle_models.push(market.key.clone());
+                    }
+                    models.push(market.key.clone());
                 }
                 if !std::mem::replace(&mut used_places[v.place], true)
                     && !self.places[v.place].is_empty()
@@ -1146,6 +1160,7 @@ impl Index {
             }
             ListingOptions {
                 models,
+                motorcycle_models,
                 locations,
                 attributes: attributes
                     .into_iter()
@@ -1184,7 +1199,11 @@ impl Index {
             if !changed(v.model) {
                 continue;
             }
-            v.included = (scope.outside || v.tracked) && valid[v.attrs];
+            v.included = (scope.outside || v.tracked)
+                && valid[v.attrs]
+                && scope
+                    .vehicle_type
+                    .is_none_or(|kind| self.models[v.model].vehicle_type == kind);
             if !v.included || v.expired || v.relisted {
                 continue;
             }
@@ -1562,7 +1581,7 @@ fn stored_vehicle<'a>(
 ) -> Result<(ListingRecord<'a>, Vec<RelatedListing>)> {
     let mut stmt = c.prepare_cached(
             "SELECT title,price,kilometres,year,make,model,url,date_scraped,is_new,listed_as,
-                region_id,expired_at,last_seen,photo,location,fuel,engine,specs,details_at,relisted_as
+                region_id,expired_at,last_seen,photo,location,fuel,engine,specs,details_at,relisted_as,photos
              FROM listings WHERE listing_id=?",
         )?;
     let listing = stmt.query_row([id], |r| {
@@ -1593,6 +1612,12 @@ fn stored_vehicle<'a>(
                 .unwrap_or_default(),
             details_at: r.get(18)?,
             relisted_as: r.get(19)?,
+            photos: r
+                .get_ref(20)?
+                .as_str()
+                .ok()
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default(),
         })
     })?;
     let mut stmt = c.prepare_cached(
@@ -1868,6 +1893,47 @@ fn listing_contract_preserves_market_revisions_and_wire_fields() -> Result<()> {
     let bad_specs = read("/api/point", json!({"scope":{},"key":"BMW I8","rank":1}))?;
     assert_eq!(bad_specs["listing_id"], "b");
     assert!(bad_specs["transmission"].is_null());
+    Ok(())
+}
+
+#[test]
+fn vehicle_scope_filters_rows_counts_and_markets() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    super::init(&c)?;
+    c.execute_batch("INSERT INTO listings(listing_id,make,model,price,url,expired_at) VALUES
+        ('1','BMW','i8',100,NULL,NULL),
+        ('2','Yamaha','R3',200,'https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/sports/yamaha/listing/2',NULL),
+        ('3','Yamaha','R3',300,'https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/sports/yamaha/listing/3','2026');")?;
+    let mut cache = Cache::default();
+    let options: V = serde_json::from_str(&cache.read(&c, "/api/options", json!({}))?)?;
+    assert_eq!(
+        options["motorcycle_models"],
+        json!(["YAMAHA R3 · MOTORCYCLE"])
+    );
+    let mut args = json!({"scope":{"vehicle_type":"motorcycle"},"tab":"All","size":1,"saved":["1","3"],"sort":"price","dir":1});
+    let mut query = |a: &V| -> Result<V> {
+        Ok(serde_json::from_str(&cache.read(
+            &c,
+            "/api/browse",
+            a.clone(),
+        )?)?)
+    };
+    let bikes = query(&args)?;
+    assert_eq!(
+        bikes["groups"],
+        json!({"Active":1,"Expired":1,"All":2,"Saved":1})
+    );
+    assert_eq!(bikes["markets"].as_array().unwrap().len(), 1);
+    assert_eq!(bikes["rows"][0]["listing_id"], "2");
+    args["page"] = json!(1);
+    assert_eq!(query(&args)?["rows"][0]["listing_id"], "3");
+    args["page"] = json!(0);
+    args["scope"] = json!({"vehicle_type":"car"});
+    let cars = query(&args)?;
+    assert_eq!(cars["groups"]["All"], 1);
+    assert_eq!(cars["rows"][0]["listing_id"], "1");
+    args["scope"] = json!({});
+    assert_eq!(query(&args)?["groups"]["All"], 3);
     Ok(())
 }
 

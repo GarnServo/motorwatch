@@ -22,6 +22,7 @@ const specLabel=k=>k==='Engine size'?'Engine size (cc)':k
 function describe(attrs={}){
  return Object.entries(attrs).map(([k,v])=>['Seats','Doors','Cylinders','Number of owners','Engine size'].includes(k)?specLabel(k)+' '+v:pretty(v)).join(' · ')
 }
+const specExamples={'Body style':'sedan','Fuel type':'petrol','Exterior colour':'blue',Seats:5,Doors:4,Cylinders:4,'Engine size':1998,'Number of owners':2}
 function vehicleFields(attrs={},local=false){
  return appState.config.attribute_fields.map((key,i)=>{
   const current=attrs[key]||''
@@ -30,7 +31,7 @@ function vehicleFields(attrs={},local=false){
   const name='spec-'+key
   const control=local||key==='Transmission'||key==='Import history'?
    `<select name="${name}"><option value="">Any</option>${options}</select>`:
-   `<input name="${name}" list="suggest-${i}" value="${esc(current)}" placeholder="Any" maxlength="80"><datalist id="suggest-${i}">${options}</datalist>`
+   `<input name="${name}" list="suggest-${i}" value="${esc(current)}" placeholder="${specExamples[key]?'e.g. '+specExamples[key]:'Any'}" maxlength="80"><datalist id="suggest-${i}">${options}</datalist>`
   return `<label>${specLabel(key)}${control}</label>`
  }).join('')
 }

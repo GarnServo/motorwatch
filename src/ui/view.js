@@ -40,6 +40,9 @@ const paths={
  activity:'M2 12h5l3-9 4 18 3-9h5',
  settings:'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
  run:'M20 10a8 8 0 1 0-2 8M20 4v6h-6',
+ fullscreen:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',fit:'M9 3v6H3m18 0h-6V3m0 18v-6h6M3 15h6v6',
+ previous:'M15 5l-7 7 7 7',next:'M9 5l7 7-7 7',minus:'M5 12h14',
+ expand:'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
  plus:'M5 12h14M12 5v14',close:'M6 6l12 12M6 18 18 6',
  mail:'M3 5h18v14H3zM3 6l9 7 9-7',open:'M6 18 19 5M7 5h12v12'
 }
@@ -79,8 +82,9 @@ function inMarket(c){
 
 const modelKey=c=>c.marketKey??=([c.make,c.model].map(s=>(s||'').toUpperCase()).join(' ').trim()||'Unknown model')
 const modelLabel=c=>modelKey(c).replace(/^BMW I(\d)/,'BMW i$1').replace(/^MAZDA /,'Mazda ')
+export const photoURL=(file,large)=>`https://trademe.tmcdn.co.nz/photoserver/${large?'1024sq':'352x264c'}/${file}`
 function photo(c,large=false,first=false){
- return /^\d+\.jpg$/.test(c.photo)?`<img class="${large?'hero':'thumb'}" alt="${large?esc(c.title):''}" loading="${large||first?'eager':'lazy'}" decoding="async" ${large?'':'width="352" height="264"'} referrerpolicy="no-referrer" src="https://trademe.tmcdn.co.nz/photoserver/${large?'1024sq':'352x264c'}/${c.photo}">`:''
+ return /^\d+\.jpg$/.test(c.photo)?`<img class="${large?'hero':'thumb'}" alt="${large?esc(c.title):''}" loading="${large||first?'eager':'lazy'}" decoding="async" ${large?'':'width="352" height="264"'} referrerpolicy="no-referrer" src="${photoURL(c.photo,large)}">`:''
 }
 
 function difference(c){return c.delta}

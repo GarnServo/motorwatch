@@ -1,10 +1,14 @@
+import { mountGallery } from './gallery.js'
 import { marketPeek } from './markets.js'
-import { $, btn, comparison, dialog, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, photo, timestamp } from './view.js'
+import { $, btn, comparison, dialog, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, timestamp } from './view.js'
 import { appState, listingState, scope } from './state.js'
 import { api } from './api.js'
 import { ruleEvidence } from './alerts.js'
 
+let disposeGallery
 function openSheet(title,body,actions='',submit){
+ disposeGallery?.()
+ disposeGallery=null
  marketPeek.hide()
  const sheet=$('#sheet')
  const reuse=title==='Listing filters'&&sheet.filterBody===body
@@ -70,12 +74,13 @@ async function vehicle(id,withAlert=false){
  const current=alert&&alert.listing_id===id&&alert.price===c.price&&preview.inventory===c.inventory
  const explanation=withAlert?`<div class="alert-evidence"><b>Deal alert</b>${current?ruleEvidence(alert):'<p>This alert has changed or is no longer pending.</p>'+btn('retry','Reload data')}</div>`:''
  const link=/^https:\/\/www\.trademe\.co\.nz\//.test(c.url)?c.url:'https://www.trademe.co.nz/a/motors/cars/listing/'+encodeURIComponent(id)
- openSheet(c.title,`${photo(c,true)}<div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
+ openSheet(c.title,`<div class="gallery"></div><div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
  ${explanation}
  <div class="detail-evidence"><b>Active ${esc(modelLabel(c))} market</b>${comparison(c)}
  ${Number.isFinite(c.delta)&&c.priced?`<p>${num(c.priced)} priced listings, including this vehicle. Alert rules exclude it and may use a different group.</p>`:''}</div><p>Trade Me #${esc(id)}</p><hr style="border:0;border-bottom:1px solid var(--line);margin:20px 0">
  ${vehicleDetails(c)}${historyLinks(c)}`,
  `<a class="btn primary" target="_blank" rel="noopener noreferrer" href="${esc(link)}">View on Trade Me ${icon('open')}</a>`)
+ disposeGallery=mountGallery($('#sheet .gallery'),c)
 }
 
 export { openSheet, vehicle }

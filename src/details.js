@@ -35,14 +35,54 @@ if (location.pathname.startsWith('/a/motors/motorbikes/motorbikes/')) {
     }
   }
 }
+const photos = new Set();
+function collect(source) {
+  if (photos.size >= 100 || typeof source !== 'string') return;
+  for (const match of source.matchAll(/https:\/\/trademe\.tmcdn\.co\.nz\/photoserver\/[\w-]+\/(\d+\.jpg)\b/g)) {
+    photos.add(match[1]);
+    if (photos.size === 100) break;
+  }
+}
+// Motors renders only the current and adjacent slides (including the last
+// slide at the start). The thumbnail strip carries the full listing order.
+for (const thumbnail of document.querySelectorAll('tm-gallery-view tm-gallery-thumbnail-slider img.tm-gallery-view__thumbnail')) {
+  collect(thumbnail.getAttribute('src'));
+  collect(thumbnail.getAttribute('data-src'));
+  if (photos.size === 100) break;
+}
 // Some pages publish more vehicle fields in their structured data.
 for (const script of document.querySelectorAll('tm-motors-listing-json-ld script[type="application/ld+json"]')) {
   let car;
   try { car=JSON.parse(script.textContent); } catch { continue; }
+  if (!car) continue;
+  for (const item of Array.isArray(car.image) ? car.image : [car.image]) {
+    collect(item?.contentUrl || item?.url || item);
+    if (photos.size === 100) break;
+  }
   for (const [label,value] of Object.entries({
     'Transmission':car.vehicleTransmission,'Body style':car.bodyType,'Seats':car.vehicleSeatingCapacity,
     'Exterior colour':car.color,'Fuel type':car.fuelType,'Doors':car.numberOfDoors,
     'Year':car.vehicleModelDate,'Drive type':car.driveWheelConfiguration
   })) if (!attributes.has(label) && ['number','string'].includes(typeof value)) add(label,value);
 }
+// Images are disabled in WebDriver. Read lazy sources and thumbnails from markup.
+const scope = 'tm-gallery-view,tm-listing-photos,tm-listing-photo-gallery,tm-motors-listing-photos,tm-photo-gallery,tm-image-gallery,[class*="listing-photos__"],[class*="photo-gallery__"]';
+const sources = ['src','srcset','data-src','data-srcset','data-lazy-src','href','style'];
+const selector = sources.map(key=>'['+key+']').join(',');
+for (const gallery of document.querySelectorAll(scope)) {
+  if (photos.size === 100) break;
+  if (gallery.parentElement?.closest(scope)) continue;
+  const before = photos.size;
+  for (const node of [gallery,...gallery.querySelectorAll(selector)]) {
+    for (const key of sources) collect(node.getAttribute(key));
+    if (photos.size === 100) break;
+  }
+  // Custom elements can carry an entire gallery in a binding attribute.
+  if (photos.size === before && photos.size < 2) collect(gallery.outerHTML);
+}
+// During hydration the cover can arrive before the thumbnails. Let the
+// existing missing-gallery retry handle incomplete results.
+const caption = document.querySelector('tm-gallery-view img[alt^="Photo "]')?.getAttribute('alt');
+const expected = Math.min(100, Number(caption?.match(/ of (\d+)/)?.[1] || 1));
+if (attributes.size && photos.size >= expected) attributes.set('_photos', [...photos]);
 return attributes.size ? Object.fromEntries(attributes) : null;

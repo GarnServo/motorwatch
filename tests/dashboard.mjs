@@ -13,7 +13,7 @@ function setup(){
   make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null,
   inScope:true,median:10059.5,priced:120,delta:i===120?null:i-59.5
  }))
- const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:{total:0,items:[],channels:[]},options:{models:[],locations:[],attributes:{},top:20000},runs:[]}
+ const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:{total:0,items:[],channels:[]},options:{models:['BMW I8','YAMAHA R3'],motorcycle_models:['YAMAHA R3'],locations:[],attributes:{},top:20000},runs:[]}
  const reply=value=>({ok:true,json:async()=>structuredClone(value)})
  window.fetch=async (url,options)=>{
   const args=JSON.parse(options?.body||'{}')
@@ -93,6 +93,131 @@ async function benchmark(){
  }
  return '100-card layout visible/auto ms '+layout.map(median).join('/')+'; first image auto/high ms '+images.map(median).join('/')
 }
+async function galleryProbe(check){
+ const {mountGallery}=await import('/ui/gallery.js')
+ const sheet=document.createElement('dialog')
+ sheet.innerHTML='<div class="gallery"></div>'
+ document.body.append(sheet)
+ sheet.showModal()
+ const root=sheet.firstChild
+ const images=[]
+ const NativeImage=window.Image
+ window.Image=class extends NativeImage{
+  constructor(){super();images.push(this)}
+ }
+ const tick=()=>new Promise(requestAnimationFrame)
+ const waitFor=async(test,label)=>{
+  for(let i=0;i<120&&!test();i++)await new Promise(r=>setTimeout(r,16))
+  check(test(),label)
+ }
+ const dispose=mountGallery(root,{title:'Gallery probe',photos:Array.from({length:18},(_,i)=>(100+i)+'.jpg')})
+ try{
+  const frame=root.querySelector('.frame')
+  await waitFor(()=>frame.firstChild?.naturalWidth,'initial decode')
+  await tick()
+  frame.click()
+  const viewer=sheet.querySelector('.viewer')
+  const key=key=>viewer.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}))
+  const current=n=>frame.firstChild?.src.endsWith('/'+n+'.jpg')
+  const label=viewer.querySelector('[data-photo=reset]')
+  const pointer=(type,x,y,id=1,target=frame.firstChild)=>target.dispatchEvent(new PointerEvent('pointer'+type,{
+   pointerType:'touch',pointerId:id,isPrimary:id===1,clientX:x,clientY:y,bubbles:true
+  }))
+  check(viewer.open&&frame.firstChild.offsetHeight>=viewer.clientHeight-1,'fit small image to viewer')
+  const wheel=deltaY=>frame.dispatchEvent(new WheelEvent('wheel',{deltaY,cancelable:true}))
+  for(let i=0;i<5;i++)key('-')
+  await tick()
+  check(label.textContent==='25%'&&frame.firstChild.getBoundingClientRect().height===200,'zoom out below fit')
+  key('0')
+  wheel(100)
+  await tick()
+  check(label.textContent==='82%','wheel shrinks photo')
+  wheel(-90)
+  await tick()
+  check(label.textContent==='100%','snap near fit from below')
+  key('+')
+  wheel(300)
+  await tick()
+  check(label.textContent==='100%','crossing fit stops once')
+  for(let i=0;i<6;i++)wheel(5)
+  await tick()
+  check(label.textContent==='94%','fine wheel input escapes snap')
+  key('0')
+  for(let i=0;i<2;i++){pointer('down',640,400);pointer('up',640,400)}
+  await tick()
+  check(label.textContent==='250%','double tap')
+  key('0')
+  pointer('down',500,400)
+  pointer('down',700,400,2)
+  pointer('move',900,400,2)
+  pointer('up',900,400,2)
+  pointer('move',580,400)
+  pointer('up',580,400)
+  await tick()
+  check(label.textContent==='200%'&&current(100),'pinch then pan without navigation')
+  for(let i=0;i<4;i++)key('+')
+  await tick()
+  let writes=0
+  const observer=new MutationObserver(entries=>writes+=entries.length)
+  observer.observe(label,{childList:true})
+  for(let i=0;i<10;i++){key('+');await tick()}
+  observer.disconnect()
+  check(label.textContent==='600%'&&!writes,'no redundant zoom writes')
+  key('0')
+  pointer('down',640,400)
+  pointer('move',420,400)
+  pointer('cancel',420,400)
+  await tick()
+  check(current(100)&&!frame.style.translate,'cancel restores frame')
+  pointer('down',640,400)
+  pointer('move',420,400)
+  pointer('up',420,400)
+  await waitFor(()=>current(101),'touch swipe')
+  const start=performance.now()
+  key('Home')
+  check(current(100)&&images.filter(img=>img.src.endsWith('/100.jpg')).length===1,'instant cached return')
+  const cached=performance.now()-start
+  const beforeBurst=images.length
+  for(let i=0;i<14;i++)key('ArrowRight')
+  key('End')
+  check(current(101)&&frame.firstChild.naturalWidth,'keep last decoded photo during burst')
+  await waitFor(()=>current(117),'latest navigation wins')
+  check(images.length-beforeBurst===1,'one new image for a rapid navigation burst')
+  const retained=()=>images.filter(img=>img.hasAttribute('src')).length
+  check(retained()<=3,'bounded gallery pool')
+  key('ArrowLeft')
+  await waitFor(()=>viewer.querySelector('[data-photo=retry]'),'failed load offers retry')
+  check(current(117),'failed load keeps previous image')
+  viewer.querySelector('[data-photo=retry]').click()
+  await waitFor(()=>current(116),'retry recovers')
+  const held=retained()
+  const initialWidth=frameElement.width
+  frameElement.width=360
+  await waitFor(()=>frame.firstChild.offsetWidth===360,'resize to phone portrait')
+  check(viewer.scrollWidth===360&&viewer.querySelector('[data-photo=next]').getBoundingClientRect().right<=360,'mobile controls fit')
+  frameElement.width=initialWidth
+  await waitFor(()=>frame.firstChild.offsetHeight===800,'fit after orientation change')
+  const closed=new Promise(resolve=>viewer.addEventListener('close',resolve,{once:true}))
+  pointer('down',640,330)
+  pointer('move',640,510)
+  pointer('up',640,510)
+  await closed
+  check(sheet.open&&root.contains(frame)&&current(116),'swipe down keeps selection')
+  frame.click()
+  const dismissed=new Promise(resolve=>viewer.addEventListener('close',resolve,{once:true}))
+  pointer('down',5,100,1,frame)
+  pointer('up',5,100,1,frame)
+  await dismissed
+  dispose()
+  check(!retained(),'released all pool sources')
+  return 'Gallery cached swap '+cached.toFixed(2)+'ms, pool '+held+' before disposal, '+writes+' redundant zoom writes. '
+ }finally{
+  window.Image=NativeImage
+  dispose()
+  sheet.close()
+  sheet.remove()
+ }
+}
 async function verify(dark,measure,reduced,fallback){
  if(fallback)Object.defineProperty(Element.prototype,"moveBefore",{value:undefined})
  let lastCheck='starting dashboard'
@@ -110,8 +235,31 @@ async function verify(dark,measure,reduced,fallback){
  doc.querySelector('a').textContent='Yamaha YZF R3 2020\n34,800 km\n321 cc\nOr near offer\n$4,650'
  const [offer]=extractCards(true,doc).cards
  check(offer.kind==='classifieds'&&offer.price===4650,'near offer classified')
- const details=new DOMParser().parseFromString('<div class="tm-motors-vehicle-attributes__tag--content"><span> LAMS approved </span></div>','text/html')
+ const details=new DOMParser().parseFromString('<div class="tm-motors-vehicle-attributes__tag--content"><span> LAMS approved </span></div><tm-listing-photos><img data-src="https://trademe.tmcdn.co.nz/photoserver/1024sq/71.jpg"></tm-listing-photos>','text/html')
  const specs=extractVehicle('123',{readyState:'complete',querySelector:details.querySelector.bind(details),querySelectorAll:details.querySelectorAll.bind(details)},new URL(offer.url))
+ check(specs?._photos?.[0]==='71.jpg','lazy gallery extraction')
+ const cdn='https://trademe.tmcdn.co.nz/photoserver/1024sq/'
+ const structured=details.createElement('tm-motors-listing-json-ld')
+ const data=details.createElement('script')
+ data.type='application/ld+json'
+ data.textContent=JSON.stringify({image:[cdn+'70.jpg',{contentUrl:cdn+'71.jpg'}]})
+ structured.append(data)
+ details.body.append(structured)
+ details.querySelector('tm-listing-photos').insertAdjacentHTML('beforeend','<div class="photo-gallery__item"><source data-srcset="'+cdn+'72.jpg 1x, '+cdn+'73.jpg 2x"></div>')
+ const extract=()=>extractVehicle('123',{readyState:'complete',querySelector:details.querySelector.bind(details),querySelectorAll:details.querySelectorAll.bind(details)},new URL(offer.url))
+ check(extract()._photos.join()==='70.jpg,71.jpg,72.jpg,73.jpg','structured and nested sources in order')
+ data.textContent=JSON.stringify({image:Array.from({length:110},(_,n)=>cdn+n+'.jpg')})
+ check(extract()._photos.length===100,'bounded extraction')
+ data.textContent=JSON.stringify({image:cdn+'70.jpg'})
+ details.querySelector('tm-listing-photos').remove()
+ const motors=details.createElement('tm-gallery-view')
+ motors.innerHTML='<tm-gallery-carousel><img alt="Photo 1 of 4" data-src="'+cdn+'70.jpg"><img data-src="'+cdn+'73.jpg"></tm-gallery-carousel>'
+ details.body.append(motors)
+ check(!extract()._photos,'incomplete carousel does not cache a cover as the full gallery')
+ const strip=details.createElement('tm-gallery-thumbnail-slider')
+ strip.innerHTML=[70,71,72,73].map(id=>'<img class="tm-gallery-view__thumbnail" src="'+cdn.replace('1024sq','64x64m')+id+'.jpg">').join('')
+ motors.append(strip)
+ check(extract()._photos.join()==='70.jpg,71.jpg,72.jpg,73.jpg','Motors thumbnail order precedes wrapped slides')
  check(specs?.['LAMS approved']==='Yes','standalone LAMS badge')
  const fetchDashboard=window.fetch
  await refresh()
@@ -221,7 +369,7 @@ async function verify(dark,measure,reduced,fallback){
     return Response.json({inventory,item:{listing_id:'1',price:10000,median:12500,comparisons:9,discount:20,comparisonRule:'Daily'}})
    }
    const response=await fetchDashboard(url,options)
-   return url==='/api/vehicle'?Response.json({...await response.json(),inventory:'current',photo:'7.jpg'}):response
+   return url==='/api/vehicle'?Response.json({...await response.json(),inventory:'current',photo:'7.jpg',photos:['7.jpg','8.jpg','invalid']}):response
   }
   openerBadge.focus()
   openerBadge.click()
@@ -230,7 +378,35 @@ async function verify(dark,measure,reduced,fallback){
   const hero=$('dialog img.hero')
   check(hero&&new URL(hero.src).origin===location.origin,'isolated photo fixture')
   if(inventory==='old')check(!hero.complete,'comparison available before slow photo')
-  else await hero.decode()
+  else {
+   await hero.decode()
+   const gallery=$('dialog .gallery')
+   check(!$('.viewer'),'lazy viewer')
+   check(gallery.querySelector('span').textContent==='1 of 2','unique gallery')
+   gallery.querySelector('[data-photo=next]').click()
+   check(hero.isConnected,'previous photo retained until decode')
+   gallery.querySelector('.frame').click()
+   const viewer=$('.viewer')
+   check(viewer.querySelector('img')===hero,'reuse visible photo')
+   for(let i=0;i<100&&viewer.querySelector('img')===hero;i++)await new Promise(r=>setTimeout(r,10))
+   check(viewer.open&&viewer.querySelector('img').src.endsWith('8.jpg'),'expanded photo')
+   if(reduced)check(!viewer.querySelector('img').getAnimations().length,'reduced gallery motion')
+   viewer.querySelector('[data-photo=plus]').click()
+   await new Promise(requestAnimationFrame)
+   check(viewer.querySelector('[data-photo=reset]').textContent==='150%','zoom')
+   viewer.querySelector('[data-photo=next]').click()
+   check(viewer.querySelector('span').textContent==='1 of 2','gallery wraps')
+   viewer.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))
+   check(viewer.querySelector('span').textContent==='2 of 2','keyboard previous')
+   const frame=viewer.querySelector('.frame')
+   frame.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,cancelable:true}))
+   await new Promise(requestAnimationFrame)
+   check(viewer.querySelector('[data-photo=reset]').textContent==='122%','wheel zoom from reset')
+   const returned=new Promise(resolve=>viewer.addEventListener('close',resolve,{once:true}))
+   viewer.requestClose()
+   await returned
+   check(dialog.open&&document.activeElement===gallery.querySelector('.frame'),'return to preview')
+  }
   check(Boolean($('.alert-evidence .saving'))===(inventory==='current'),'only show current alert evidence')
   if(inventory==='old')check($('.alert-evidence [data-act=retry]'),'stale alert recovery')
   else check($('.alert-evidence').textContent.includes('9 other vehicles'),'alert excludes listing')
@@ -239,6 +415,7 @@ async function verify(dark,measure,reduced,fallback){
   await closed
   check(document.activeElement===openerBadge,'badge focus restored')
  }
+ const galleryMetrics=await galleryProbe(check)
  // A membership request may finish after pagination or a new generation.
  const pending={total:101,items:[],channels:[],revision:'a'}
  deals=pending
@@ -459,17 +636,22 @@ async function verify(dark,measure,reduced,fallback){
   filter.focus()
   filter.click()
   await settle()
-  check(document.activeElement===$('dialog select[name=model]'),'filter focus')
+  check(document.activeElement===$('dialog select[name=vehicle_type]'),'filter focus')
   check($('fieldset.price-range input')&&dialog.scrollWidth<=dialog.clientWidth,'price controls '+width)
   const columns=getComputedStyle($('dialog .grid')).gridTemplateColumns.split(' ').length
   check(columns===(width<=480?1:2),'filter columns '+width)
   if(width===320){
+   const model=$('dialog select[name=model]')
+   model.value='BMW I8'
+   change('dialog select[name=vehicle_type]','motorcycle')
+   check(!model.value&&model.options[1].disabled&&!model.options[2].disabled,'motorcycle models only')
    const slider=$('#floor')
    const initial=slider.value
    slider.value=slider.step
    await close()
    filter.click()
    await settle()
+   check(!$('dialog select[name=vehicle_type]').value&&!model.options[1].disabled,'discard unsaved vehicle type')
    check($('#floor')===slider&&slider.value===initial,'reuse filters without unsaved edits')
   }
   await close()
@@ -541,18 +723,35 @@ async function verify(dark,measure,reduced,fallback){
   return Response.json(updated)
  }
  await edit('new')
+ check($('dialog input[name=make]').placeholder==='e.g. mazda'&&!$('dialog input[name=make]').value,'car example only')
+ $('dialog [name=year_max]').value='2025'
+ $('dialog [name=opt-keywords]').value='leather seats'
+ $('dialog [name=opt-body_style][value=sedan]').checked=true
+ $('dialog [name=opt-body_style][value=suv]').checked=true
  $('dialog input[name=name]').value='Hybrid'
  $('dialog input[name=model]').value='A, B'
  $('dialog [value=motorcycle]').click()
+ check($('dialog select[name=category]').options.length===11&&$('dialog select[name=category]').value==='','motorcycle styles')
+ check($('dialog [name=model]:enabled').placeholder==='e.g. R3'&&!$('dialog [name=model]:enabled').value,'bike example only')
  $('dialog [name=category]').value='sports'
  $('dialog [name=model]:enabled').value='R3'
  $('dialog [name=lams_approved]').value='true'
  const bikeForm=new FormData($('dialog form'))
+ check(!bikeForm.has('opt-body_style')&&!bikeForm.has('opt-keywords')&&bikeForm.get('category')==='sports','bike excludes car filters')
  check(bikeForm.get('model')==='R3'&&bikeForm.get('lams_approved')==='true'&&bikeForm.get('name')==='Hybrid','motorcycle fields')
  $('dialog [value=car]').click()
  check(!new FormData($('dialog form')).has('category'),'car excludes bike fields')
  await submitEdit()
  check(!dialog.open&&oldSearches.filter_sets.length===0&&config.searches.filter_sets[0].model.join()==='a,b','save search and reload')
+ const savedCar=config.searches.filter_sets[0]
+ check(savedCar.year_max===2025&&savedCar.options.keywords==='leather seats'&&savedCar.options.body_style.join()==='sedan,suv','car options persist')
+ await edit(0)
+ check($('dialog [name=opt-keywords]').value==='leather seats'&&$('dialog [value=sedan]').checked,'reopen car filters')
+ const brandNew=$('dialog [value=brandnew]'),inStock=$('dialog [value=instock]')
+ check(inStock.disabled,'availability needs a new car')
+ brandNew.click()
+ check(!inStock.disabled,'brand new enables availability')
+ dialog.close()
  const car={photo:'123.jpg',title:'Test'}
  check(photo(car).includes('loading="lazy"')&&photo(car).includes('decoding="async"')
   &&photo(car,true).includes('loading="eager"')&&photo(car,false,true).includes('loading="eager"'),'images')
@@ -602,7 +801,7 @@ async function verify(dark,measure,reduced,fallback){
  $('#hideToken').click()
  check($('#issued').hidden&&!$('#token').textContent,'MCP token dismissed')
  clearTimeout(watchdog)
- return metrics+(measure?' / '+hydrationProbe()+' '+JSON.stringify({ua:navigator.userAgent,move:!!Element.prototype.moveBefore,anchor:CSS.supports('anchor-name: --a'),transition:!!nativeTransition,closedBy:'closedBy' in HTMLDialogElement.prototype,popover:!!HTMLElement.prototype.showPopover}):'')
+ return galleryMetrics+metrics+(measure?' / '+hydrationProbe()+' '+JSON.stringify({ua:navigator.userAgent,move:!!Element.prototype.moveBefore,anchor:CSS.supports('anchor-name: --a'),transition:!!nativeTransition,closedBy:'closedBy' in HTMLDialogElement.prototype,popover:!!HTMLElement.prototype.showPopover}):'')
 }
 const read=name=>{
  const source=readFileSync(new URL('../src/'+name,import.meta.url),'utf8')
@@ -621,6 +820,7 @@ function extractVehicle(id,document,location){
 ${read('details.js')}
 }
 ${hydrationProbe}
+${galleryProbe}
 ${benchmark}
 ;(${setup})();
 </script><script type="module">
@@ -628,7 +828,7 @@ import '/app.js'
 (${verify})(${Boolean(process.env.TEST_DARK)},${Boolean(process.env.BENCHMARK)},${Boolean(process.env.TEST_REDUCED)},${Boolean(process.env.TEST_FALLBACK)}).then(metrics=>report('PASS '+metrics),e=>report('FAIL '+e.message+' '+e.stack))
 </script></body>`)
 const browser=process.argv[2]||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
-let finish
+let finish,failedPhoto=false
 const server=createServer(async(req,res)=>{
  if(req.url==='/'){
   res.writeHead(200,{'Content-Type':'text/html'})
@@ -637,6 +837,9 @@ const server=createServer(async(req,res)=>{
   const font=req.url==='/inter.woff2'?'inter':'geist-mono'
   res.writeHead(200,{'Content-Type':'font/woff2'})
   res.end(readFileSync(new URL(`../src/fonts/${font}/files/${font}-latin-wght-normal.woff2`,import.meta.url)))
+ }else if(req.url.endsWith('/116.jpg')&&!failedPhoto){
+  failedPhoto=true
+  res.writeHead(503,{'Cache-Control':'no-store'}).end()
  }else if(req.url.startsWith('/photo?')){
   res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store'})
   setTimeout(()=>res.end('<svg xmlns="http://www.w3.org/2000/svg" width="352" height="264"><rect width="352" height="264"/></svg>'),req.url.startsWith('/photo?slow=')?350:15)

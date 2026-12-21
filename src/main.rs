@@ -41,9 +41,34 @@ fn vehicle_link(url: &str) -> bool {
     url.starts_with("https://www.trademe.co.nz/a/motors/cars/") || url.starts_with(BIKE_ROOT)
 }
 
+#[derive(Clone, Default, Deserialize, serde::Serialize, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+struct SearchOptions {
+    keywords: Option<String>,
+    odometer_min: Option<u32>,
+    seats_min: Option<u32>,
+    seats_max: Option<u32>,
+    doors_min: Option<u32>,
+    doors_max: Option<u32>,
+    engine_hours_min: Option<u32>,
+    engine_hours_max: Option<u32>,
+    safety_rating: Option<u32>,
+    transmission: Option<String>,
+    import_history: Option<String>,
+    four_wheel_drive: bool,
+    background_check: bool,
+    special_offer: bool,
+    vehicle_condition: Vec<String>,
+    vehicle_availability: Vec<String>,
+    body_style: Vec<String>,
+    colour: Vec<String>,
+    fuel_type: Vec<String>,
+}
+
 #[derive(Clone, Default, Deserialize, serde::Serialize, Debug)]
 #[serde(default)]
 struct Filter {
+    options: SearchOptions,
     vehicle_type: VehicleType,
     category: Option<String>,
     district_id: Option<u32>,
@@ -69,6 +94,15 @@ struct Filter {
     min_comps: Option<usize>,
 }
 impl Filter {
+    fn needs_search_history(&self) -> bool {
+        self.motorcycle()
+            || self.options != SearchOptions::default()
+            || self.year_max.is_some()
+            || self.district_id.is_some()
+            || self.engine_size_min.is_some()
+            || self.engine_size_max.is_some()
+    }
+
     fn motorcycle(&self) -> bool {
         self.vehicle_type == VehicleType::Motorcycle
     }
@@ -140,6 +174,8 @@ fn init(c: &Connection) -> Result<()> {
         ("expired_at", "TEXT"),
         ("last_seen", "TEXT"),
         ("photo", "TEXT"),
+        ("photos", "TEXT"),
+        ("photos_due_at", "INTEGER"),
         ("location", "TEXT"),
         ("fuel", "TEXT"),
         ("engine", "TEXT"),
@@ -155,6 +191,18 @@ fn init(c: &Connection) -> Result<()> {
         {
             c.execute_batch(&format!("ALTER TABLE listings ADD COLUMN {col} {ty}"))?;
         }
+    }
+    // Earlier Motors extraction mistook the JSON-LD cover for a full gallery.
+    // Expire those caches once, keeping their photos visible until refreshed.
+    if c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 0 {
+        let tx = c.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE listings SET photos_due_at=0
+             WHERE photos IS NOT NULL AND CASE WHEN json_valid(photos) THEN json_array_length(photos)=1 END",
+            [],
+        )?;
+        tx.pragma_update(None, "user_version", 1)?;
+        tx.commit()?;
     }
     c.execute_batch("CREATE INDEX IF NOT EXISTS listing_history ON listings(relisted_as) WHERE relisted_as IS NOT NULL")?;
     // Transactional change counters also cover writes from other SQLite connections.
