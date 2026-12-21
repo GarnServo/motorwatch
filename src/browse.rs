@@ -375,6 +375,8 @@ struct ListingOptions {
     models: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     motorcycle_models: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    market_labels: BTreeMap<String, String>,
     locations: Vec<String>,
     attributes: BTreeMap<String, BTreeSet<String>>,
     top: i64,
@@ -406,6 +408,8 @@ struct MarketStatistics {
 
 #[derive(Serialize)]
 struct MarketSummary<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'a str>,
     key: &'a str,
     #[serde(flatten)]
     statistics: &'a MarketStatistics,
@@ -747,6 +751,7 @@ struct Car {
 }
 #[derive(Default)]
 struct Market {
+    label: Option<String>,
     make: String,
     model: String,
     key: String,
@@ -762,6 +767,7 @@ struct Market {
 impl Market {
     fn summary(&self, include_revision: bool) -> MarketSummary<'_> {
         MarketSummary {
+            label: self.label.as_deref(),
             key: &self.key,
             statistics: &self.statistics,
             revision: include_revision.then_some(&self.revision),
@@ -830,7 +836,7 @@ impl Index {
             // Date order can jump between distant pages on every row.
             "NOT INDEXED"
         };
-        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,make,model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,vehicle_type,style,lams,engine_hours FROM listings {restrict}"))?;
+        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,canonical_make,canonical_model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,vehicle_type,style,lams,engine_hours,make,model FROM listings {restrict}"))?;
         let mut rows = if let Some(ids) = ids {
             st.query([serde_json::to_string(ids)?])?
         } else {
@@ -845,11 +851,7 @@ impl Index {
             };
             let (id, make, place) = (s(0), s(2), s(4));
             let bike = s(15) == "motorcycle";
-            let model = if bike {
-                vehicle::canonical(make, s(3))
-            } else {
-                s(3)
-            };
+            let model = s(3);
             name.clear();
             name.push_str(make);
             name.push(' ');
@@ -873,8 +875,15 @@ impl Index {
                 let id = index.models.len();
                 models.insert(key.to_owned(), id);
                 index.models.push(Market {
-                    make: make.to_ascii_lowercase(),
-                    model: model.to_owned(),
+                    // Keep the comparison key stable across spelling variants.
+                    // Use the original wording when compacting removed separators.
+                    label: if bike && !model.contains([' ', '-']) && model != s(20) {
+                        Some(format!("{} {} · Motorcycle", make, s(20)).to_uppercase())
+                    } else {
+                        None
+                    },
+                    make: s(19).to_ascii_lowercase(),
+                    model: s(20).to_owned(),
                     key: key.to_owned(),
                     vehicle_type,
                     ..Market::default()
@@ -1254,6 +1263,7 @@ impl Index {
             let mut attributes = BTreeMap::<&str, BTreeSet<&str>>::new();
             let mut models = Vec::new();
             let mut motorcycle_models = Vec::new();
+            let mut market_labels = BTreeMap::new();
             let mut makes = BTreeMap::<String, BTreeMap<String, BTreeSet<String>>>::new();
             let mut styles = BTreeSet::new();
             let mut locations = Vec::new();
@@ -1272,6 +1282,9 @@ impl Index {
                     let market = &self.models[v.model];
                     if market.vehicle_type == VehicleType::Motorcycle {
                         motorcycle_models.push(market.key.clone());
+                        if let Some(label) = &market.label {
+                            market_labels.insert(market.key.clone(), label.clone());
+                        }
                     }
                     if !market.make.is_empty() && !market.model.is_empty() {
                         makes
@@ -1299,6 +1312,7 @@ impl Index {
                 styles,
                 models,
                 motorcycle_models,
+                market_labels,
                 locations,
                 attributes: attributes
                     .into_iter()
@@ -1799,9 +1813,12 @@ pub(super) fn vehicle_record(c: &Connection, id: &str) -> Result<V> {
     let (listing, related) = stored_vehicle(&tx, id)?;
     // Match the outside=true dashboard market using only this make/model.
     let inventory: i64 = tx.query_row("SELECT listings FROM read_revisions", [], |r| r.get(0))?;
-    let make = listing.make.as_deref();
+    let make = listing
+        .make
+        .as_deref()
+        .map(|m| vehicle::market_make(listing.vehicle_type == VehicleType::Motorcycle, m));
     let kind = listing.vehicle_type.as_str();
-    let market = " FROM listings WHERE make IS ?1 COLLATE NOCASE AND canonical_model IS ?2 COLLATE NOCASE AND vehicle_type=?3 AND expired_at IS NULL AND relisted_as IS NULL AND price>0 AND coalesce(listed_as,'')<>'auctions'";
+    let market = " FROM listings WHERE canonical_make IS ?1 COLLATE NOCASE AND canonical_model IS ?2 COLLATE NOCASE AND vehicle_type=?3 AND expired_at IS NULL AND relisted_as IS NULL AND price>0 AND coalesce(listed_as,'')<>'auctions'";
     let values = params![make, listing.canonical_model, kind];
     let priced: usize = tx
         .prepare_cached(&format!("SELECT count(*){market}"))?
@@ -2447,5 +2464,50 @@ fn direct_vehicle_matches_dashboard() -> Result<()> {
         let raw = cache.read(&c, "/api/vehicle", json!({"scope":{"outside":true},"id":i}))?;
         assert_eq!(vehicle_record(&c, i)?, serde_json::from_str::<V>(&raw)?);
     }
+    Ok(())
+}
+
+#[test]
+fn motorcycle_markets_keep_trims_separate() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    super::init(&c)?;
+    for (id, (make, model)) in [
+        ("CF MOTO", "450 SR"),
+        ("CFMOTO", "450SR"),
+        ("cf-moto", "450SR-S"),
+        ("CF MOTO", "450 SR-S"),
+        ("cfmoto", "450SRS"),
+        ("cf-moto", "450SR-S Limited Edition"),
+        ("Other", "450 SR"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        c.execute(
+            "INSERT INTO listings(listing_id,make,model,price,url) VALUES(?1,?2,?3,?4,?5)",
+            params![
+                id,
+                make,
+                model,
+                (id + 1) * 100,
+                format!("{BIKE_ROOT}sports/cf-moto/listing/{id}")
+            ],
+        )?;
+    }
+    let data: V = serde_json::from_str(&Cache::default().read(
+        &c,
+        "/api/browse",
+        json!({"scope":{"vehicle_type":"motorcycle"},"tab":"All","sort":"price","size":10}),
+    )?)?;
+    assert_eq!(vehicle_record(&c, "0")?["median"], 150.);
+    assert!(data["markets"].as_array().unwrap().iter().any(|m| {
+        m["label"]
+            .as_str()
+            .is_some_and(|label| label.contains("LIMITED EDITION"))
+    }));
+    assert_eq!(data["markets"].as_array().unwrap().len(), 4);
+    assert_eq!(data["rows"][0]["median"], 150.);
+    assert_eq!(data["rows"][2]["median"], 400.);
+    assert!(data["rows"][5]["median"].is_null());
     Ok(())
 }

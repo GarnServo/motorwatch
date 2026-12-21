@@ -239,7 +239,7 @@ function market(markets,order){
   card.className='market'
   card.marketKey=key
   card.signature=signature
-  const label=modelLabel({marketKey:key})
+  const label=modelLabel({marketKey:data.label??key})
   const position=price=>max===min?50:100*(price-min)/(max-min)
   const dots=bins.map(bin=>'M'+(bin*100/1024)+' 5h0').join('')
   card.innerHTML=`

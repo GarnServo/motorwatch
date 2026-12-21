@@ -390,8 +390,8 @@ fn reconcile(
     )?;
     let mut inherit =
         tx.prepare("INSERT OR IGNORE INTO sent SELECT filter,?1,price FROM sent WHERE id=?2")?;
-    let columns = "SELECT listing_id,year,kilometres,price,location,photo,make,canonical_model,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.\"Number plate\"') END,vehicle_type FROM listings WHERE expired_at IS NULL";
-    let mut broad=tx.prepare(&format!("{columns} AND vehicle_type=?1 AND (?2='' OR make=?2 COLLATE NOCASE) AND (?3='' OR model=?3 COLLATE NOCASE)"))?;
+    let columns = "SELECT listing_id,year,kilometres,price,location,photo,canonical_make,canonical_model,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.\"Number plate\"') END,vehicle_type FROM listings WHERE expired_at IS NULL";
+    let mut broad=tx.prepare(&format!("{columns} AND vehicle_type=?1 AND (?2='' OR canonical_make=?2 COLLATE NOCASE) AND (?3='' OR model=?3 COLLATE NOCASE)"))?;
     let mut single = tx.prepare(&format!("{columns} AND listing_id=?1 AND last_seen IS ?2"))?;
     enum Coverage<'a> {
         Market(&'a str, &'a str, &'a str),
@@ -413,7 +413,11 @@ fn reconcile(
         .filter_map(|(id, (stamp, closed))| closed.then_some(Coverage::Confirmed(id, stamp)));
     for batch in markets.chain(confirmed) {
         let mut rows = match batch {
-            Coverage::Market(kind, make, model) => broad.query(params![kind, make, model])?,
+            Coverage::Market(kind, make, model) => broad.query(params![
+                kind,
+                vehicle::market_make(kind == "motorcycle", make),
+                model
+            ])?,
             Coverage::Confirmed(id, stamp) => single.query(params![id, stamp])?,
         };
         while let Some(r) = rows.next()? {
@@ -453,7 +457,10 @@ fn reconcile(
                 .filter(|(_, v)| {
                     if bike != v["url"].as_str().is_some_and(|u| u.starts_with(BIKE_ROOT))
                         || year != v["year"].as_i64()
-                        || !make.eq_ignore_ascii_case(v["make"].as_str().unwrap_or(""))
+                        || !make.eq_ignore_ascii_case(&vehicle::market_make(
+                            bike,
+                            v["make"].as_str().unwrap_or(""),
+                        ))
                     {
                         return false;
                     }
@@ -461,9 +468,9 @@ fn reconcile(
                     let comparable = if bike {
                         crate::vehicle::canonical(&make, candidate)
                     } else {
-                        candidate
+                        candidate.into()
                     };
-                    if !model.eq_ignore_ascii_case(comparable) {
+                    if !model.eq_ignore_ascii_case(&comparable) {
                         return false;
                     }
                     if let Some((a, b)) = plate.as_deref().zip(v["specs"]["Number plate"].as_str())

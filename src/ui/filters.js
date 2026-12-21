@@ -6,7 +6,7 @@ async function loadOptions(){
  if(listingState.filterChoices)return listingState.filterChoices
  const data=await api('options')
  data.locations.sort()
- data.models=data.models.map(key=>[key,modelLabel({marketKey:key})])
+ data.models=data.models.map(key=>[key,modelLabel({marketKey:data.market_labels?.[key]??key})])
  return listingState.filterChoices=data
 }
 
