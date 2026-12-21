@@ -108,12 +108,18 @@ impl Filter {
             .iter()
             .all(|(k, v)| attrs.get(k).is_some_and(|a| *a == normalize(k, v)))
     }
+    pub fn matches_model(&self, make: &str, model: &str, requested: &str) -> bool {
+        requested.is_empty()
+            || model.eq_ignore_ascii_case(requested)
+            || (self.motorcycle()
+                && model.eq_ignore_ascii_case(vehicle::canonical(make, requested)))
+    }
     fn covers(&self, make: &str, model: &str) -> bool {
         self.make
             .as_deref()
             .is_none_or(|m| m.is_empty() || m.eq_ignore_ascii_case(make))
             && {
-                let matches = |m: &str| m.is_empty() || m.eq_ignore_ascii_case(model);
+                let matches = |m: &str| self.matches_model(make, model, m);
                 match &self.model {
                     V::Null => true,
                     V::String(m) => matches(m),
@@ -169,7 +175,7 @@ type Groups = HashMap<(bool, String, String, Attributes), Vec<String>>;
 // Shared only within one evaluation, so changed searches cannot leave stale attributes.
 #[derive(Default)]
 pub struct Eligibility {
-    vehicles: Option<Groups>,
+    vehicles: [Option<Groups>; 2],
     last: Option<(Filter, HashSet<String>)>,
 }
 impl Eligibility {
@@ -180,16 +186,41 @@ impl Eligibility {
         searches: &[Filter],
     ) -> Result<Option<&HashSet<String>>> {
         rule.check_attributes()?;
-        if rule.engine_size_min.is_none()
-            && rule.engine_size_max.is_none()
-            && rule.attributes.is_empty()
-            && searches.iter().all(|s| s.attributes.is_empty())
+        let bike = rule.motorcycle();
+        let slot = &mut self.vehicles[usize::from(bike)];
+        if rule.attributes.is_empty()
+            && searches
+                .iter()
+                .all(|s| s.motorcycle() != bike || s.attributes.is_empty())
         {
-            return Ok(None);
+            if rule.engine_size_min.is_none() && rule.engine_size_max.is_none() {
+                return Ok(None);
+            }
+            // An engine-only rule does not need any specification JSON or model grouping.
+            if self.last.as_ref().is_none_or(|(f, _)| {
+                f.vehicle_type != rule.vehicle_type
+                    || f.engine_size_min != rule.engine_size_min
+                    || f.engine_size_max != rule.engine_size_max
+                    || !f.attributes.is_empty()
+            }) {
+                let mut st=c.prepare_cached("SELECT listing_id FROM listings WHERE vehicle_type=?1 AND expired_at IS NULL AND price>0 AND engine_cc BETWEEN ?2 AND ?3")?;
+                let ids = st
+                    .query_map(
+                        params![
+                            rule.vehicle_type.as_str(),
+                            rule.engine_size_min.unwrap_or(0),
+                            rule.engine_size_max.unwrap_or(u32::MAX)
+                        ],
+                        |r| r.get(0),
+                    )?
+                    .collect::<rusqlite::Result<HashSet<String>>>()?;
+                self.last = Some((rule.clone(), ids));
+            }
+            return Ok(self.last.as_ref().map(|(_, ids)| ids));
         }
-        if self.vehicles.is_none() {
-            let mut query=c.prepare("SELECT listing_id,make,model,specs,fuel,engine,url FROM listings WHERE expired_at IS NULL AND price>0 AND make IS NOT NULL AND model IS NOT NULL")?;
-            let mut rows = query.query([])?;
+        if slot.is_none() {
+            let mut query=c.prepare("SELECT listing_id,make,canonical_model,specs,fuel,engine FROM listings WHERE vehicle_type=? AND expired_at IS NULL AND price>0 AND make IS NOT NULL AND model IS NOT NULL")?;
+            let mut rows = query.query([rule.vehicle_type.as_str()])?;
             let mut vehicles = Groups::new();
             while let Some(r) = rows.next()? {
                 let make: String = r.get(1)?;
@@ -204,20 +235,14 @@ impl Eligibility {
                     r.get::<_, Option<String>>(5)?.as_deref(),
                 );
                 vehicles
-                    .entry((
-                        r.get::<_, Option<String>>(6)?
-                            .is_some_and(|u| u.starts_with(BIKE_ROOT)),
-                        make,
-                        model,
-                        attrs,
-                    ))
+                    .entry((bike, make, model, attrs))
                     .or_default()
                     .push(r.get(0)?);
             }
             vehicles.retain(|(bike, make, model, attrs), _| {
                 tracked(searches, *bike, make, model, attrs)
             });
-            self.vehicles = Some(vehicles);
+            *slot = Some(vehicles);
         }
         // Only these fields affect eligibility. Keep one set to bound memory across many rules.
         if self.last.as_ref().is_none_or(|(f, _)| {
@@ -233,8 +258,7 @@ impl Eligibility {
                 .iter()
                 .map(|(k, v)| (k.clone(), normalize(k, v)))
                 .collect();
-            let ids = self
-                .vehicles
+            let ids = slot
                 .iter()
                 .flatten()
                 .filter(|((bike, make, model, attrs), _)| {

@@ -165,23 +165,23 @@ fn calculate(
         ""
     };
     let restrict = if market.is_some() {
-        " AND make=?9 COLLATE NOCASE AND model=?10 COLLATE NOCASE"
+        " AND make=?9 COLLATE NOCASE AND canonical_model=?10 COLLATE NOCASE"
     } else {
         ""
     };
-    let bike = f.motorcycle() as u8;
+    let vehicle = f.vehicle_type.as_str();
     let latest = f.year_max.unwrap_or(i64::MAX);
     let mut candidates = c.prepare(&format!(
-        "SELECT listing_id,title,price,year,kilometres,make,model,url,photo,location,json_extract(specs,'$.Transmission'),coalesce(listed_as,'classifieds'),relisted_as IS NULL,unixepoch(date_scraped) FROM listings l {scan}
+        "SELECT listing_id,title,price,year,kilometres,make,canonical_model,url,photo,location,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.Transmission') END,coalesce(listed_as,'classifieds'),relisted_as IS NULL,unixepoch(date_scraped) FROM listings l {scan}
  WHERE expired_at IS NULL AND price>0 AND year IS NOT NULL AND make<>'' AND model<>''
- AND (coalesce(url,'') LIKE 'https://www.trademe.co.nz/a/motors/motorbikes/%')={bike}
+ AND vehicle_type='{vehicle}'
  AND year<={latest} AND unixepoch(date_scraped)>=?1
  AND (?2 IS NULL OR make=?2 COLLATE NOCASE) AND (?3 IS NULL OR year>=?3)
  AND (?4 IS NULL OR price>=?4) AND (?5 IS NULL OR price<=?5)
  AND (?6 IS NULL OR kilometres<=?6) AND (?7 IS NULL OR region_id=?7)
  AND (?8 IS NULL OR listed_as=?8)
  {restrict}
- ORDER BY make COLLATE NOCASE,model COLLATE NOCASE,coalesce(listed_as,'classifieds'),year,kilometres",
+ ORDER BY make COLLATE NOCASE,canonical_model COLLATE NOCASE,coalesce(listed_as,'classifieds'),year,kilometres",
     ))?;
     let cutoff = now - materialized::window(f);
     let make = f.make.as_deref().filter(|m| !m.is_empty());
@@ -201,16 +201,14 @@ fn calculate(
         args.push(b);
     }
     let mut rows = candidates.query(args.as_slice())?;
-    let mut comps=c.prepare("SELECT listing_id,year,kilometres,price FROM listings WHERE make=?1 COLLATE NOCASE AND model=?2 COLLATE NOCASE AND year IS NOT NULL AND relisted_as IS NULL AND expired_at IS NULL AND price>0 AND coalesce(listed_as,'classifieds')=?3 AND (coalesce(url,'') LIKE 'https://www.trademe.co.nz/a/motors/motorbikes/%')=?4 ORDER BY price")?;
+    let mut comps=c.prepare("SELECT listing_id,year,kilometres,price FROM listings WHERE make=?1 COLLATE NOCASE AND canonical_model=?2 COLLATE NOCASE AND year IS NOT NULL AND relisted_as IS NULL AND expired_at IS NULL AND price>0 AND coalesce(listed_as,'classifieds')=?3 AND vehicle_type=?4 ORDER BY price")?;
     let mut previous = None;
     let mut window = PriceWindow::default();
     let mut out = vec![];
     while let Some(r) = rows.next()? {
         let model: String = r.get(6)?;
-        if !models
-            .iter()
-            .any(|m| m.is_empty() || model.eq_ignore_ascii_case(m))
-        {
+        let make = r.get_ref(5)?.as_str()?;
+        if !models.iter().any(|m| f.matches_model(make, &model, m)) {
             continue;
         }
         let id: String = r.get(0)?;
@@ -219,7 +217,7 @@ fn calculate(
         }
         let price: i64 = r.get(2)?;
         let key = (
-            r.get::<_, String>(5)?.to_ascii_lowercase(),
+            make.to_ascii_lowercase(),
             model.to_ascii_lowercase(),
             r.get::<_, String>(11)?,
             f.motorcycle(),
@@ -234,9 +232,9 @@ fn calculate(
             let market = match cache.markets.entry(cohort.0.clone()) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    let (make, model, kind, bike) = e.key();
+                    let (make, model, kind, _) = e.key();
                     let group = comps
-                        .query_map(params![make, model, kind, bike], |row| {
+                        .query_map(params![make, model, kind, vehicle], |row| {
                             Ok(Comparable {
                                 id: row.get(0)?,
                                 year: row.get(1)?,
@@ -595,6 +593,12 @@ fn motorcycle_comparisons_exclude_cars_and_out_of_range_engines() -> Result<()> 
     assert_eq!(found[0].alert.median, 5000.);
     rule.engine_size_max = Some(300);
     assert!(evaluate(&c, &rule, &[], &mut cache)?.is_empty());
+    c.execute_batch("UPDATE listings SET model=CASE listing_id WHEN '1' THEN 'YZF R3 Matte Black' WHEN '2' THEN 'YZF R3' WHEN '3' THEN 'YZF-R3' ELSE 'YZF R3 ABS' END")?;
+    rule.model = json!("YZF R3");
+    rule.engine_size_max = None;
+    let alias = matches(&c, &rule, &[])?;
+    assert_eq!(alias[0].alert.median, 5000.);
+    assert_eq!(alias[0].alert.comparisons, 2);
     Ok(())
 }
 

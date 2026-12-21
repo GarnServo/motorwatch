@@ -3,7 +3,7 @@ import { describe, loadOptions, readAttributes, vehicleFields } from './filters.
 import { alertState, appState, listingState, pageSizes, saved, browseQuery, cancelBrowse, changeQuery } from './state.js'
 import { applyBadges, badge } from './alerts.js'
 import { api } from './api.js'
-import { market } from './markets.js'
+import { market, marketPeek } from './markets.js'
 import { openSheet } from './dialogs.js'
 
 function listingSubtitle(last){
@@ -12,22 +12,32 @@ function listingSubtitle(last){
 }
 
 const vehicleTypes={'':'All vehicles',car:'Cars',motorcycle:'Motorcycles'}
+const lamsLabels={yes:'LAMS approved',no:'Not LAMS approved',unknown:'LAMS unknown'}
+const ranges=[['engine_size','cc'],['engine_hours','hours']]
+function describeBike(b){
+ return [b.style,lamsLabels[b.lams],...ranges.map(([key,unit])=>{
+  const lo=b[key+'_min'],hi=b[key+'_max']
+  if(lo==null&&hi==null)return ''
+  return (lo==null?'Up to '+hi:hi==null?'From '+lo:lo+'–'+hi)+' '+unit
+ })].filter(Boolean).join(' · ')
+}
 
 function list(){
  const previousSummary=$('#summary')
- const specText=describe(listingState.specFilter)
+ const specText=[describeBike(listingState.bikeFilters),describe(listingState.specFilter)].filter(Boolean).join(' · ')
  const savedSpecs=appState.config.searches.filter_sets.filter(f=>Object.keys(f.attributes||{}).length).map(f=>f.name+' · '+describe(f.attributes))
  const constrained=savedSpecs.length>0
- const scope=[listingState.vehicleType&&vehicleTypes[listingState.vehicleType],specText,constrained?(listingState.includeOutside?'Including vehicles outside searches':savedSpecs.join(' / ')):''].filter(Boolean).join(' · ')
- const n=[listingState.vehicleType,listingState.selectedModel,listingState.selectedLocation,listingState.low||listingState.high,listingState.includeOutside,...Object.keys(listingState.specFilter)].filter(Boolean).length
- const panelKey=JSON.stringify([scope,n])
+ const scope=[specText,constrained?(listingState.includeOutside?'Including vehicles outside searches':savedSpecs.join(' / ')):''].filter(Boolean).join(' · ')
+ const n=[listingState.selectedModel,listingState.selectedLocation,listingState.low||listingState.high,listingState.includeOutside,...Object.keys(listingState.specFilter),...Object.keys(listingState.bikeFilters)].filter(Boolean).length
+ const panelKey=JSON.stringify([scope,n,listingState.vehicleType])
  if(previousSummary?.panelKey===panelKey&&$('#results')){
   const input=$('.search input')
   if(input.value!==listingState.q)input.value=listingState.q
   return results()
  }
  const keys=[['delta','vs median'],['year','Year'],['price','Price'],['kilometres','Odometer'],['date_scraped','First seen']]
- content.innerHTML=`${scope?'<div class="scope line"><span>'+esc(scope)+'</span>'+btn('filter','Adjust')+'</div>':''}<div id="summary"></div><div class="list-panel">
+ content.innerHTML=`<div class="vehicle-types" role="group" aria-label="Vehicle type">${Object.entries(vehicleTypes).map(([key,label])=>`<button type="button" data-type="${key}" aria-pressed="${listingState.vehicleType===key}">${label}<span></span></button>`).join('')}</div>
+ ${scope?'<div class="scope line"><span>'+esc(scope)+'</span>'+btn('filter','Adjust')+'</div>':''}<div id="summary"></div><div class="list-panel">
  <div class="listing-tools">
  <select id="statusFilter" aria-label="Listing status"></select>
  <label class="search">${icon('searches')}<input type="search" aria-label="Search vehicles" placeholder="Search vehicles" value="${esc(listingState.q)}"></label>
@@ -36,6 +46,14 @@ function list(){
  </div><div id="results"></div></div>`
  if(previousSummary)$('#summary').replaceWith(previousSummary)
  $('#summary').panelKey=panelKey
+ $('.vehicle-types').onclick=e=>{
+  const button=e.target.closest('[data-type]')
+  if(!button||button.getAttribute('aria-pressed')==='true')return
+  const vehicleType=button.dataset.type
+  changeQuery({vehicleType,selectedModel:'',specFilter:{},bikeFilters:{}})
+  list()
+  $('.vehicle-types [data-type="'+vehicleType+'"]').focus({preventScroll:true})
+ }
  $('#statusFilter').onchange=e=>{changeQuery({tab:e.target.value});results()}
  $('.search input').oninput=e=>{
   changeQuery({q:e.target.value})
@@ -48,7 +66,9 @@ function list(){
 
 function row(c,first){
  const id=esc(c.listing_id),deal=alertState.dealIds.has(c.listing_id)
- const specs=[c.transmission,c.fuel,c.engine].filter(Boolean).join(' · ')
+ const specs=(c.vehicle_type==='motorcycle'
+  ?[c.engine_cc!=null?num(c.engine_cc)+' cc':c.engine,c.style,lamsLabels[c.lams],c.engine_hours!=null?num(c.engine_hours)+' h':'',c.fuel]
+  :[c.transmission,c.fuel,c.engine]).filter(Boolean).join(' · ')
  return `<tr role="row" data-id="${id}">
  <td role="cell" class="name"><div class="vehicle"><div class="picture">${photo(c,false,first)||'<span>No photo</span>'}</div>
  <div><button class="title" type="button" data-act="car:${id}" aria-label="View ${esc(c.title)}, listing ${id}">${esc(c.title||'Untitled listing')}</button>
@@ -63,9 +83,13 @@ function row(c,first){
 async function results(){
  cancelBrowse()
  const controller=listingState.request=new AbortController()
+ // One chart tree per vehicle type. Revalidate its revision before reattaching.
+ const current=$('#summary'),type=listingState.vehicleType
+ const trees=current.trees??=new Map()
+ const target=trees.get(type)??(trees.size?document.createElement('div'):current)
  let data
  try{
-  data=await api('browse',browseQuery($('#summary')?.revision),controller.signal)
+  data=await api('browse',browseQuery(target.revision),controller.signal)
  }catch(e){
   if(!controller.signal.aborted&&e.name!=='AbortError'){
    $('#subtitle').textContent=$('tbody tr')?'Showing previous results':'Listings unavailable'
@@ -79,6 +103,10 @@ async function results(){
  const subtitle=$('#subtitle'),label=listingSubtitle(appState.displayedSearch)
  if(subtitle.innerHTML!==label)subtitle.innerHTML=label
  const {rows,groups,total,markets}=data
+ const counts=data.vehicle_counts
+ if(counts)for(const button of document.querySelectorAll('.vehicle-types button')){
+  setText(button.querySelector('span'),num(button.dataset.type?counts[button.dataset.type]:counts.car+counts.motorcycle))
+ }
  listingState.listingTotal=total
  const filter=$('#statusFilter')
  if(!filter.options.length){
@@ -90,6 +118,14 @@ async function results(){
  }
  filter.value=listingState.tab
  $('#sort').value=listingState.sort+':'+listingState.dir
+ if(target!==current){
+  marketPeek.reset()
+  target.id='summary'
+  target.trees=trees
+  target.panelKey=current.panelKey
+  current.replaceWith(target)
+ }
+ trees.set(type,target)
  if(markets||data.marketOrder)market(markets,data.marketOrder)
  $('#summary').revision=data.revision
  const count=Math.ceil(total/listingState.size)
@@ -168,6 +204,30 @@ function updatePager(pager,start,total,count,numbers){
  $('#size').onchange=async e=>{listingState.size=+e.target.value;persist('rowCount',listingState.size);listingState.page=0;await results();$('#size')?.focus()}
 }
 
+function bikeFields(styles){
+ const selected=listingState.bikeFilters
+ const select=(key,label,values,value=selected[key])=>`<label>${label}<select name="${key}"><option value="">Any</option>${Object.entries(values).map(([id,name])=>`<option value="${esc(id)}" ${value===id?'selected':''}>${esc(name)}</option>`).join('')}</select></label>`
+ const choices=[...new Set([...styles,selected.style].filter(Boolean))].sort()
+ const limits=ranges.map(([key,unit])=>['min','max'].map(bound=>{
+  const name=key+'_'+bound
+  return `<label>${bound==='min'?'Minimum':'Maximum'} engine ${unit==='cc'?'size (cc)':'hours'}<input type="number" min="0" name="${name}" placeholder="Any" value="${selected[name]??''}"></label>`
+ }).join('')).join('')
+ return `<fieldset class="bike-specs grid wide"><legend>Motorcycle filters</legend>
+ ${select('style','Style',Object.fromEntries(choices.map(v=>[v,v])))}
+ ${select('lams','LAMS status',lamsLabels)}
+ ${limits}
+ ${select('spec-Fuel type','Fuel type',{petrol:'Petrol',diesel:'Diesel',electric:'Electric'},listingState.specFilter['Fuel type'])}</fieldset>`
+}
+function readBikeFilters(fd){
+ const filters={}
+ for(const key of ['style','lams'])if(fd.get(key))filters[key]=fd.get(key)
+ for(const [key,unit] of ranges){
+  const lo=key+'_min',hi=key+'_max'
+  for(const name of [lo,hi])if(fd.get(name))filters[name]=Number(fd.get(name))
+  if(filters[lo]>filters[hi])throw Error('Minimum '+unit+' exceeds maximum.')
+ }
+ return filters
+}
 async function listingFilters(){
  const token=++appState.detailToken
  const data=await loadOptions().catch(error)
@@ -183,7 +243,8 @@ async function listingFilters(){
  openSheet('Listing filters',`<div class="grid">
  <label class="wide">Vehicle type<select name="vehicle_type">${Object.entries(vehicleTypes).map(([v,label])=>`<option value="${v}" ${v===listingState.vehicleType?'selected':''}>${label}</option>`).join('')}</select></label>
  <label>Model<select name="model"><option value="">All models</option>${[...models].sort().map(([v,label])=>`<option value="${esc(v)}" ${v===listingState.selectedModel?'selected':''}>${esc(label)}</option>`).join('')}</select></label>
- <label>Location<select name="location"><option value="">All locations</option>${locations.map(v=>`<option ${v===listingState.selectedLocation?'selected':''}>${esc(v)}</option>`).join('')}</select></label></div>
+ <label>Location<select name="location"><option value="">All locations</option>${locations.map(v=>`<option ${v===listingState.selectedLocation?'selected':''}>${esc(v)}</option>`).join('')}</select></label>
+ ${bikeFields(options.styles||[])}</div>
  <h3 class="filter-section" id="price-range">Price range</h3>
  <fieldset class="price-range" aria-labelledby="price-range"><div class="bounds">
  <label for="floor">Minimum · NZD<strong id="lower"></strong></label>
@@ -195,18 +256,24 @@ async function listingFilters(){
  </div><div class="scale"><small>$0</small><small>Unlimited</small></div></fieldset>
  <details class="preferences filter-section" ${Object.keys(listingState.specFilter).length||listingState.includeOutside?'open':''}><summary>Vehicle specifications</summary>
  <p>Specifications also filter market medians. Vehicles missing a required detail are excluded.</p>
- <div class="grid spec-form">${vehicleFields(listingState.specFilter,true)}</div>
+ <fieldset class="grid spec-form car-specs">${vehicleFields(listingState.specFilter,true)}</fieldset>
  ${outside?`<label class="line scope"><input type="checkbox" name="outside" ${listingState.includeOutside?'checked':''}> Include vehicles outside my saved specifications</label>`:''}</details>`,
  btn('clear','Reset filters')+submit('Apply filters'),fd=>{
  changeQuery({
   vehicleType:fd.get('vehicle_type'),selectedModel:fd.get('model'),selectedLocation:fd.get('location'),
-  specFilter:readAttributes(fd),includeOutside:fd.has('outside'),
+  specFilter:readAttributes(fd),bikeFilters:readBikeFilters(fd),includeOutside:fd.has('outside'),
   low:+floor.value||'',high:+ceiling.value===last?'':+ceiling.value
  })
  list()
  })
  const type=$('dialog select[name=vehicle_type]'),model=$('dialog select[name=model]')
  function filterModels(){
+  const bike=type.value==='motorcycle'
+  for(const [selector,disabled] of [['.bike-specs',!bike],['.car-specs',bike]]){
+   const group=$('dialog '+selector)
+   group.hidden=group.disabled=disabled
+  }
+  $('dialog details').hidden=bike&&!outside
   for(const option of model.options){
    const excluded=!!(type.value&&option.value&&bikes.has(option.value)!==(type.value==='motorcycle'))
    option.hidden=option.disabled=excluded

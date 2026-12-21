@@ -16,7 +16,7 @@ fn audit_projection() -> Result<()> {
     // Keep this projection in sync with Index::load: the comparison isolates
     // SQLite stepping from all index construction work.
     let projection = Instant::now();
-    let mut stmt = c.prepare("SELECT listing_id,title,make,model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped FROM listings NOT INDEXED")?;
+    let mut stmt = c.prepare("SELECT listing_id,title,make,model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,vehicle_type,style,lams,engine_hours FROM listings NOT INDEXED")?;
     let mut rows = stmt.query([])?;
     let mut stepped = 0usize;
     while rows.next()?.is_some() {

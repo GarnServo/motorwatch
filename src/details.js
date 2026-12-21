@@ -20,6 +20,10 @@ for (const node of document.querySelectorAll('.tm-motors-vehicle-attributes__tag
     add('LAMS approved', 'Yes');
     continue;
   }
+  if (/^(?:not lams approved|lams not approved)$/i.test(node.textContent.trim())) {
+    add('LAMS approved', 'No');
+    continue;
+  }
   if (!key) continue;
   const clone = node.cloneNode(true);
   clone.querySelectorAll('tg-icon,svg,.tm-motors-vehicle-attributes__attribute-name').forEach(el=>el.remove());
@@ -30,10 +34,13 @@ for (const node of document.querySelectorAll('.tm-motors-vehicle-attributes__tag
 if (location.pathname.startsWith('/a/motors/motorbikes/motorbikes/')) {
   for (const term of document.querySelectorAll('dt,th')) {
     const key = term.textContent.trim().replace(/:$/, '');
-    if (['Model','Engine size','LAMS approved','Type'].includes(key)) {
+    if (['Model','Engine size','Engine hours','LAMS approved','Style','Type'].includes(key)) {
       add(key, term.nextElementSibling?.textContent);
     }
   }
+  // A fresh, populated detail page can lose a previously displayed badge.
+  // JSON Merge Patch removes that stale value, leaving approval unknown.
+  if (attributes.size && !attributes.has('LAMS approved')) attributes.set('LAMS approved',null);
 }
 const photos = new Set();
 function collect(source) {
