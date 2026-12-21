@@ -65,7 +65,8 @@ nav details[open] summary::after{transform:rotate(225deg);margin:4px 0 0}
 nav details[open]{background:var(--paper);border-radius:20px}
 nav details[open] a{position:absolute;left:0;width:164px;background:var(--paper);border:1px solid var(--line);border-radius:0;min-height:45px}
 nav details[open] a:first-of-type{top:42px;border-radius:16px 16px 0 0}
-nav details[open] a:last-of-type{top:86px;border-radius:0 0 16px 16px}
+nav details[open] a:nth-of-type(2){top:86px}
+nav details[open] a:last-of-type{top:130px;border-radius:0 0 16px 16px}
 nav details[open] a:is(:hover,.active){background:var(--wash)}
 footer{display:block;font-size:12px;text-align:end;padding-inline-end:8px}
 #health{color:var(--ink)}
@@ -431,3 +432,10 @@ th[aria-sort] button span{color:var(--burnt)}
 }
 .vehicle-fields{display:contents}
 .vehicle-fields:disabled{display:none}
+
+#integration .block>*+*{margin-block-start:12px}
+#integration code,#integration pre{overflow-wrap:anywhere;white-space:pre-wrap;user-select:all}
+#integration pre{background:var(--wash);padding:14px;border-radius:10px}
+#integration summary{justify-content:flex-start}
+#integration input[type=text]{max-width:100%;min-width:0}
+#integration [role=status]{overflow-wrap:anywhere}

@@ -62,7 +62,7 @@ export function createSettings({refresh,render}){
   ${field('Earliest year','year_min',f.year_min)}${field('Maximum km','max_kms',f.max_kms)}
   ${field('Trade Me region ID','region_id',f.region_id)}
   ${alerts?'<label class="wide"><input type="checkbox" name="all_matches" value="1" '+(f.all_matches?'checked':'')+'> All matching listings (ignore comparison and discount limits)</label>':''}
-  ${alerts?field('Lookback in days','days_back',f.days_back??3)+field('Year difference ±','year_window',f.year_window??2)+field('Mileage difference ± km','km_window',f.km_window)+field('Minimum discount %','min_discount',f.min_discount??0,'number','max="100" step="0.1"')+field('Minimum comparisons','min_comps',f.min_comps??2,'number','required') :''}
+  ${alerts?field('Lookback in days','days_back',f.days_back??3)+'<fieldset class="vehicle-fields" id="comparisons" '+(f.all_matches?'disabled':'')+'>'+field('Year difference ±','year_window',f.year_window??2)+field('Mileage difference ± km','km_window',f.km_window)+field('Minimum discount %','min_discount',f.min_discount??0,'number','max="100" step="0.1"')+field('Minimum comparisons','min_comps',f.min_comps??2,'number','required')+'</fieldset>' :''}
   <fieldset class="vehicle-fields" data-vehicle="car" ${bike?'disabled':''}>
   <details class="wide preferences" ${Object.keys(f.attributes||{}).length?'open':''}><summary>Vehicle specifications</summary>
   <p>${alerts?'Only vehicles meeting these specifications qualify, both as deals and as price comparisons.':'Apply after fetching details. Unmatched vehicles stay in history and outside the default market.'} Each selected field must match. Use exact values and enter engine size in cc.</p>
@@ -86,9 +86,10 @@ export function createSettings({refresh,render}){
   else draft[k]=v===''?null:+v
   }
   if(alerts)draft.all_matches=fd.has('all_matches')
-  if(alerts&&draft.min_comps<2)throw Error('Choose at least two comparisons.')
+  if(alerts&&!draft.all_matches&&draft.min_comps<2)throw Error('Choose at least two comparisons.')
   await save(adding?[...items,draft]:items.with(index,draft))
   })
+  if(alerts)dialog.querySelector('[name=all_matches]').onchange=e=>$('#comparisons').disabled=e.target.checked
   $('.vehicle-switch').onchange=e=>{
    for(const group of dialog.querySelectorAll('[data-vehicle]'))group.disabled=group.dataset.vehicle!==e.target.value
   }
@@ -115,7 +116,7 @@ export function createSettings({refresh,render}){
   rows.push({job,r})
   return `<div class="block timing" role="group" aria-labelledby="rule${i}">
   <div class="timing-name"><h3 id="rule${i}">${esc(f.name)}</h3><small>${esc([vehicleSummary(f),describe(f.attributes),f.max_price&&'Up to '+money(f.max_price)].filter(Boolean).join(' · ')||'All vehicles')}</small></div>
-  <div class="cadence"><label><span class="sr">Frequency for ${esc(f.name)}</span><select name="freq${i}">${options.map(([n,label])=>`<option value="${n}" ${r.interval===n?'selected':''}>${label}</option>`).join('')}</select></label>
+  <div class="cadence"><label><span class="sr">Frequency for ${esc(f.name)}</span><select name="freq${i}">${options.map(([n,label])=>`<option value="${n}" ${r.interval===n?'selected':''}>${!n&&r.resume_interval?'Paused':label}</option>`).join('')}</select></label>
   <input type="time" name="time${i}" aria-label="Daily time for ${esc(f.name)}" value="${clock(r)}" required ${r.interval===1440?'':'disabled hidden'}></div>
   ${job==='mailer'?`<fieldset class="routes"><legend class="sr">Delivery channels for ${esc(f.name)}</legend>${Object.entries(channelNames).map(([k,label])=>{
   const active=appState.channels[k]?.configured&&appState.channels[k].enabled
@@ -142,7 +143,8 @@ export function createSettings({refresh,render}){
   const fd=new FormData(form),value={scraper:{rows:[]},mailer:{rows:[]}}
   rows.forEach(({job,r},i)=>{
   const [hour,minute]=(fd.get('time'+i)||clock(r)).split(':').map(Number)
-  value[job].rows.push({name:r.name,hour,minute,interval:+fd.get('freq'+i),...(job==='mailer'?{channels:fd.getAll('via'+i)}:{})})
+  const interval=+fd.get('freq'+i)
+  value[job].rows.push({name:r.name,hour,minute,interval,...(!interval&&r.resume_interval?{resume_interval:r.resume_interval}:{}),...(job==='mailer'?{channels:fd.getAll('via'+i)}:{})})
   })
   form.inert=true
   try{
@@ -162,16 +164,10 @@ export function createSettings({refresh,render}){
  }
 
  function channelPage(){
-  const enabled=appState.config.mcp??false
-  content.innerHTML=`<div class="panel line block"><div><h2>AI access (MCP)</h2><p>Allow local AI clients to read listings, create and run searches, and schedule alerts on enabled channels. Only enable on a trusted localhost installation.</p><code>${location.origin}/mcp</code></div><label><input type="checkbox" role="switch" id="mcp" aria-label="Enable AI access (MCP)" ${enabled?'checked':''}> Enabled</label></div>`+'<div class="panel">'+Object.entries(channelNames).map(([k,label])=>{
+  content.innerHTML='<div class="panel">'+Object.entries(channelNames).map(([k,label])=>{
   const v=appState.channels[k]
   return `<div class="line block"><div><h2>${label} <span class="tag ${v.enabled?'good':''}">${v.enabled?'Enabled':v.configured?'Off':'Not set up'}</span></h2><p>${k==='email'?esc(v.email_to||'Send through your email provider'):k==='discord'?'Post to a Discord channel':'Deliver a JSON payload over HTTPS'}</p></div><div class="line">${v.configured?btn('test:'+k,'Send test'):''}${btn('channel:'+k,v.configured?'Edit':'Set up','',v.configured?'':'primary')}</div></div>`
   }).join('')+'</div><p>Passwords and webhook URLs are encrypted on the server. Tests use the saved connection, even if automatic delivery is off.</p>'
-  $('#mcp').onchange=async ({target})=>{
-   target.disabled=true
-   try{appState.config=await api('settings',{key:'mcp',previous:enabled,value:target.checked});if(target.isConnected)channelPage()}
-   catch(e){target.disabled=false;target.checked=enabled;error(e)}
-  }
  }
  function channelEdit(k){
   const v=appState.channels[k],email=k==='email'

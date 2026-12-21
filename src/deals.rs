@@ -226,7 +226,7 @@ fn calculate(
         );
         let year: i64 = r.get(3)?;
         let km: Option<i64> = r.get(4)?;
-        if f.km_window.is_some() && km.is_none() {
+        if !f.all_matches && f.km_window.is_some() && km.is_none() {
             continue;
         }
         let cohort = (key, year);
@@ -808,6 +808,7 @@ fn transmission_is_required_for_candidates_and_every_comparison() -> Result<()> 
     manual.min_comps = Some(3);
     assert!(matches(&c, &manual, &[])?.is_empty());
     manual.all_matches = true;
+    manual.km_window = Some(100);
     let all = matches(&c, &manual, &[])?;
     assert_eq!(all.len(), 3);
     assert!(all.iter().all(|d| d.id.starts_with('m')));

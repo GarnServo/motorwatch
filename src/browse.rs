@@ -1543,54 +1543,7 @@ impl Index {
     }
     fn vehicle(&self, c: &Connection, car: &Car, inventory: i64) -> Result<VehicleDetail<'_>> {
         let id = &self.strings[car.start..car.text];
-        let mut stmt = c.prepare_cached(
-            "SELECT title,price,kilometres,year,make,model,url,date_scraped,is_new,listed_as,
-                region_id,expired_at,last_seen,photo,location,fuel,engine,specs,details_at,relisted_as
-             FROM listings WHERE listing_id=?",
-        )?;
-        let listing = stmt.query_row([id], |r| {
-            Ok(ListingRecord {
-                listing_id: id,
-                title: r.get(0)?,
-                price: r.get(1)?,
-                kilometres: r.get(2)?,
-                year: r.get(3)?,
-                make: r.get(4)?,
-                model: r.get(5)?,
-                url: r.get(6)?,
-                date_scraped: r.get(7)?,
-                is_new: r.get(8)?,
-                listed_as: r.get(9)?,
-                region_id: r.get(10)?,
-                expired_at: r.get(11)?,
-                last_seen: r.get(12)?,
-                photo: r.get(13)?,
-                location: r.get(14)?,
-                fuel: r.get(15)?,
-                engine: r.get(16)?,
-                specs: r
-                    .get_ref(17)?
-                    .as_str()
-                    .ok()
-                    .and_then(|raw| serde_json::from_str(raw).ok())
-                    .unwrap_or_default(),
-                details_at: r.get(18)?,
-                relisted_as: r.get(19)?,
-            })
-        })?;
-        let mut stmt = c.prepare_cached(
-            "SELECT listing_id,price,date_scraped FROM listings
-             WHERE relisted_as=?1 OR listing_id=?2 ORDER BY date_scraped DESC,listing_id",
-        )?;
-        let related = stmt
-            .query_map(params![id, listing.relisted_as], |r| {
-                Ok(RelatedListing {
-                    listing_id: r.get(0)?,
-                    price: r.get(1)?,
-                    date_scraped: r.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let (listing, related) = stored_vehicle(c, id)?;
         Ok(VehicleDetail {
             listing,
             delta: car.delta,
@@ -1601,6 +1554,115 @@ impl Index {
             related,
         })
     }
+}
+
+fn stored_vehicle<'a>(
+    c: &Connection,
+    id: &'a str,
+) -> Result<(ListingRecord<'a>, Vec<RelatedListing>)> {
+    let mut stmt = c.prepare_cached(
+            "SELECT title,price,kilometres,year,make,model,url,date_scraped,is_new,listed_as,
+                region_id,expired_at,last_seen,photo,location,fuel,engine,specs,details_at,relisted_as
+             FROM listings WHERE listing_id=?",
+        )?;
+    let listing = stmt.query_row([id], |r| {
+        Ok(ListingRecord {
+            listing_id: id,
+            title: r.get(0)?,
+            price: r.get(1)?,
+            kilometres: r.get(2)?,
+            year: r.get(3)?,
+            make: r.get(4)?,
+            model: r.get(5)?,
+            url: r.get(6)?,
+            date_scraped: r.get(7)?,
+            is_new: r.get(8)?,
+            listed_as: r.get(9)?,
+            region_id: r.get(10)?,
+            expired_at: r.get(11)?,
+            last_seen: r.get(12)?,
+            photo: r.get(13)?,
+            location: r.get(14)?,
+            fuel: r.get(15)?,
+            engine: r.get(16)?,
+            specs: r
+                .get_ref(17)?
+                .as_str()
+                .ok()
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default(),
+            details_at: r.get(18)?,
+            relisted_as: r.get(19)?,
+        })
+    })?;
+    let mut stmt = c.prepare_cached(
+        "SELECT listing_id,price,date_scraped FROM listings
+             WHERE relisted_as=?1 OR listing_id=?2 ORDER BY date_scraped DESC,listing_id",
+    )?;
+    let related = stmt
+        .query_map(params![id, listing.relisted_as], |r| {
+            Ok(RelatedListing {
+                listing_id: r.get(0)?,
+                price: r.get(1)?,
+                date_scraped: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((listing, related))
+}
+
+// Detail reads must not build or reprice the dashboard's in-memory market index.
+pub(super) fn vehicle_record(c: &Connection, id: &str) -> Result<V> {
+    let tx = c.unchecked_transaction()?;
+    let (listing, related) = stored_vehicle(&tx, id)?;
+    // Match the outside=true dashboard market using only this make/model.
+    let inventory: i64 = tx.query_row("SELECT listings FROM read_revisions", [], |r| r.get(0))?;
+    let bike = listing
+        .url
+        .as_deref()
+        .is_some_and(|v| v.starts_with(BIKE_ROOT));
+    let market = " FROM listings WHERE make IS ?1 COLLATE NOCASE AND model IS ?2 COLLATE NOCASE
+        AND expired_at IS NULL AND relisted_as IS NULL AND price>0 AND coalesce(listed_as,'')<>'auctions'
+        AND (instr(coalesce(url,''),?3)=1)=?4";
+    let values = params![listing.make, listing.model, BIKE_ROOT, bike];
+    let priced: usize = tx
+        .prepare_cached(&format!("SELECT count(*){market}"))?
+        .query_row(values, |r| r.get(0))?;
+    let median = if priced >= 2 {
+        let mut stmt = tx.prepare_cached(&format!(
+            "SELECT avg(price) FROM (SELECT price{market} ORDER BY price LIMIT ?5 OFFSET ?6)"
+        ))?;
+        stmt.query_row(
+            params![
+                listing.make,
+                listing.model,
+                BIKE_ROOT,
+                bike,
+                2 - priced % 2,
+                (priced - 1) / 2
+            ],
+            |r| r.get::<_, Option<f64>>(0),
+        )?
+    } else {
+        None
+    };
+    let delta = listing
+        .price
+        .filter(|&p| {
+            p > 0
+                && listing.expired_at.is_none()
+                && listing.listed_as.as_deref() != Some("auctions")
+        })
+        .and_then(|p| median.map(|m| p as f64 - m));
+    Ok(serde_json::to_value(VehicleDetail {
+        listing,
+        related,
+        median,
+        delta,
+        priced,
+        in_scope: true,
+        inventory: inventory.to_string(),
+    })?)
 }
 
 #[test]
@@ -2101,5 +2163,23 @@ fn upgrading_the_journal_does_not_double_log_changes() -> Result<()> {
             .get::<_, i64>(0))?,
         2
     );
+    Ok(())
+}
+
+#[test]
+fn direct_vehicle_matches_dashboard() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    super::init(&c)?;
+    let mut cache = Cache::default();
+    for (i, kind, price) in [
+        ("1", "classifieds", 2500),
+        ("2", "classifieds", 7500),
+        ("3", "auctions", 50),
+        ("4", "classifieds", 4000),
+    ] {
+        c.execute("INSERT INTO listings(listing_id,make,model,listed_as,price) VALUES(?,'Nissan','350Z',?,?)",params![i,kind,price])?;
+        let raw = cache.read(&c, "/api/vehicle", json!({"scope":{"outside":true},"id":i}))?;
+        assert_eq!(vehicle_record(&c, i)?, serde_json::from_str::<V>(&raw)?);
+    }
     Ok(())
 }

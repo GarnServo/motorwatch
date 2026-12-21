@@ -32,6 +32,7 @@ function date(v,time=false,markup=false){
 }
 const timestamp=(value,time)=>date(value,time,true)
 const paths={
+ ai:'M4 7h6v10H4zM10 10h5m-5 4h5m0-9v14m0-7h6',
  listings:'M3 6h18M3 12h18M3 18h18',
  saved:'M6 3h12v18l-6-4-6 4z',
  alerts:'M18 9a6 6 0 1 0-12 0q0 6-3 8h18q-3-2-3-8M10 20q2 3 4 0',
@@ -43,7 +44,7 @@ const paths={
  mail:'M3 5h18v14H3zM3 6l9 7 9-7',open:'M6 18 19 5M7 5h12v12'
 }
 const icon=k=>`<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="${paths[k]}"/></svg>`
-const pages={listings:'Listings',alerts:'Deal alerts',searches:'Searches',activity:'Activity',settings:'Schedule',channels:'Notifications'}
+const pages={listings:'Listings',alerts:'Deal alerts',searches:'Searches',activity:'Activity',settings:'Schedule',channels:'Notifications',ai:'AI integration'}
 const btn=(id,text,i='',cls='')=>`<button type="button" class="${cls}" data-act="${id}">${i?icon(i):''}${text}</button>`
 const content=$('#content'),dialog=$('dialog')
 

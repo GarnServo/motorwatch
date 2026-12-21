@@ -113,17 +113,17 @@ function renderHeader(){
  const navKey=appState.view
  if(nav.dataset.key!==navKey){
   nav.dataset.key=navKey
-  nav.innerHTML=['listings','alerts','searches','activity'].map(navLink).join('')+`<details><summary>${icon('settings')}Settings</summary>${navLink('settings')}${navLink('channels')}</details>`
+  nav.innerHTML=['listings','alerts','searches','activity'].map(navLink).join('')+`<details><summary>${icon('settings')}Settings</summary>${navLink('settings')}${navLink('channels')}${navLink('ai')}</details>`
  }
  syncAlertCount()
  if(document.body.dataset.view!==appState.view)document.body.dataset.view=appState.view
- setText($('#eyebrow'),['settings','channels'].includes(appState.view)?'Settings':appState.view==='listings'?'Trade Me Motors':'Motorwatch')
+ setText($('#eyebrow'),['settings','channels','ai'].includes(appState.view)?'Settings':appState.view==='listings'?'Trade Me Motors':'Motorwatch')
  appState.busy=appState.runs.some(r=>r.result==='running')
  setText($('h1'),pages[appState.view])
  if(appState.view!=='listings'||!$('#results'))$('#subtitle').innerHTML={
  listings:$('#results')?'Updating listings…':'Loading listings…',
  alerts:'Review matching deals before sending notifications.',
- searches:'Choose which vehicles to collect from Trade Me.',activity:'The last 20 search and notification runs.',settings:'Pacific/Auckland · Search and digest schedules.',channels:'Manage delivery channels and test each connection.'}[appState.view]
+ searches:'Choose which vehicles to collect from Trade Me.',activity:'The last 20 search and notification runs.',settings:'Pacific/Auckland · Search and digest schedules.',ai:'Connect a local assistant to Motorwatch using MCP.',channels:'Manage delivery channels and test each connection.'}[appState.view]
  const actions=$('#actions')
  const markup={
  listings:btn('scraper',appState.busy?'Running…':'Run search','run','primary'),
@@ -140,6 +140,9 @@ function renderContent(){
  if(['alerts','searches'].includes(appState.view))rules()
  if(appState.view==='settings')settings()
  if(appState.view==='channels')channelPage()
+ if(appState.view==='ai')return import('./ui/ai.js').then(({integration})=>{
+  if(appState.view==='ai')return integration()
+ }).catch(error)
  status()
  if(appState.view==='activity')content.innerHTML='<div class="panel">'+(appState.runs.map(r=>`<div class="block"><div class="line"><h3>${r.job==='scraper'?'Vehicle search':r.job==='mailer'?'Deal notifications':esc(r.job)}</h3><small>${timestamp(r.started,true)}</small></div><p>${esc(r.result)}</p></div>`).join('')||empty('No jobs yet.'))+'</div>'
  return ready

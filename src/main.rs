@@ -10,6 +10,7 @@ mod deals;
 mod email;
 mod filters;
 mod mcp;
+mod mcp_access;
 mod notify;
 static PROGRESS: Mutex<String> = Mutex::new(String::new());
 mod schedule;
@@ -218,7 +219,10 @@ impl JobKind {
 fn run(job: JobKind, names: &[String]) -> Result<String> {
     match job {
         JobKind::Scraper => {
-            let cfg = config(settings::file("searches")?)?;
+            let cfg = {
+                let _guard = CONFIG.read().unwrap();
+                config(settings::file("searches")?)?
+            };
             let mut filters: Vec<Filter> = serde_json::from_value(cfg["filter_sets"].clone())
                 .context("Check filter configuration")?;
             filters.retain(|f| names.is_empty() || names.contains(&f.name));
@@ -444,6 +448,9 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
         matches!(host.split(':').next(), Some("localhost" | "127.0.0.1")),
         "Use localhost"
     );
+    if req.url() == "/api/mcp-access" && req.method().as_str() == "POST" {
+        return mcp_access::manage(req);
+    }
     if req.url() == "/api/channels" && req.method().as_str() == "POST" {
         let _guard = CONFIG.write().unwrap();
         let value = notify::change(req)?;
@@ -553,6 +560,7 @@ fn main() -> Result<()> {
     init(&c)?;
     notify::init_store()?;
     settings::init_mcp()?;
+    mcp_access::init()?;
     c.execute(
         "UPDATE runs SET result='interrupted' WHERE result='running'",
         [],
@@ -639,7 +647,7 @@ fn serve(server: &tiny_http::Server, browse: &Queue, preview: &Queue) {
     let html = &assets::SITE.html;
     for req in server.incoming_requests() {
         let lane = match req.url().split('?').next().unwrap() {
-            "/api/point" | "/api/browse" | "/api/options" | "/api/vehicle" | "/mcp" => Some(browse),
+            "/api/point" | "/api/browse" | "/api/options" | "/api/vehicle" => Some(browse),
             "/api/deals" => Some(preview),
             _ => None,
         };

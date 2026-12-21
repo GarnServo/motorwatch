@@ -43,12 +43,13 @@ pub(super) static SITE: LazyLock<Site> = LazyLock::new(|| {
         "ui/listings.js",
         "ui/markets.js",
         "ui/navigation.js",
-        "ui/settings.js"
+        "ui/settings.js",
+        "ui/ai.js"
     );
     let prefix = format!("/assets/{:x}", super::browse::fingerprint(sources));
     let hints: String = sources
         .iter()
-        .filter(|(path, _)| path.starts_with("/ui/"))
+        .filter(|(path, _)| path.starts_with("/ui/") && *path != "/ui/ai.js")
         .map(|(path, _)| format!(r#"<link rel="modulepreload" href="{prefix}{path}">"#))
         .collect();
     let files = sources

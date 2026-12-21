@@ -506,6 +506,10 @@ async function verify(dark,measure,reduced,fallback){
   return Response.json({error:'Test rejection'},{status:409})
  }
  await edit('0')
+ $('dialog input[name=all_matches]').click()
+ check($('dialog [name=min_comps]').matches(':disabled')&&!new FormData($('dialog form')).has('km_window'),'all matches ignores comparisons')
+ $('dialog input[name=all_matches]').click()
+ check(!$('dialog [name=min_comps]').matches(':disabled'),'comparison mode restored')
  $('dialog input[name=name]').value='Updated'
  const submitEdit=()=>$('dialog form').onsubmit({preventDefault(){},currentTarget:$('dialog form')})
  await submitEdit()
@@ -562,6 +566,41 @@ async function verify(dark,measure,reduced,fallback){
  await api('runs',undefined,AbortSignal.abort()).then(()=>check(false,'cancel'),e=>check(e.name==='AbortError','abort'))
  await api('scraper',{}).then(()=>check(false,'timeout'),e=>check(e.message.includes('may have completed'),'write timeout'))
  check(calls===2,'no automatic retries')
+ let permission={read_only:false,require_token:false,clients:[],last:0}
+ window.fetch=async (url,options)=>{
+  const args=JSON.parse(options.body)
+  if(url==='/api/mcp-access'){
+   if(args.action==='mode')permission={...permission,...args}
+   if(args.action==='create')return Response.json({...permission,require_token:true,clients:[{name:args.name,read_only:args.read_only}],token:'a'.repeat(64)})
+   return Response.json(permission)
+  }
+  if(url==='/api/settings')return Response.json({...config,mcp:args.value})
+  throw Error('Unexpected AI request '+url)
+ }
+ const aiReady=waitForHash()
+ location.hash='ai'
+ await aiReady
+ for(let i=0;i<100&&!$('#policy:enabled');i++)await new Promise(r=>setTimeout(r,20))
+ check($('#endpoint')?.textContent===location.origin+'/mcp','MCP endpoint')
+ check(!$('#mcp').checked,'MCP off by default')
+ for(const width of [390,1280]){
+  await resize(width)
+  check(document.documentElement.scrollWidth<=width,'AI integration overflow '+width)
+ }
+ $('#mcp').checked=true
+ await $('#mcp').onchange()
+ check(config.mcp&&$('#ready').textContent==='Enabled','Enable MCP')
+ $('#readOnly').checked=true
+ await $('#readOnly').onchange()
+ check(permission.read_only,'MCP read-only mode')
+ $('#addClient input[name=client]').value='Assistant'
+ $('#addClient').requestSubmit()
+ for(let i=0;i<50&&$('#policy').disabled;i++)await new Promise(r=>setTimeout(r,20))
+ check(!$('#issued').hidden&&$('#requireToken').checked&&$('#token').textContent.length===64,'MCP token issued')
+ await resize(390)
+ check(document.documentElement.scrollWidth<=390,'MCP token overflow')
+ $('#hideToken').click()
+ check($('#issued').hidden&&!$('#token').textContent,'MCP token dismissed')
  clearTimeout(watchdog)
  return metrics+(measure?' / '+hydrationProbe()+' '+JSON.stringify({ua:navigator.userAgent,move:!!Element.prototype.moveBefore,anchor:CSS.supports('anchor-name: --a'),transition:!!nativeTransition,closedBy:'closedBy' in HTMLDialogElement.prototype,popover:!!HTMLElement.prototype.showPopover}):'')
 }

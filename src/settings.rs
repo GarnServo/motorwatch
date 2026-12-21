@@ -4,8 +4,25 @@ use std::sync::atomic::AtomicBool;
 
 static MCP: AtomicBool = AtomicBool::new(false);
 
+#[path = "watch.rs"]
+pub(super) mod watch;
+
+fn search_index(enabled: bool) -> Result<()> {
+    db()?.execute_batch(if enabled {
+        "CREATE INDEX IF NOT EXISTS mcp_active_model ON listings(make COLLATE NOCASE,model COLLATE NOCASE,listing_id) WHERE expired_at IS NULL"
+    } else {
+        "DROP INDEX IF EXISTS mcp_active_model"
+    })?;
+    Ok(())
+}
+
 pub fn init_mcp() -> Result<()> {
-    MCP.store(config(Section::Mcp.file())? == true, Ordering::Release);
+    watch::recover()?;
+    let enabled = config(Section::Mcp.file())? == true;
+    if enabled || path(Section::Mcp.file()).exists() {
+        search_index(enabled)?;
+    }
+    MCP.store(enabled, Ordering::Release);
     Ok(())
 }
 
@@ -43,7 +60,7 @@ pub fn file(key: &str) -> Result<&'static str> {
     .file())
 }
 
-#[derive(Hash, Serialize)]
+#[derive(Clone, Hash, Serialize)]
 pub struct Settings {
     mcp: V,
     searches: V,
@@ -188,7 +205,15 @@ pub fn save(req: &mut tiny_http::Request) -> Result<Settings> {
     let mutation: Mutation = serde_json::from_slice(&buf)?;
     let mut settings = load()?;
     let key = mutation.update(&mut settings)?;
-    persist(&settings, key)?;
+    if key == Section::Mcp {
+        search_index(settings.mcp == true)?;
+        if let Err(err) = persist(&settings, key) {
+            search_index(mcp_enabled())?;
+            return Err(err);
+        }
+    } else {
+        persist(&settings, key)?;
+    }
     Ok(settings)
 }
 
@@ -295,48 +320,6 @@ fn schedule_row(job: &mut V, rules: &[V], row: V) -> Result<()> {
     rows.retain(|r| r["name"] != row["name"]);
     rows.push(row);
     Ok(())
-}
-
-pub fn subscribe(
-    name: &str,
-    channel: &str,
-    interval: u32,
-    hour: u32,
-    minute: u32,
-    discount: Option<f64>,
-) -> Result<()> {
-    let mut s = load()?;
-    let searches = s.searches["filter_sets"]
-        .as_array()
-        .context("Invalid searches")?;
-    let mut rule = searches
-        .iter()
-        .find(|r| r["name"] == name)
-        .context("Unknown search")?
-        .clone();
-    let alerts = s.alerts.as_array_mut().context("Invalid alerts")?;
-    ensure!(
-        !alerts.iter().any(|r| r["name"] == name),
-        "Alert already exists. Edit it in Motorwatch."
-    );
-    rule["all_matches"] = json!(discount.is_none());
-    rule["min_discount"] = json!(discount);
-    let row =
-        json!({"name":name,"interval":interval,"hour":hour,"minute":minute,"channels":[channel]});
-    schedule_row(&mut s.schedule["scraper"], searches, row.clone())?;
-    schedule_row(&mut s.schedule["mailer"], alerts, row)?;
-    alerts.push(rule);
-    validate_filters(&serde_json::from_value::<Vec<Filter>>(s.alerts.clone())?)?;
-    let plan: schedule::Plan = serde_json::from_value(s.schedule.clone())?;
-    plan.scraper.validate_edit()?;
-    plan.mailer.validate_edit()?;
-    check_edit_size(&s.alerts)?;
-    check_edit_size(&s.schedule)?;
-    // Publish routing first so a new alert can never default to all channels.
-    persist(&s, Section::Schedule)?;
-    browse::EPOCH.fetch_add(1, Ordering::Release);
-    persist(&s, Section::Alerts)
-        .context("Schedule saved but alert write failed. Retry or review Schedule.")
 }
 
 #[test]

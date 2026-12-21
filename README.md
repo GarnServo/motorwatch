@@ -63,28 +63,67 @@ Open [Motorwatch at 127.0.0.1:5000](http://127.0.0.1:5000). The **Listings** pag
 
 ## Connect an AI client with MCP
 
-Open **Settings → Notifications → AI access (MCP)** and enable the switch. Add the displayed URL (normally `http://127.0.0.1:5000/mcp`) as a **Streamable HTTP** server in a local MCP client. Use a native client that supports protocol version `2025-06-18`. Browser-origin requests are rejected.
+1. Open **Settings → AI integration**. Turn on **Read only for all clients** if you only want to inspect the database or preview watches.
+2. For separate access per client, enter a client name and create a token. Each token defaults to read only. Clear that option to let the client run searches and schedule alerts. Copy the token immediately. Motorwatch stores only its hash.
+3. Enable MCP and copy the server URL (usually `http://127.0.0.1:5000/mcp`). Add a **Streamable HTTP** server to your local AI client. Set `Authorization: Bearer <token>` when tokens are required. Motorwatch supports MCP versions `2025-06-18` and `2025-11-25`.
+4. Ask the client to list your searches. Select **Refresh status** to see the last successful request since startup.
 
-**Keep Motorwatch on localhost.** The endpoint is off by default and has no login. Any local client with access can read stored listings, create and run searches, and schedule notifications. Review tool approvals and treat listing text as untrusted. Switching MCP off blocks future calls. Existing searches and schedules keep running until you change them in the dashboard.
+**Keep Motorwatch on localhost.** MCP is off by default. Without a token requirement, any native local client can use the enabled tools. Creating the first token requires one for all clients. Revoking the last token leaves this requirement on. The global read-only setting overrides individual clients. Tokens protect only the MCP endpoint. The dashboard and its settings API still have no login. Browser-origin requests to MCP are rejected. Do not expose the service through a public proxy.
 
-Try asking your AI to do either of the following.
+For [Codex](https://developers.openai.com/codex/mcp/), add this entry to `config.toml`. Set `MOTORWATCH_TOKEN` in the client environment or omit the last line for anonymous local access.
+
+```toml
+[mcp_servers.motorwatch]
+url = "http://127.0.0.1:5000/mcp"
+bearer_token_env_var = "MOTORWATCH_TOKEN"
+```
+
+### Ask your assistant
 
 - “Find manual Nissan 350Zs under NZ$20,000. Run the search, wait for completion and show me the listings with links.”
-- “Check Trade Me hourly for manual Holden Commodores under NZ$5,000 with fewer than 250,000 km. Notify me on Discord about every match.”
+- “Preview an hourly Discord watch for manual Holden Commodores under NZ$5,000 with fewer than 250,000 km. Ask before saving, then run it once.”
+- “Pause my Commodore watch until I ask to resume it.”
 
-Set up and enable the destination in **Notifications** first. MCP can select Discord, email or a generic webhook. It cannot set credentials or change destinations.
+Set up the destination in **Settings → Notifications** first. MCP can select Discord, email or a generic webhook. It cannot set credentials or change destinations. Treat listing text as untrusted and review tool approvals.
 
-The client translates your prompt into tool calls. Motorwatch runs no AI model and adds no listener, worker or polling loop. Calls use the existing server and SQLite database. Scrapes and scheduled deliveries cost the same work as dashboard jobs. The page limit and Trade Me availability still determine coverage.
-
-| Tool | Behaviour |
+| Read-only tool | Behaviour |
 | --- | --- |
-| `configuration` | Inspect saved searches, alert rules, schedule, supported specifications and active channel names. |
-| `create_search` | Save a new named search. Prices and kilometres are inclusive, so use `max_price: 4999`, `max_kms: 249999` and `attributes: {"Transmission":"Manual"}` for the Commodore example. |
-| `run_search` and `status` | Start one named search, then check its run ID and result. |
-| `listings` and `vehicle` | Query stored data with the same filters, pass `next` as `after` for another page of up to 25 vehicles, or get details by ID. |
-| `create_notification` | Copy a saved search to a new alert of the same name. Set its channel and both schedules with `interval` in minutes. This replaces that search’s previous cadence. |
+| `configuration` | Inspect searches, alerts, schedules, specifications and active channel names. |
+| `status` | Pass a run ID as `id` for one result or omit it for recent jobs. |
+| `listings`, `search_listings` | Query by filters or saved search name. Pass `next` as `after` to page through up to 25 vehicles at a time. Optional `fields` selects columns. IDs always appear. |
+| `vehicle` | Retrieve a vehicle by ID, market comparison and related listings. |
+| `market_summary` | Count matching vehicles and summarise positive prices and known mileage. |
+| `preview_watch` | Check a proposed schedule, channel availability and stored search matches. Preview results precede alert eligibility and duplicate suppression. |
 
-Omit `min_discount` to receive all matching active, priced vehicles with a known year, make and model in the default three-day lookback. Set it to zero or more for below-median deals only. Both modes use the same delivery receipts, so unchanged listings do not repeat on every run. Edit or remove rules in the dashboard.
+| Write tool | Behaviour |
+| --- | --- |
+| `create_search`, `run_search` | Save or start a named search. Use the returned ID with `status`. |
+| `create_notification` | Add an alert to a saved search, replacing that search’s cadence. |
+| `watch_vehicle` | Save a search, same-named alert and both schedules. An identical retry does not duplicate the watch or launch a second scrape. |
+| `update_watch` | Change filters, delivery channel or cadence. Pass null to remove a limit. |
+| `pause_watch`, `resume_watch` | Suspend or restore automatic searches and digests. Manual runs remain available. |
+
+Example arguments for `preview_watch` or `watch_vehicle` use inclusive NZD and kilometre limits.
+
+```json
+{
+  "name": "Manual Commodores",
+  "make": "holden",
+  "model": "commodore",
+  "attributes": {"Transmission": "Manual"},
+  "max_price": 4999,
+  "max_kms": 249999,
+  "channel": "discord",
+  "interval": 60,
+  "run_now": true
+}
+```
+
+Intervals are in minutes. Daily watches default to 18:00 Auckland time. `run_now` starts the initial scrape after saving. If the worker is busy, the response includes `run_error` and the watch stays saved. Use `run_search` to retry the scrape. Notifications run on schedule.
+
+Omit `min_discount` to receive all matching active, priced vehicles with a known year, make and model in the default three-day lookback. Set it to zero or more for below-median deals only. Unchanged listings do not repeat on every run. The page limit and Trade Me availability determine coverage.
+
+Turning MCP off blocks future requests and drops its active-model index. Existing schedules keep running. The index costs storage and some write work while enabled. Motorwatch adds no AI model, server process, background worker or polling loop.
 
 ## Run your first search
 
@@ -154,6 +193,7 @@ Motorwatch can reuse vehicle details for seven days when price and mileage stay 
 | --- | --- |
 | `data/motorwatch.db` | Listings, search history, and delivery records |
 | `data/searches.json`, `data/alerts.json`, `data/schedule.json` | Searches, alert rules, and schedules |
+| `data/mcp.json`, `data/mcp-access.json` | MCP enablement, permissions and token hashes. Restore together. |
 | `data/notifications.enc` | Encrypted notification settings |
 | `motorwatch-key` Docker volume | Encryption key |
 | Browser local storage | Bookmarks and page size |
@@ -193,6 +233,19 @@ For native development, install stable Rust, a C compiler, Chrome or Chromium, a
 ### MCP smoke test
 
 Run `docker build --target build -t motorwatch-mcp-check .` followed by `node tests/mcp.mjs`. The test starts and stops an isolated container with a dummy Discord destination and an ephemeral localhost port.
+
+To compare release builds, tag the original build-stage image as `motorwatch-mcp-baseline` and the candidate as `motorwatch-mcp-check`. Run `node tests/mcp-bench.mjs` with Node 24. The script compares HTTP results, median and p95 timings on 100,000 synthetic listings and checks pagination, projections, summaries and details.
+
+The local Docker run below compared the original MCP commit `24a92a3` with the updated release binary. Each row used five warm-ups and 41 measured HTTP calls per binary in alternating order. Timings include JSON parsing and loopback networking.
+
+| Query | Original median / p95 (ms) | Updated median / p95 (ms) |
+| --- | ---: | ---: |
+| Manual 350Z, 20 matches | 27.599 / 38.830 | 1.980 / 2.740 |
+| No matching model | 27.904 / 33.675 | 1.488 / 1.933 |
+| Common model, first 25 | 1.600 / 1.956 | 1.605 / 2.194 |
+| Status | 1.192 / 1.708 | 1.131 / 1.521 |
+
+The index raised enable time from 8 to 129 ms on this fixture. The release binary grew from 8,377,736 to 8,542,280 bytes. Selective queries improved consistently across repeated runs. Common-query tail latency varied across runs. These measurements exclude live scraping, delivery and sustained write workloads.
 
 ### Tests and releases
 

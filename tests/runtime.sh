@@ -39,7 +39,7 @@ check_assets() {
     grep -ixq 'Content-Encoding: gzip' "$work/asset.headers"
     grep -ixq 'Vary: Accept-Encoding' "$work/asset.headers"
     sed '1,/^\r$/d' "$work/asset" | gzip -t
-    for module in state api view alerts dialogs filters jobs listings markets navigation settings; do
+    for module in state api view alerts dialogs filters jobs listings markets navigation settings ai; do
         check_response "${route%/*}/ui/$module.js" 'public, max-age=31536000, immutable'
         grep -iq '^Content-Type: text/javascript' "$work/headers"
     done

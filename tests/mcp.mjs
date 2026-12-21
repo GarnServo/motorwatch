@@ -10,11 +10,13 @@ try {
  const base='http://'+docker('port',id,'5000/tcp')
  const post=(path,body,headers={})=>fetch(base+path,{method:'POST',headers:{
   'Content-Type':'application/json','X-Local-Run':'1',...headers},body:JSON.stringify(body)})
- const rpc=(method,params={})=>post('/mcp',{jsonrpc:'2.0',id:1,method,params}).then(r=>r.json())
+ let token
+ const rpc=(method,params={})=>post('/mcp',{jsonrpc:'2.0',id:1,method,params},token?{Authorization:'Bearer '+token}:{}).then(r=>r.json())
  const call=async(name,args={})=>{
   const {result}=await rpc('tools/call',{name,arguments:args})
   assert.ok(!result.isError,result.content[0].text)
-  return JSON.parse(result.content[0].text)
+  assert.deepEqual(result.structuredContent,JSON.parse(result.content[0].text))
+  return result.structuredContent
  }
  for(let i=0;i<40;i++){
   if(await fetch(base+'/api/health').then(r=>r.ok).catch(()=>false))break
@@ -27,7 +29,13 @@ try {
  assert.equal((await fetch(base+'/mcp')).status,405)
  assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).result.serverInfo.name,'Motorwatch')
  assert.equal((await post('/mcp',{jsonrpc:'2.0',method:'notifications/initialized'})).status,202)
- assert.equal((await rpc('tools/list')).result.tools.length,7)
+ const tools=(await rpc('tools/list')).result.tools
+ assert.equal(tools.length,14)
+ assert.ok(tools.every(t=>t.outputSchema&&t.annotations))
+ for(const protocolVersion of ['2025-06-18','2025-11-25']){
+  assert.equal((await rpc('initialize',{protocolVersion})).result.protocolVersion,protocolVersion)
+ }
+ assert.equal((await post('/mcp',{},{'MCP-Protocol-Version':'bad'})).status,400)
  const name='Manual Commodore'
  const filters={make:'holden',model:'commodore',max_price:4999,max_kms:249999,attributes:{Transmission:'Manual'}}
  await call('create_search',{name,...filters})
@@ -39,7 +47,7 @@ try {
  await failed('listings',{sql:'select 1'})
  const secret='https://discord.com/api/webhooks/fixture/never-send'
  assert.ok((await post('/api/channels',{channel:'discord',value:{enabled:true,secret}})).ok)
- await call('create_notification',subscription)
+ assert.deepEqual((await call('create_notification',subscription)).scheduled,subscription)
  const cfg=await call('configuration')
  assert.ok(!JSON.stringify(cfg).includes(secret))
  assert.deepEqual(cfg.channels,['discord'])
@@ -50,10 +58,60 @@ try {
  assert.equal(cfg.schedule.scraper.rows[0].interval,60)
  assert.deepEqual((await call('listings',filters)).items,[])
  assert.equal((await call('status')).busy,false)
+ const watch={...filters,...subscription,name:'Watch',min_discount:10}
+ assert.equal((await call('preview_watch',watch)).saved,false)
+ assert.equal((await call('configuration')).alerts.length,1)
+ // Block only the last rename's staging file. The first two writes must roll back.
+ docker('exec',id,'mkdir','/work/data/alerts.json.tmp')
+ await failed('watch_vehicle',watch)
+ assert.deepEqual(await call('configuration'),cfg)
+ docker('exec',id,'rmdir','/work/data/alerts.json.tmp')
+ assert.equal((await call('watch_vehicle',watch)).changed,true)
+ assert.equal((await call('watch_vehicle',watch)).changed,false)
+ await failed('watch_vehicle',{...watch,interval:15})
+ assert.equal((await call('configuration')).alerts.length,2)
+ const target={name:watch.name}
+ assert.deepEqual((await call('search_listings',target)).items,[])
+ assert.equal((await call('market_summary',filters)).count,0)
+ const update=await call('update_watch',{...target,max_price:5999,min_discount:null,interval:120})
+ assert.equal(update.alert.all_matches,true)
+ assert.equal(update.search.max_price,5999)
+ assert.equal(update.alert.max_price,5999)
+ assert.equal((await call('pause_watch',target)).mailer.interval,0)
+ assert.equal((await call('pause_watch',target)).changed,false)
+ assert.equal((await call('resume_watch',target)).scraper.interval,120)
+ const admin=async data=>{
+  const res=await post('/api/mcp-access',data)
+  assert.ok(res.ok)
+  return res.json()
+ }
+ assert.ok((await admin({action:'status'})).last)
+ await admin({action:'mode',read_only:true,require_token:false})
+ assert.ok((await rpc('tools/list')).result.tools.every(t=>t.annotations.readOnlyHint))
+ assert.equal((await rpc('tools/call',{name:'run_search',arguments:{name}})).error.code,-32003)
+ await admin({action:'mode',read_only:false,require_token:false})
+ const created=await admin({action:'create',name:'Assistant',read_only:true})
+ assert.equal((await post('/mcp',{})).status,401)
+ token=created.token
+ assert.equal(token.length,64)
+ assert.equal((await rpc('tools/call',{name:'pause_watch',arguments:target})).error.code,-32003)
+ assert.ok(!JSON.stringify(await call('configuration')).includes(token))
+ assert.ok(!JSON.stringify(await admin({action:'status'})).includes(token))
+ await admin({action:'revoke',name:'Assistant'})
+ assert.equal((await post('/mcp',{},{Authorization:'Bearer '+token})).status,401)
+ assert.equal((await post('/mcp',{})).status,401)
+ token=(await admin({action:'create',name:'Writer',read_only:false})).token
  // The build stage has no Chromium. Verify dispatch without contacting Trade Me.
  const run=await call('run_search',{name})
  assert.ok(Number.isInteger(run.id))
  assert.equal((await call('status')).runs[0].id,run.id)
+ assert.equal((await call('status',{id:run.id})).id,run.id)
+ const instant={...watch,name:'Initial run',run_now:true}
+ for(let i=0;i<50&&(await call('status')).busy;i++)await sleep(50)
+ const started=await call('watch_vehicle',instant)
+ assert.ok(Number.isInteger(started.run?.id))
+ assert.equal((await call('watch_vehicle',instant)).changed,false)
+ assert.equal((await call('status')).runs.length,2)
  assert.ok((await toggle(false)).ok)
  assert.equal((await post('/mcp',{})).status,404)
  console.log('MCP smoke test passed')

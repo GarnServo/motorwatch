@@ -109,6 +109,7 @@ pub fn worker() {
         let stamp = now.format("%Y-%m-%d-%H%M").to_string();
         if stamp != last {
             last = stamp.clone();
+            let _guard = CONFIG.read().unwrap();
             match load() {
                 Ok(plan) => {
                     for (job, s) in [
