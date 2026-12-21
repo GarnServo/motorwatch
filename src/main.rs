@@ -189,6 +189,18 @@ fn init(c: &Connection) -> Result<()> {
             c.execute_batch(&format!("ALTER TABLE listings ADD COLUMN {col} {ty}"))?;
         }
     }
+    // Earlier Motors extraction mistook the JSON-LD cover for a full gallery.
+    // Expire those caches once, keeping their photos visible until refreshed.
+    if c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 0 {
+        let tx = c.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE listings SET photos_due_at=0
+             WHERE photos IS NOT NULL AND CASE WHEN json_valid(photos) THEN json_array_length(photos)=1 END",
+            [],
+        )?;
+        tx.pragma_update(None, "user_version", 1)?;
+        tx.commit()?;
+    }
     c.execute_batch("CREATE INDEX IF NOT EXISTS listing_history ON listings(relisted_as) WHERE relisted_as IS NOT NULL")?;
     // Transactional change counters also cover writes from other SQLite connections.
     // Job history never invalidates listings. Delivery receipts only affect previews.

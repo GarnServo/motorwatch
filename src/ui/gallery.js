@@ -216,7 +216,7 @@ function gestures(frame,expanded,step,close,multiple){
  const clamp=(v,bound)=>Math.max(-bound,Math.min(bound,v))
  const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)
  const midpoint=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2})
- let width=0,height=0,w=0,h=0,x=0,y=0,scale=1,raf=0
+ let width=0,height=0,w=0,h=0,x=0,y=0,scale=1,requested=1,raf=0
  let origin,drag=false,pinched=false,tap,label,observer,offsetX=0,offsetY=0
  function paint(){
   raf=0
@@ -234,7 +234,11 @@ function gestures(frame,expanded,step,close,multiple){
   if(!raf)raf=requestAnimationFrame(paint)
  }
  function by(factor,at={x:0,y:0},to=at){
-  const next=Math.max(1,Math.min(6,scale*factor))
+  // Keep small wheel and pinch deltas accumulating inside the snap zone.
+  // A large step across fit stops there once before continuing past it.
+  requested=factor===0?1:Math.max(.25,Math.min(6,requested*factor))
+  if(scale!==1&&(Math.abs(requested-1)<.04||(scale-1)*(requested-1)<0))requested=1
+  const next=Math.abs(requested-1)<.04?1:requested
   const dx=clamp(to.x-(at.x-x)*next/scale,Math.max(0,(w*next-width)/2))
   const dy=clamp(to.y-(at.y-y)*next/scale,Math.max(0,(h*next-height)/2))
   if(scale===next&&dx===x&&dy===y)return
@@ -337,7 +341,7 @@ function gestures(frame,expanded,step,close,multiple){
   drag||=distance(origin,p)>6
   if(drag){
    tap=null
-   if(scale!==1||pinched)return
+   if(scale>1||pinched)return
    const dx=p.x-origin.x,dy=p.y-origin.y
    if(Math.abs(dx)>Math.max(40,Math.abs(dy)))step(dx<0?1:-1)
    else if(expanded()&&dy>Math.max(85,Math.abs(dx)))close()

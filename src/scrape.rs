@@ -1058,6 +1058,12 @@ mod tests {
         next["photos"] = json!(["3.jpg"]);
         submit(&mut c, &next)?;
         assert!(current(&c, "3.jpg")?);
+        c.pragma_update(None, "user_version", 0)?;
+        init(&c)?;
+        assert!(!current(&c, "3.jpg")?);
+        submit(&mut c, &next)?;
+        init(&c)?;
+        assert!(current(&c, "3.jpg")?);
         assert!(c.query_row(
             "SELECT json_array_length(photos)=1 AND photos_due_at-details_at=604800 FROM listings",
             [],

@@ -43,6 +43,13 @@ function collect(source) {
     if (photos.size === 100) break;
   }
 }
+// Motors renders only the current and adjacent slides (including the last
+// slide at the start). The thumbnail strip carries the full listing order.
+for (const thumbnail of document.querySelectorAll('tm-gallery-view tm-gallery-thumbnail-slider img.tm-gallery-view__thumbnail')) {
+  collect(thumbnail.getAttribute('src'));
+  collect(thumbnail.getAttribute('data-src'));
+  if (photos.size === 100) break;
+}
 // Some pages publish more vehicle fields in their structured data.
 for (const script of document.querySelectorAll('tm-motors-listing-json-ld script[type="application/ld+json"]')) {
   let car;
@@ -59,7 +66,7 @@ for (const script of document.querySelectorAll('tm-motors-listing-json-ld script
   })) if (!attributes.has(label) && ['number','string'].includes(typeof value)) add(label,value);
 }
 // Images are disabled in WebDriver. Read lazy sources and thumbnails from markup.
-const scope = 'tm-listing-photos,tm-listing-photo-gallery,tm-motors-listing-photos,tm-photo-gallery,tm-image-gallery,[class*="listing-photos__"],[class*="photo-gallery__"]';
+const scope = 'tm-gallery-view,tm-listing-photos,tm-listing-photo-gallery,tm-motors-listing-photos,tm-photo-gallery,tm-image-gallery,[class*="listing-photos__"],[class*="photo-gallery__"]';
 const sources = ['src','srcset','data-src','data-srcset','data-lazy-src','href','style'];
 const selector = sources.map(key=>'['+key+']').join(',');
 for (const gallery of document.querySelectorAll(scope)) {
@@ -73,5 +80,9 @@ for (const gallery of document.querySelectorAll(scope)) {
   // Custom elements can carry an entire gallery in a binding attribute.
   if (photos.size === before && photos.size < 2) collect(gallery.outerHTML);
 }
-if (attributes.size && photos.size) attributes.set('_photos', [...photos]);
+// During hydration the cover can arrive before the thumbnails. Let the
+// existing missing-gallery retry handle incomplete results.
+const caption = document.querySelector('tm-gallery-view img[alt^="Photo "]')?.getAttribute('alt');
+const expected = Math.min(100, Number(caption?.match(/ of (\d+)/)?.[1] || 1));
+if (attributes.size && photos.size >= expected) attributes.set('_photos', [...photos]);
 return attributes.size ? Object.fromEntries(attributes) : null;
