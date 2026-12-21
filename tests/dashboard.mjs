@@ -257,6 +257,20 @@ async function verify(dark,measure,reduced,fallback){
  const details=new DOMParser().parseFromString('<div class="tm-motors-vehicle-attributes__tag--content"><span> LAMS approved </span></div><tm-listing-photos><img data-src="https://trademe.tmcdn.co.nz/photoserver/1024sq/71.jpg"></tm-listing-photos>','text/html')
  const specs=extractVehicle('123',{readyState:'complete',querySelector:details.querySelector.bind(details),querySelectorAll:details.querySelectorAll.bind(details)},new URL(offer.url))
  check(specs?._photos?.[0]==='71.jpg','lazy gallery extraction')
+ const status=(html,path,readyState='complete',hostname='www.trademe.co.nz')=>{
+  const page=new DOMParser().parseFromString(html,'text/html')
+  return listingStatus('123',{readyState,querySelectorAll:page.querySelectorAll.bind(page)},{hostname,pathname:path})
+ }
+ const listingPath='/a/motors/cars/bmw/i8/listing/123',categoryPath='/a/motors/cars/bmw/i8'
+ const gone='<div role="alert">Unable to get listing details. This listing has been withdrawn or has expired.</div>'
+ check(status(gone,categoryPath,'interactive')==='closed','withdrawn listing redirect is closed')
+ check(status('<h1>BMW i8 for sale</h1>',categoryPath)==='unknown','redirect without a message is not closed')
+ check(status('<div role="alert">Unable to get listing details. Please try again.</div>',categoryPath)==='unknown','loading error is not closed')
+ check(status(gone,categoryPath,'complete','example.com')==='unknown','message on another site is ignored')
+ check(status('<h1>Oops!</h1>',listingPath)==='unknown','error heading before a redirect is not open')
+ check(status('<h2>This listing has closed</h2>',listingPath)==='closed','closed listing page is closed')
+ check(status('<h1>2017 BMW i8</h1><p>This listing has closed</p>',listingPath)==='open','seller text does not close a listing')
+ check(status('<h2>This listing has closed</h2>','/a/motors/cars/bmw/i8/listing/999')==='unknown','another listing is ignored')
  const cdn='https://trademe.tmcdn.co.nz/photoserver/1024sq/'
  const structured=details.createElement('tm-motors-listing-json-ld')
  const data=details.createElement('script')
@@ -987,6 +1001,9 @@ ${read("cards.js")}
 }
 function extractVehicle(id,document,location){
 ${read('details.js')}
+}
+function listingStatus(expected,document,location){
+${read('closed.js')}
 }
 ${hydrationProbe}
 ${galleryProbe}

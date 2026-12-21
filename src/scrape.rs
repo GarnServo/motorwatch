@@ -392,7 +392,11 @@ fn reconcile(
     )?;
     let mut inherit =
         tx.prepare("INSERT OR IGNORE INTO sent SELECT filter,?1,price FROM sent WHERE id=?2")?;
-    let columns = "SELECT listing_id,year,kilometres,price,location,photo,canonical_make,canonical_model,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.\"Number plate\"') END,vehicle_type,make,model FROM listings WHERE expired_at IS NULL";
+    // A relisting starts after its original was last seen. Sellers also reuse
+    // photos across listings that are up at the same time.
+    let mut started_later =
+        tx.prepare("SELECT coalesce(date_scraped>?2,1) FROM listings WHERE listing_id=?1")?;
+    let columns = "SELECT listing_id,year,kilometres,price,location,photo,canonical_make,canonical_model,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.\"Number plate\"') END,vehicle_type,make,model,last_seen FROM listings WHERE expired_at IS NULL";
     // A complete Trade Me search covers only the requested raw slugs.
     enum Coverage<'a> {
         Market(&'a str, &'a str, &'a str),
@@ -477,7 +481,14 @@ fn reconcile(
                     candidates.extend(ids.iter().copied());
                 }
             }
-            let mut possible = candidates
+            let last_seen: Option<String> = r.get(12)?;
+            let mut later = Vec::new();
+            for id in candidates {
+                if started_later.query_row(params![id, last_seen], |r| r.get(0))? {
+                    later.push(id);
+                }
+            }
+            let mut possible = later
                 .into_iter()
                 .map(|id| (id, &cars[id]))
                 .filter(|(_, v)| {
@@ -1261,6 +1272,7 @@ mod tests {
         )?;
         c.execute("INSERT INTO sent VALUES('bike','1',4900)", [])?;
         save(&mut c, HashMap::from([("1".to_owned(), bike)]), &[])?;
+        c.execute("UPDATE listings SET last_seen='2019-01-01T00:00:00'", [])?;
         let active = |db: &Connection| {
             db.query_row(
                 "SELECT expired_at IS NULL FROM listings WHERE listing_id='1'",
@@ -1475,6 +1487,7 @@ mod tests {
             &[],
         )?;
         c.execute("INSERT INTO sent VALUES ('rule','old',89500)", [])?;
+        c.execute("UPDATE listings SET last_seen='2019-01-01T00:00:00'", [])?;
         let current = HashMap::from([("new".into(), car("new", "i8"))]);
         save(&mut c, current.clone(), &[])?;
         let active = |conn: &Connection| {
@@ -1556,6 +1569,7 @@ fn cache_and_registration_matching() -> Result<()> {
         HashMap::from([("one".into(), car("ABC123")), ("two".into(), car("XYZ987"))]),
         &[],
     )?;
+    c.execute("UPDATE listings SET last_seen='2019-01-01T00:00:00'", [])?;
     let mut replacement = car("abc123");
     replacement["price"] = json!(8500);
     replacement["model"] = json!("MX5");
@@ -1651,6 +1665,7 @@ mod live_results {
             ("old", card(30000, "3.jpg")),
         ]);
         save(&mut c, old, &[])?;
+        c.execute("UPDATE listings SET last_seen='2019-01-01T00:00:00'", [])?;
         // The deal was already sent under its original listing ID.
         c.execute("INSERT INTO sent VALUES('bargain','old',30000)", [])?;
         Ok(c)
@@ -1758,6 +1773,36 @@ mod live_results {
         save_sightings(&mut c, &rows(&seen), &now)?;
         finish(&mut c, &seen, &scope(), &[], &none, &now, &ids(&seen))?;
         assert_eq!(alerts(&c)?, [("new".to_owned(), 50000)]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_closed_listing_never_links_to_one_that_was_up_alongside_it() -> Result<()> {
+        let mut c = Connection::open_in_memory()?;
+        init(&c)?;
+        history::init(&mut c)?;
+        let none = history::Checks::new();
+        let twins = cars([("x", card(40000, "1.jpg")), ("y", card(40000, "1.jpg"))]);
+        let run = "2026-01-02T00:00:00";
+        save_sightings(&mut c, &rows(&twins), run)?;
+        finish(&mut c, &twins, &[], &[], &none, run, &ids(&twins))?;
+        let link = |c: &Connection, id: &str| {
+            c.query_row(
+                "SELECT relisted_as FROM listings WHERE listing_id=? AND expired_at IS NOT NULL",
+                [id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+        };
+        let run = "2026-01-03T00:00:00";
+        let seen = cars([("y", card(40000, "1.jpg"))]);
+        save_sightings(&mut c, &rows(&seen), run)?;
+        finish(&mut c, &seen, &scope(), &[], &none, run, &ids(&seen))?;
+        assert_eq!(link(&c, "x")?, None);
+        let run = "2026-01-04T00:00:00";
+        let seen = cars([("z", card(40000, "1.jpg"))]);
+        save_sightings(&mut c, &rows(&seen), run)?;
+        finish(&mut c, &seen, &scope(), &[], &none, run, &ids(&seen))?;
+        assert_eq!(link(&c, "y")?.as_deref(), Some("z"));
         Ok(())
     }
 

@@ -107,22 +107,25 @@ pub(super) fn check_missing(
 impl Browser {
     pub(super) fn confirmed_closed(&self, id: &str, url: &str) -> Result<bool> {
         self.navigate_detail(url)?;
-        // Require stable, affirmative status on the same listing. Never infer
-        // closure from missing markup, redirects, errors or seller prose.
-        let script = r#"if(document.readyState!=='complete'||location.hostname!=='www.trademe.co.nz'||
-            location.pathname.split('/listing/')[1]?.split('/')[0]!==arguments[0])return false;
-            return [...document.querySelectorAll('h1,h2,h3,[role="alert"],tm-alert,.tm-listing-closed')]
-             .some(e=>/^(?:this )?(?:listing|auction) (?:has |is )?(?:closed|expired|ended|withdrawn)\b|^this (?:vehicle|item) has been sold\b/i.test(e.innerText.trim()))"#;
-        for _ in 0..2 {
-            thread::sleep(Duration::from_millis(650));
-            if self.post(
+        // The message for a withdrawn listing appears after a redirect and
+        // then fades. Watch for it, and accept only two matching readings.
+        let mut previous = V::Null;
+        let mut open = 0;
+        for _ in 0..12 {
+            thread::sleep(Duration::from_millis(500));
+            let status = self.post(
                 &format!("{}/execute/sync", self.session),
-                json!({"script":script,"args":[id]}),
-            )? != true
-            {
-                return Ok(false);
+                json!({"script":include_str!("../closed.js"),"args":[id]}),
+            )?;
+            if status == "closed" && previous == "closed" {
+                return Ok(true);
             }
+            open = if status == "open" { open + 1 } else { 0 };
+            if open == 4 {
+                break;
+            }
+            previous = status;
         }
-        Ok(true)
+        Ok(false)
     }
 }
