@@ -404,6 +404,8 @@ impl Default for PriceDistribution {
 
 #[derive(Default, Serialize)]
 struct MarketStatistics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ceiling: Option<i64>,
     median: Option<f64>,
     min: Option<i64>,
     max: Option<i64>,
@@ -772,6 +774,7 @@ struct Market {
     model: String,
     key: String,
     vehicle_type: VehicleType,
+    ceiling: Option<i64>,
     count: usize,
     by_price: Vec<usize>,
     median: Option<f64>,
@@ -918,6 +921,7 @@ impl Index {
                     model: s(3).to_owned(),
                     key: key.to_owned(),
                     vehicle_type,
+                    ceiling: filters::ceiling(&searches, bike, make, model),
                     ..Market::default()
                 });
                 id
@@ -1427,6 +1431,7 @@ impl Index {
                 PriceDistribution::Bins { bins }
             };
             m.statistics = MarketStatistics {
+                ceiling: m.ceiling,
                 median: m.median,
                 min,
                 max,

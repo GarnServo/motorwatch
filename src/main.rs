@@ -362,6 +362,31 @@ fn start(job: JobKind, names: Vec<String>, slot: Option<String>) -> Result<Optio
     });
     Ok(Some(StartedRun { id }))
 }
+// Holds the single browser slot. Scheduled jobs wait for it to be released.
+struct BrowserSlot;
+impl BrowserSlot {
+    fn claim() -> Option<Self> {
+        let mut busy = BUSY.lock().unwrap();
+        if *busy {
+            return None;
+        }
+        *busy = true;
+        Some(Self)
+    }
+}
+impl Drop for BrowserSlot {
+    fn drop(&mut self) {
+        *BUSY.lock().unwrap() = false;
+    }
+}
+#[test]
+fn a_refused_browser_claim_leaves_the_slot_with_its_owner() {
+    let held = BrowserSlot::claim().unwrap();
+    assert!(BrowserSlot::claim().is_none());
+    assert!(*BUSY.lock().unwrap());
+    drop(held);
+    assert!(BrowserSlot::claim().is_some());
+}
 fn local_run(headers: &[tiny_http::Header]) -> bool {
     headers
         .iter()
@@ -560,6 +585,9 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
     }
     if req.url() == "/api/search-preview" && req.method().as_str() == "POST" {
         return settings::preview(req);
+    }
+    if req.url() == "/api/search-check" && req.method().as_str() == "POST" {
+        return settings::check(req);
     }
     if req.url() == "/api/settings" {
         let value = match req.method().as_str() {

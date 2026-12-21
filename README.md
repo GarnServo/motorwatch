@@ -128,7 +128,7 @@ Turning MCP off blocks future requests and drops its active-model index. Existin
 ## Run your first search
 
 1. Open **Searches** and select **New search**.
-2. Name the search `Manual MX-5s`. Enter `mazda` for **Make** and `mx-5` for **Models**. Use the names from the Trade Me search URL.
+2. Name the search `Manual MX-5s`. Enter `mazda` for **Make** and `mx-5` for **Models**. Motorwatch checks new names with Trade Me when you save.
 3. Under **Vehicle specifications**, set **Transmission** to `Manual`. Select **Save changes**.
 4. Open **Listings** and select **Run search**. Vehicles appear as each search finishes, and their details fill in afterwards. Check **Activity** for the result and how long it took.
 5. Use **Filters** to narrow the results. Each eligible listing shows its asking price, the model median, the gap and the number of priced listings. Open the title for photos, specifications and history. Swipe or use the arrow keys to browse photos. Select a photo to expand it. Click, double-tap, pinch or scroll to zoom, then drag to pan. Zoom ranges from 25% to 600% and snaps briefly at 100% to fit the image. Press `0` to reset zoom or `F` for browser fullscreen where supported. Swipe down at the fitted size or click outside the photo to return to the listing.
@@ -137,7 +137,7 @@ Select **Alert ready** on a listing to see that vehicle's alert and active marke
 
 Hover over the price line in **Active market** to preview a listing. On a touchscreen, tap the line or slide along it. Use the arrows to browse listings that share a price. Select **View listing** to open the full details. With a keyboard, focus the line and use the arrow keys, Enter, and Escape.
 
-Leave the search price ceiling blank if you want to compare cheap cars against the wider market. Set your budget on the alert rule instead.
+Leave the search price ceiling blank if you want to compare cheap cars against the wider market. Set your budget on the alert rule instead. When every search for a model has a ceiling, its **Active market** card says so, because the median leaves out dearer vehicles.
 
 ### Narrow a search on Trade Me
 
@@ -183,7 +183,7 @@ Open **Settings → Schedule**. Searches collect listings. Alert rules evaluate 
 
 Choose channels on each alert rule and select **Save schedule**. Inactive channels stay unavailable until you enable them in **Notifications**. Turn off every channel on a rule to mute it.
 
-Docker uses Auckland time. Intervals start at midnight, and searches run before digests due in the same minute. Keep Motorwatch running for scheduled jobs. **Manual only** turns off automatic runs for that row.
+Docker uses Auckland time. Intervals start at midnight, and searches run before digests due in the same minute. Keep Motorwatch running for scheduled jobs. **Manual only** turns off automatic runs for that row. New searches and alert rules added in the dashboard start as daily at 18:00. Renaming or deleting one updates its schedule.
 
 ### Delivery formats
 
@@ -207,7 +207,7 @@ Motorwatch can reuse vehicle details for seven days when price, mileage and cove
 
 A verified, unrestricted market search can close listings that have disappeared. For narrower searches, a price or specification change can also make a listing disappear. Motorwatch checks up to eight missing listings per run and requires two consistent closed or sold status readings before marking one closed. Inconclusive checks wait at least 24 hours before retry. Motorwatch estimates relistings from plate, photo, price, and mileage matches within a vehicle type, make and model.
 
-If a search fails, Motorwatch keeps the other results and marks the run **Incomplete**. It stops after two failures in a row and never closes listings from a failed search. New listings become eligible for alerts once a successful search has compared them with listings that disappeared.
+If a search fails, Motorwatch keeps the other results and marks the run **Incomplete**. It stops after two failures in a row, not counting makes or models that Trade Me does not recognise, and never closes listings from a failed search. New listings become eligible for alerts once a successful search has compared them with listings that disappeared.
 
 ## Local data and backups
 

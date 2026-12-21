@@ -20,7 +20,7 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--paper);color:var(--body);font:450 14px/1.55 Inter,Arial,sans-serif;font-variant-numeric:tabular-nums}
 a{color:inherit;text-decoration:none}
-a:hover,.title:hover,#hint a{text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:4px}
+a:hover,.link,.title:hover,#hint a{text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:4px}
 h1,h2,h3,p{margin:0;overflow-wrap:anywhere}
 h1,h2,h3,b,strong{font-weight:500;color:var(--ink)}
 h1{font-size:clamp(32px,4vw,45px);line-height:1.1;letter-spacing:-.03em;margin:10px 0}
@@ -91,6 +91,7 @@ header>div,.line>div{min-width:0}
 .market{padding:24px 28px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(220px,1.1fr);gap:6%;align-items:center}
 .market h2{font-size:25px;margin:6px 0 2px}
 .market p,.scale{font-size:13px;color:var(--muted)}
+.market .ceiling{color:var(--burnt)}
 .median{border-inline-start:1px solid var(--line);padding-inline-start:clamp(24px,4vw,66px)}
 .median strong{font-size:30px;letter-spacing:-.04em;line-height:1.25}
 .range{padding-inline:6px}
@@ -151,6 +152,8 @@ tr[data-id]:hover,tr:focus-within{background:var(--soft)}
 dialog{background:var(--paper);color:var(--body);padding:0;border-radius:20px;width:min(560px,95vw);max-height:90dvh;border:1px solid var(--line)}
 dialog::backdrop{background:var(--backdrop)}
 dialog .bar{justify-content:flex-end}
+/* Clear the button bar, which covers the end of long forms. */
+dialog .error{scroll-margin-block-end:100px}
 dialog .danger{margin-inline-end:auto}
 #dialog-title{flex:1}
 .gallery{position:relative;isolation:isolate;user-select:none}

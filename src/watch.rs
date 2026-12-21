@@ -21,7 +21,11 @@ pub fn recover() -> Result<()> {
     Ok(())
 }
 
-fn commit(before: &Settings, next: &Settings) -> Result<()> {
+pub fn commit(before: &Settings, next: &Settings) -> Result<()> {
+    ensure!(
+        !path(JOURNAL).try_exists()?,
+        "Unfinished settings recovery. Restart Motorwatch."
+    );
     let mut backup = json!({});
     for part in PARTS {
         backup[part.file()] = before.section(part).clone();

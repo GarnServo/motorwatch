@@ -187,6 +187,9 @@ impl Browser {
                 &format!("{}/execute/sync", self.session),
                 json!({"script":include_str!("cards.js"),"args":[url.starts_with(BIKE_ROOT)]}),
             )?;
+            if v["missing"] == true {
+                return Err(UnknownVehicle.into());
+            }
             if view.settled(&v, elapsed, found) {
                 return Ok(v);
             }
@@ -196,6 +199,127 @@ impl Browser {
         }
         anyhow::bail!("No recognizable cards at {url}. Check the search or page layout.")
     }
+    // Wait for the page to show results or say that it does not exist. The
+    // status code is no help, since Trade Me can send 200 for both.
+    fn missing(&self, url: &str) -> Result<bool> {
+        self.post(&format!("{}/url", self.session), json!({"url":url}))?;
+        for _ in 0..24 {
+            thread::sleep(Duration::from_millis(250));
+            let v = self.post(
+                &format!("{}/execute/sync", self.session),
+                json!({"script":include_str!("cards.js"),"args":[url.starts_with(BIKE_ROOT)]}),
+            )?;
+            if v["missing"] == true {
+                return Ok(true);
+            }
+            if v["total"].is_number() || v["cards"].as_array().is_some_and(|c| !c.is_empty()) {
+                return Ok(false);
+            }
+        }
+        anyhow::bail!("Trade Me did not finish loading {url}")
+    }
+}
+
+// Trade Me answered, so this is a spelling mistake and not an outage.
+#[derive(Debug)]
+struct UnknownVehicle;
+impl std::fmt::Display for UnknownVehicle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Trade Me has no page for this make and model. Edit the search to fix the spelling",
+        )
+    }
+}
+impl std::error::Error for UnknownVehicle {}
+
+fn failures_in_a_row(previous: usize, e: &anyhow::Error) -> usize {
+    if e.is::<UnknownVehicle>() {
+        0
+    } else {
+        previous + 1
+    }
+}
+#[test]
+fn only_outages_count_towards_stopping_a_run() {
+    let unknown = anyhow::Error::from(UnknownVehicle);
+    let outage = anyhow::anyhow!("No recognizable cards");
+    assert_eq!(failures_in_a_row(1, &unknown), 0);
+    assert_eq!(failures_in_a_row(1, &outage), 2);
+}
+
+// People write MX5 where Trade Me uses mx-5.
+fn hyphenated(model: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut last: Option<char> = None;
+    for ch in model.trim().chars() {
+        if last.is_some_and(|l| l.is_ascii_alphabetic()) && ch.is_ascii_digit() {
+            out.push('-');
+        }
+        out.push(ch);
+        last = Some(ch);
+    }
+    (out != model.trim()).then_some(out)
+}
+#[test]
+fn suggests_a_hyphen_between_letters_and_digits() {
+    assert_eq!(hyphenated("mx5").as_deref(), Some("mx-5"));
+    assert_eq!(hyphenated("rx8").as_deref(), Some("rx-8"));
+    assert_eq!(hyphenated("mx-5"), None);
+    assert_eq!(hyphenated("corolla"), None);
+}
+
+// Ask Trade Me whether each make and model page exists. Other filters cannot
+// make a page missing, so they are left out.
+pub fn unknown_vehicles(f: &Filter) -> Result<Vec<String>> {
+    let make = f.make.as_deref().unwrap_or("").trim();
+    let page = Filter {
+        vehicle_type: f.vehicle_type,
+        category: f.category.clone(),
+        make: f.make.clone(),
+        ..Filter::default()
+    };
+    if make.is_empty() || (f.motorcycle() && f.category.as_deref().is_none_or(str::is_empty)) {
+        return Ok(vec![]);
+    }
+    // A motorcycle's model is a keyword and has no page of its own.
+    let models = if f.motorcycle() {
+        vec![""]
+    } else {
+        f.models()?
+    };
+    // Check the address before starting a browser.
+    for model in &models {
+        search(&page, model, 1)?;
+    }
+    let browser = Browser::open()?;
+    // An unclear answer never blocks a save. The next run reports real problems.
+    let missing = |model: &str| -> Result<bool> {
+        Ok(browser.missing(&search(&page, model, 1)?).unwrap_or(false))
+    };
+    let started = std::time::Instant::now();
+    let mut unknown = Vec::new();
+    for model in models {
+        if started.elapsed() > Duration::from_secs(10) {
+            break;
+        }
+        if !missing(model)? {
+            continue;
+        }
+        if model.is_empty() || missing("")? {
+            unknown.push(format!("Trade Me has no make called “{make}”."));
+            break;
+        }
+        let better = match hyphenated(model) {
+            Some(name) if matches!(browser.missing(&search(&page, &name, 1)?), Ok(false)) => {
+                format!(" Try “{name}”.")
+            }
+            _ => String::new(),
+        };
+        unknown.push(format!(
+            "Trade Me has no {make} model called “{model}”.{better}"
+        ));
+    }
+    Ok(unknown)
 }
 
 // Decides when a search page has stopped changing. Times are in milliseconds
@@ -326,7 +450,7 @@ pub(super) fn search(f: &Filter, model: &str, page: u64) -> Result<String> {
         ensure!(
             slug.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_ ".contains(c)),
-            "Invalid search slug"
+            "Use only letters, numbers, spaces and hyphens in the make and model"
         );
         if !slug.is_empty() {
             url.push('/');
@@ -1131,7 +1255,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
             }
             Err(e) => {
                 eprintln!("Search {label}: {e:#}");
-                consecutive += 1;
+                consecutive = failures_in_a_row(consecutive, &e);
                 failures.push(format!("{label}: {e:#}"));
             }
         }

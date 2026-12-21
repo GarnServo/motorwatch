@@ -163,11 +163,23 @@ impl Mutation {
                     (1..=100).contains(&value.parsed.max_pages),
                     "Use 1–100 pages"
                 );
-                validate_filters(&value.parsed.filter_sets)?;
+                validate_searches(&value.parsed.filter_sets)?;
+                follow_rules(
+                    &mut settings.schedule["scraper"],
+                    list(&settings.searches["filter_sets"]),
+                    list(&value.content["filter_sets"]),
+                    json!({"interval":1440,"hour":18,"minute":0}),
+                );
                 settings.searches = value.content;
             }
             Self::Alerts { value, .. } => {
                 validate_filters(&value.parsed)?;
+                follow_rules(
+                    &mut settings.schedule["mailer"],
+                    list(&settings.alerts),
+                    list(&value.content),
+                    json!({"interval":1440,"hour":18,"minute":0,"channels":notify::CHANNELS}),
+                );
                 settings.alerts = value.content;
             }
             Self::Schedule { value, .. } => {
@@ -178,6 +190,91 @@ impl Mutation {
         }
         Ok(key)
     }
+}
+
+fn list(rules: &V) -> &[V] {
+    rules.as_array().map_or(&[], Vec::as_slice)
+}
+
+// Schedules refer to rules by name. Carry a rename across, drop rows for
+// deleted rules and give each new rule a schedule so that it runs.
+fn follow_rules(job: &mut V, before: &[V], after: &[V], default: V) {
+    let named = |rules: &[V], name: &V| rules.iter().any(|r| r["name"] == *name);
+    let changed: Vec<_> = before
+        .iter()
+        .zip(after)
+        .filter(|(a, b)| a["name"] != b["name"])
+        .collect();
+    let renamed = match changed[..] {
+        [(old, new)]
+            if before.len() == after.len()
+                && !named(after, &old["name"])
+                && !named(before, &new["name"]) =>
+        {
+            Some((&old["name"], &new["name"]))
+        }
+        _ => None,
+    };
+    let added: Vec<_> = after
+        .iter()
+        .map(|r| &r["name"])
+        .filter(|name| !named(before, name))
+        .collect();
+    if added.is_empty() && before.iter().all(|r| named(after, &r["name"])) {
+        return;
+    }
+    let rows = schedule_rows(job, before);
+    if let Some((old, new)) = renamed {
+        rows.retain(|r| r["name"] != *new);
+        for row in rows.iter_mut().filter(|r| r["name"] == *old) {
+            row["name"] = new.clone();
+        }
+        return;
+    }
+    rows.retain(|r| named(after, &r["name"]) && !added.contains(&&r["name"]));
+    for name in added {
+        let mut row = default.clone();
+        row["name"] = name.clone();
+        rows.push(row);
+    }
+}
+#[test]
+fn schedules_follow_added_renamed_and_deleted_rules() {
+    let rules = |names: &[&str]| -> Vec<V> { names.iter().map(|n| json!({"name":n})).collect() };
+    let daily = json!({"interval":1440,"hour":18,"minute":0});
+    let mut job = V::Null;
+    follow_rules(&mut job, &[], &rules(&["a"]), daily.clone());
+    assert_eq!(
+        job["rows"],
+        json!([{"name":"a","interval":1440,"hour":18,"minute":0}])
+    );
+    job["rows"][0]["interval"] = json!(15);
+    follow_rules(&mut job, &rules(&["a"]), &rules(&["b"]), daily.clone());
+    assert_eq!(job["rows"][0]["name"], "b");
+    assert_eq!(job["rows"][0]["interval"], 15);
+    // Editing another field leaves a manual rule manual.
+    let manual = json!({"rows":[]});
+    job = manual.clone();
+    follow_rules(&mut job, &rules(&["b"]), &rules(&["b"]), daily.clone());
+    assert_eq!(job, manual);
+    follow_rules(&mut job, &rules(&["b"]), &rules(&["c"]), daily.clone());
+    assert_eq!(job, manual);
+    job = json!({"rows":[{"name":"b","interval":15},{"name":"c","interval":30}]});
+    follow_rules(&mut job, &rules(&["b", "c"]), &rules(&["c"]), daily);
+    assert_eq!(job["rows"], json!([{"name":"c","interval":30}]));
+}
+
+// Trade Me addresses need a make before a model. Alert rules do not.
+fn validate_searches(searches: &[Filter]) -> Result<()> {
+    for f in searches.iter().filter(|f| !f.motorcycle()) {
+        ensure!(
+            f.make.as_deref().is_some_and(|m| !m.trim().is_empty())
+                || f.models()?.iter().all(|m| m.trim().is_empty()),
+            "Enter a make for the model in {}",
+            f.name
+        );
+    }
+    validate_filters(searches)
 }
 
 fn validate_filters(filters: &[Filter]) -> Result<()> {
@@ -207,11 +304,23 @@ pub fn preview(req: &mut tiny_http::Request) -> Result<String> {
     Ok(json!({"urls":urls}).to_string())
 }
 
+// Load the make and model pages without saving or collecting anything.
+pub fn check(req: &mut tiny_http::Request) -> Result<String> {
+    ensure!(local_run(req.headers()), "Missing local header");
+    let buf = bounded_body(req.as_reader(), 65536, "Search too large")?;
+    let f: Filter = serde_json::from_slice(&buf)?;
+    let Some(_slot) = BrowserSlot::claim() else {
+        return Ok(json!({"problems":[]}).to_string());
+    };
+    let problems = scrape::unknown_vehicles(&f)?;
+    Ok(json!({"problems":problems}).to_string())
+}
+
 fn preview_urls(mut f: Filter) -> Result<Vec<String>> {
     f.name = "Preview".into();
     let models = f.models()?;
     ensure!(models.len() <= 100, "Preview supports up to 100 models");
-    validate_filters(std::slice::from_ref(&f))?;
+    validate_searches(std::slice::from_ref(&f))?;
     models
         .into_iter()
         .map(|model| scrape::search(&f, model, 1))
@@ -230,6 +339,7 @@ fn preview_uses_the_scraper_routes_without_requiring_a_saved_name() -> Result<()
     assert!(urls[0].contains("/cars/mazda/mx-5/search?"));
     assert!(urls[1].contains("/cars/mazda/axela/search?"));
     assert!(preview(json!({"year_min":2020,"year_max":2015})).is_err());
+    assert!(preview(json!({"model":"mx-5"})).is_err());
     Ok(())
 }
 
@@ -238,6 +348,7 @@ pub fn save(req: &mut tiny_http::Request) -> Result<Settings> {
     let buf = bounded_body(req.as_reader(), 65536, "Settings too large")?;
     let mutation: Mutation = serde_json::from_slice(&buf)?;
     let mut settings = load()?;
+    let before = settings.clone();
     let key = mutation.update(&mut settings)?;
     if key == Section::Mcp {
         search_index(settings.mcp == true)?;
@@ -246,7 +357,8 @@ pub fn save(req: &mut tiny_http::Request) -> Result<Settings> {
             return Err(err);
         }
     } else {
-        persist(&settings, key)?;
+        // A rule and its schedule row are saved together or not at all.
+        watch::commit(&before, &settings)?;
     }
     Ok(settings)
 }
@@ -300,8 +412,12 @@ fn edits_preserve_config_content_and_check_previous() -> Result<()> {
     );
     let legacy = json!({"enabled":false,"hour":18,"minute":0,"filter_names":[]});
     let value = json!({"scraper":legacy, "mailer":{"rows":[]}, "future_field":true});
-    serde_json::from_value::<Mutation>(json!({"key":"schedule","previous":{},"value":value}))?
-        .update(&mut settings)?;
+    let previous = settings.schedule.clone();
+    assert_eq!(previous["mailer"]["rows"][0]["name"], "i8");
+    serde_json::from_value::<Mutation>(
+        json!({"key":"schedule","previous":previous,"value":value}),
+    )?
+    .update(&mut settings)?;
     assert_eq!(settings.schedule, value);
     Ok(())
 }
@@ -312,7 +428,7 @@ pub fn add_search(rule: V) -> Result<()> {
         .as_array_mut()
         .context("Invalid searches")?;
     rules.push(rule);
-    validate_filters(&serde_json::from_value::<Vec<Filter>>(V::Array(
+    validate_searches(&serde_json::from_value::<Vec<Filter>>(V::Array(
         rules.clone(),
     ))?)?;
     check_edit_size(&s.searches)?;
@@ -331,6 +447,13 @@ fn check_edit_size(section: &V) -> Result<()> {
 }
 
 fn schedule_row(job: &mut V, rules: &[V], row: V) -> Result<()> {
+    let rows = schedule_rows(job, rules);
+    rows.retain(|r| r["name"] != row["name"]);
+    rows.push(row);
+    Ok(())
+}
+
+fn schedule_rows<'a>(job: &'a mut V, rules: &[V]) -> &'a mut Vec<V> {
     // Preserve daily jobs from installations predating per-rule schedules.
     if !job["rows"].is_array() {
         let mut rows = vec![];
@@ -350,10 +473,7 @@ fn schedule_row(job: &mut V, rules: &[V], row: V) -> Result<()> {
         }
         *job = json!({"rows":rows});
     }
-    let rows = job["rows"].as_array_mut().unwrap();
-    rows.retain(|r| r["name"] != row["name"]);
-    rows.push(row);
-    Ok(())
+    job["rows"].as_array_mut().unwrap()
 }
 
 #[test]

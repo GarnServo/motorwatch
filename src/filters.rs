@@ -142,6 +142,48 @@ pub fn searches() -> Result<Vec<Filter>> {
     Ok(list)
 }
 
+fn covering<'a>(
+    searches: &'a [Filter],
+    bike: bool,
+    make: &'a str,
+    model: &'a str,
+) -> impl Iterator<Item = &'a Filter> {
+    searches.iter().filter(move |f| {
+        f.motorcycle() == bike
+            && (if bike {
+                f.make
+                    .as_deref()
+                    .is_none_or(|m| m.is_empty() || vehicle::compact(m).eq_ignore_ascii_case(make))
+            } else {
+                f.covers(make, model)
+            })
+    })
+}
+
+// The highest price any search collects for a market, or None when one of them
+// has no limit. A median cannot see vehicles above it.
+pub fn ceiling(searches: &[Filter], bike: bool, make: &str, model: &str) -> Option<i64> {
+    covering(searches, bike, make, model)
+        .map(|f| f.max_price)
+        .reduce(|a, b| a.zip(b).map(|(a, b)| a.max(b)))
+        .flatten()
+}
+#[test]
+fn a_ceiling_needs_every_covering_search_to_have_one() {
+    let ceiling = |rows| {
+        let searches: Vec<Filter> = serde_json::from_value(rows).unwrap();
+        ceiling(&searches, false, "Mazda", "MX5")
+    };
+    let capped = json!({"make":"mazda","model":"mx-5","max_price":8000});
+    let wider = json!({"make":"mazda","max_price":25000});
+    let open = json!({"make":"mazda","model":"mx-5"});
+    let other = json!({"make":"bmw","max_price":90000});
+    assert_eq!(ceiling(json!([capped, other])), Some(8000));
+    assert_eq!(ceiling(json!([capped, wider])), Some(25000));
+    assert_eq!(ceiling(json!([capped, open])), None);
+    assert_eq!(ceiling(json!([other])), None);
+}
+
 // Search specifications control the visible market. Keep the raw observations
 // for expiry, cache reuse and immediate re-filtering when a rule changes.
 pub fn tracked(
@@ -152,16 +194,7 @@ pub fn tracked(
     attrs: &Attributes,
 ) -> bool {
     let mut covered = false;
-    for f in searches.iter().filter(|f| {
-        f.motorcycle() == bike
-            && (if bike {
-                f.make
-                    .as_deref()
-                    .is_none_or(|m| m.is_empty() || vehicle::compact(m).eq_ignore_ascii_case(make))
-            } else {
-                f.covers(make, model)
-            })
-    }) {
+    for f in covering(searches, bike, make, model) {
         covered = true;
         if f.accepts(attrs) {
             return true;

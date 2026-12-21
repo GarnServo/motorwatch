@@ -873,10 +873,16 @@ async function verify(dark,measure,reduced,fallback){
  let previewed
  const sampleLink='https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/sports/yamaha/search?search_string=R3'
  let updated
+ let problems=['Trade Me has no mazda model called “mx5”. Try “mx-5”.']
+ const checks=[]
  window.fetch=async(url,options)=>{
   if(url==='/api/search-preview'){
    previewed=JSON.parse(options.body)
    return Response.json({urls:[sampleLink]})
+  }
+  if(url==='/api/search-check'){
+   checks.push(JSON.parse(options.body))
+   return Response.json({problems})
   }
   if(url.startsWith('/api/dashboard'))return Response.json({runs:[],settings:updated,channels:{},revision:'2'})
   if(url!=='/api/settings')return fetchDashboard(url,options)
@@ -924,7 +930,17 @@ async function verify(dark,measure,reduced,fallback){
  check(bikeForm.get('model')==='R3'&&bikeForm.get('lams_approved')==='true'&&bikeForm.get('name')==='Hybrid','motorcycle fields')
  $('dialog [value=car]').click()
  check(!new FormData($('dialog form')).has('category'),'car excludes bike fields')
+ check($('#ceiling-note').hidden,'no price warning without a ceiling')
+ $('dialog [name=max_price]').value='8000'
+ $('dialog [name=max_price]').dispatchEvent(new Event('input'))
+ check(!$('#ceiling-note').hidden,'price ceiling warning')
  await submitEdit()
+ check(dialog.open&&!updated&&dialog.textContent.includes('Try “mx-5”')&&!$('dialog .bar .primary').disabled,'unknown names are not saved')
+ check($('dialog .error').getBoundingClientRect().bottom<=$('dialog .bar').getBoundingClientRect().top+1,'name errors are visible')
+ problems=[]
+ await submitEdit()
+ check(checks.length===2,'names checked on each attempt')
+ check($('#content .line.block small')?.textContent.startsWith('Manual only'),'unscheduled searches say so')
  check(!dialog.open&&oldSearches.filter_sets.length===0&&config.searches.filter_sets[0].model.join()==='a,b','save search and reload')
  const savedCar=config.searches.filter_sets[0]
  check(savedCar.year_max===2025&&savedCar.options.keywords==='leather seats'&&savedCar.options.body_style.join()==='sedan,suv','car options persist')

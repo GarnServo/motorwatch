@@ -144,6 +144,17 @@ function tradeMeOptions(vehicle,o){
   ${multiple('Colour','colour',Object.fromEntries('White Silver Black Grey Blue Red Green Orange Brown Gold Yellow Purple Beige Pink Other'.split(' ').map(c=>[c.toLowerCase(),c])))}
  </div></details>`
 }
+// Name problems come back before anything is saved. When Trade Me cannot be
+// reached or a job is using the browser, the search is saved unchecked.
+async function checkNames(draft){
+ const result=await api('search-check',draft).catch(()=>null)
+ if(result?.problems?.length)throw Error(result.problems.join(' '))
+}
+const cadences=[[0,'Manual only'],[1440,'Daily'],[15,'Every 15 minutes'],[30,'Every 30 minutes'],[60,'Hourly'],...[2,4,6,12].map(h=>[h*60,'Every '+h+' hours'])]
+function cadence(row){
+ if(!row.interval)return (row.resume_interval?'Paused':'Manual only, never runs by itself')+' · <a class="link" href="#settings">Set a schedule</a>'
+ return row.interval===1440?'Daily at '+clock(row):cadences.find(([n])=>n===row.interval)?.[1]||''
+}
 function readOptions(fd){
  const options={}
  for(const [name,raw] of fd){
@@ -170,7 +181,7 @@ export function createSettings({refresh,render}){
   const items=alerts?appState.config.alerts:appState.config.searches.filter_sets
   content.innerHTML=(alerts?`<div class="panel"><div class="block"><h2>Ready to send · ${alertState.deals.total}</h2><p>Choose all matching listings or only deals below the median for similar vehicles.</p>${deliveryNames().length?'<p>Up to 500 vehicles per digest · '+deliveryNames().join(', ')+'</p>':'<p><a class="btn" href="#channels">Set up notifications</a></p>'}</div>${alertState.reviewReady?(alertState.deals.items.map(review).join('')||empty('No pending deals for the enabled channels.'))+(alertState.deals.total>50?reviewPager():''):'<p class="empty" role="status">Loading deals…</p>'}</div>`:'')+
   `<div class="panel"><div class="block line"><h2>${alerts?'Alert rules':'Vehicle searches'}</h2>${alerts?'':btn('pages',appState.config.searches.max_pages+' pages per search','settings')}</div>
-  ${items.map((f,i)=>`<div class="line block"><div><h3>${esc(f.name)}</h3><p>${esc([vehicleSummary(f),describe(f.attributes),f.max_price&&'Up to '+money(f.max_price),f.max_kms&&num(f.max_kms)+' km max',alerts&&f.all_matches&&'All matches',alerts&&'Last '+(f.days_back??3)+' days'].filter(Boolean).join(' · ')||'All vehicles')}</p></div>${btn('edit:'+i,'Edit<span class="sr"> '+esc(f.name)+'</span>')}</div>`).join('')||empty('Create your first rule to get started.')}</div>`
+  ${items.map((f,i)=>`<div class="line block"><div><h3>${esc(f.name)}</h3><p>${esc([vehicleSummary(f),describe(f.attributes),f.max_price&&'Up to '+money(f.max_price),f.max_kms&&num(f.max_kms)+' km max',alerts&&f.all_matches&&'All matches',alerts&&'Last '+(f.days_back??3)+' days'].filter(Boolean).join(' · ')||'All vehicles')}</p><small>${cadence(scheduleRow(alerts?'mailer':'scraper',f.name))}</small></div>${btn('edit:'+i,'Edit<span class="sr"> '+esc(f.name)+'</span>')}</div>`).join('')||empty('Create your first rule to get started.')}</div>`
  }
  async function update(key,value,previous){
   appState.config=await api('settings',{key,value,previous})
@@ -187,8 +198,6 @@ export function createSettings({refresh,render}){
   const f=adding?{}:items[index]
   const save=next=>update(key,alerts?next:{...prev,filter_sets:next},prev)
 
-  const schedule=appState.config.schedule[alerts?'mailer':'scraper']
-  const linked=schedule?.filter_names?.includes(f.name)||schedule?.rows?.some(r=>r.name===f.name&&(r.interval||alerts&&Object.keys(channelNames).some(k=>appState.channels[k]?.enabled&&!r.channels.includes(k))))
   const bike=f.vehicle_type==='motorcycle'
   const o=f.options||{}
   openSheet((adding?'New ':'Edit ')+(alerts?'alert rule':'search'),`<div class="grid">
@@ -196,7 +205,7 @@ export function createSettings({refresh,render}){
    <label><input class="sr" type="radio" name="vehicle_type" value="car" ${bike?'':'checked'}>Car</label>
    <label><input class="sr" type="radio" name="vehicle_type" value="motorcycle" ${bike?'checked':''}>Motorcycle</label>
   </div>
-  ${example('Name','name',f.name,bike?'Weekend rides':'Weekend cars','text','required maxlength="80"'+(linked?' readonly':''))}
+  ${example('Name','name',f.name,bike?'Weekend rides':'Weekend cars','text','required maxlength="80"')}
   <label>Listing type<select name="classifieds"><option value="">Any</option><option value="true" ${f.classifieds===true?'selected':''}>Classified</option><option value="false" ${f.classifieds===false?'selected':''}>Auction</option></select></label>
   <fieldset class="vehicle-fields" data-vehicle="car" ${bike?'disabled':''}>
   ${example('Make','make',bike?'':f.make,'mazda','text')}${example('Models, comma separated','model',bike?'':f.model,'mx-5, axela','text')}
@@ -209,6 +218,7 @@ export function createSettings({refresh,render}){
   ${alerts?'':dropdown('LAMS approval','lams_approved',f.lams_approved||null,{true:'Approved only'})}
   </fieldset>
   ${example('Minimum price','min_price',f.min_price,500)}${example('Maximum price','max_price',f.max_price,20000)}
+  ${alerts?'':`<small class="wide" id="ceiling-note" ${f.max_price?'':'hidden'}>Medians will only include vehicles up to this price, so good deals can look expensive. To compare with the whole market, leave this blank and set your budget on an alert rule.</small>`}
   ${example('Earliest year','year_min',f.year_min,1999)}${example('Latest year','year_max',f.year_max,2026)}
   ${example('Minimum engine size (cc)','engine_size_min',f.engine_size_min,bike?50:1500)}
   ${example('Maximum engine size (cc)','engine_size_max',f.engine_size_max,bike?750:2500)}
@@ -226,10 +236,18 @@ export function createSettings({refresh,render}){
   <div class="grid spec-form">${vehicleFields(f.attributes)}</div></details>
   </fieldset>
   ${alerts?'':'<details class="wide preferences" id="search-preview"><summary>Preview Trade Me search</summary><p>Open the first page for each model. Vehicle specifications apply after scraping.</p><div aria-live="polite"></div></details>'}
-  <small class="wide">Choose a suggestion or enter a custom value. Use Trade Me URL names for makes and car models. Leave optional fields blank for any value.${linked?' To rename or delete, first save this row as Manual only with all available channels selected in Schedule.':''}</small></div>`,
-  (adding||linked?'':btn('delete','Delete','','danger'))+btn('close','Cancel')+submit('Save changes'),async fd=>{
+  <small class="wide">Choose a suggestion or enter a custom value. Leave optional fields blank for any value.${adding?alerts?' New rules send at 6 pm each day to every enabled channel. Change this in Schedule.':' New searches run at 6 pm each day. Change this in Schedule.':''}</small></div>`,
+  (adding?'':btn('delete','Delete','','danger'))+btn('close','Cancel')+submit('Save changes'),async fd=>{
   const draft=readDraft(fd)
   if(alerts&&!draft.all_matches&&draft.min_comps<2)throw Error('Choose at least two comparisons.')
+  const named=v=>JSON.stringify([v.vehicle_type||'car',v.category||null,v.make||null,v.model||null])
+  if(!alerts&&named(draft)!==named(f)){
+   const button=form.querySelector('.bar .primary'),label=button.textContent
+   button.disabled=true
+   button.textContent='Checking Trade Me…'
+   try{await checkNames(draft)}finally{button.disabled=false;button.textContent=label}
+   if(!dialog.open||!form.isConnected)return
+  }
   await save(adding?[...items,draft]:items.with(index,draft))
   })
   function readDraft(fd){
@@ -257,6 +275,7 @@ export function createSettings({refresh,render}){
    form.elements.region_id.onchange=e=>{
     form.elements.district_id.closest('label').outerHTML=districtSelect(e.target.value)
    }
+   form.elements.max_price.addEventListener('input',e=>{$('#ceiling-note').hidden=!e.target.value})
    previewSearch(form,readDraft)
   }
   if(alerts)dialog.querySelector('[name=all_matches]').onchange=e=>$('#comparisons').disabled=e.target.checked
@@ -289,14 +308,13 @@ export function createSettings({refresh,render}){
  function settings(){
   if($('#times')?.dataset.dirty)return
   const prev=appState.config.schedule,rows=[]
-  const options=[[0,'Manual only'],[1440,'Daily'],[15,'Every 15 minutes'],[30,'Every 30 minutes'],[60,'Hourly'],...[2,4,6,12].map(h=>[h*60,'Every '+h+' hours'])]
   function section(job,title,hint,items){
   return `<section class="panel"><div class="block"><h2>${title}</h2><p>${hint}</p></div>${items.map(f=>{
   const r=scheduleRow(job,f.name),i=rows.length
   rows.push({job,r})
   return `<div class="block timing" role="group" aria-labelledby="rule${i}">
   <div class="timing-name"><h3 id="rule${i}">${esc(f.name)}</h3><small>${esc([vehicleSummary(f),describe(f.attributes),f.max_price&&'Up to '+money(f.max_price)].filter(Boolean).join(' · ')||'All vehicles')}</small></div>
-  <div class="cadence"><label><span class="sr">Frequency for ${esc(f.name)}</span><select name="freq${i}">${options.map(([n,label])=>`<option value="${n}" ${r.interval===n?'selected':''}>${!n&&r.resume_interval?'Paused':label}</option>`).join('')}</select></label>
+  <div class="cadence"><label><span class="sr">Frequency for ${esc(f.name)}</span><select name="freq${i}">${cadences.map(([n,label])=>`<option value="${n}" ${r.interval===n?'selected':''}>${!n&&r.resume_interval?'Paused':label}</option>`).join('')}</select></label>
   <input type="time" name="time${i}" aria-label="Daily time for ${esc(f.name)}" value="${clock(r)}" required ${r.interval===1440?'':'disabled hidden'}></div>
   ${job==='mailer'?`<fieldset class="routes"><legend class="sr">Delivery channels for ${esc(f.name)}</legend>${Object.entries(channelNames).map(([k,label])=>{
   const active=appState.channels[k]?.configured&&appState.channels[k].enabled

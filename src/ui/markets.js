@@ -234,7 +234,7 @@ function market(markets,order){
    data.bins=[]
    for(let i=0;i<data.ranges.length;i+=2)for(let b=data.ranges[i];b<=data.ranges[i+1];b++)data.bins.push(b)
   }
-  const {key,bins,count,priced,median,min,max}=data
+  const {key,bins,count,priced,median,min,max,ceiling}=data
   const card=document.createElement('article')
   card.className='market'
   card.marketKey=key
@@ -243,7 +243,7 @@ function market(markets,order){
   const position=price=>max===min?50:100*(price-min)/(max-min)
   const dots=bins.map(bin=>'M'+(bin*100/1024)+' 5h0').join('')
   card.innerHTML=`
-   <div><small>Active market</small><h2>${esc(label)}</h2><p>${count} active${count===priced?'':' · '+priced+' priced, excluding auctions'}</p></div>
+   <div><small>Active market</small><h2>${esc(label)}</h2><p>${count} active${count===priced?'':' · '+priced+' priced, excluding auctions'}</p>${median&&ceiling?`<p class="ceiling">Your searches stop at ${money(ceiling)}. The full market median may be higher.</p>`:''}</div>
    <div class="median"><small>Model median</small><strong>${money(median)}</strong></div>
    <div class="range">${median?`<div class="scale"><span>Low <b>${money(min)}</b></span><span>High <b>${money(max)}</b></span></div>
    <div class="track" tabindex="0" role="slider" aria-label="${esc(label)} listings by price" aria-valuemin="1" aria-valuemax="${priced}" aria-valuenow="1" aria-description="Use arrow keys to browse, Enter to open a listing and Escape to dismiss."><svg aria-hidden="true" viewBox="0 0 100 10" preserveAspectRatio="none"><path d="${dots}" vector-effect="non-scaling-stroke"/></svg><i class="pin" style="left:${position(median)}%"></i></div>`:'<p>At least two priced listings needed for a median.</p>'}</div>

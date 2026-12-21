@@ -36,4 +36,6 @@ for (const a of document.querySelectorAll('a[href*="/listing/"]')) {
 const heading=document.querySelector('tm-search-header-result-count')?.innerText||'';
 const total=heading.match(/([\d,]+)\s+results?\b/i)?.[1];
 const loading=document.readyState!=='complete'||!!document.querySelector('main [aria-busy="true"],tm-search-results[aria-busy="true"]');
-return {cards,loading,total:total?Number(total.replaceAll(',','')):null,next:!!document.querySelector('a[rel="next"],a[aria-label*="next" i],button[aria-label*="next" i]:enabled,.o-pagination__nav--next:not(.is-disabled)')};
+// The page can arrive with status 200 and only then say that it does not exist.
+const missing=[...document.querySelectorAll('h1,h2')].some(e=>/page you requested was not found/i.test(e.innerText));
+return {cards,loading,missing,total:total?Number(total.replaceAll(',','')):null,next:!!document.querySelector('a[rel="next"],a[aria-label*="next" i],button[aria-label*="next" i]:enabled,.o-pagination__nav--next:not(.is-disabled)')};

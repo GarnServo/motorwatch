@@ -26,7 +26,7 @@ function openSheet(title,body,actions='',submit){
  if(!submit||formBusy)return
  const form=e.currentTarget
  formBusy=true
- try{await submit(new FormData(form));dialog.close()}catch(err){error(err)}finally{formBusy=false}
+ try{await submit(new FormData(form));if(form.isConnected)dialog.close()}catch(err){error(err);form.querySelector('.error')?.scrollIntoView({block:'nearest'})}finally{formBusy=false}
  }
  const initial=[...dialog.querySelectorAll('form .block :is(input:not([type=hidden]),select,textarea):enabled')]
   .find(field=>!field.hidden&&!field.closest('details:not([open]),[hidden]'))||
