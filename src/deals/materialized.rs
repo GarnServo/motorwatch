@@ -15,7 +15,8 @@ pub fn init(c: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS alert_results(
         rule TEXT PRIMARY KEY, data BLOB NOT NULL, checksum BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS alert_markets(
-        make TEXT, model TEXT, version INTEGER NOT NULL, PRIMARY KEY(make,model)) WITHOUT ROWID;")?;
+        make TEXT, model TEXT, version INTEGER NOT NULL, PRIMARY KEY(make,model)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS awaiting_match(listing_id TEXT PRIMARY KEY) WITHOUT ROWID;")?;
     // Polling metadata (last_seen, details_at, is_new) does not affect a match.
     let changes = listing_changes();
     for (action, alias) in [
@@ -51,6 +52,46 @@ pub fn init(c: &Connection) -> Result<()> {
         ON CONFLICT(make,model) DO UPDATE SET version=version+1; END;",
     )?;
     Ok(())
+}
+// New listings wait here while a search runs. Until the search ends, a relisted
+// vehicle would count twice in its market and lack its earlier receipts. Rows
+// left by an interrupted or failed search wait for the next one that succeeds.
+pub fn release<'a>(
+    c: &Connection,
+    ids: impl IntoIterator<Item = &'a String>,
+    now: &str,
+) -> Result<()> {
+    // Start the alert window at release, so a long wait cannot use it up.
+    let mut restart =
+        c.prepare("UPDATE listings SET date_scraped=?2 WHERE listing_id=?1 AND date_scraped<?2")?;
+    let mut remove = c.prepare("DELETE FROM awaiting_match WHERE listing_id=?")?;
+    let mut invalidate = c.prepare(
+        "INSERT INTO alert_markets SELECT lower(canonical_make),lower(canonical_model),1 FROM listings
+        WHERE listing_id=? AND canonical_make<>'' AND canonical_model<>'' AND EXISTS(SELECT 1 FROM alert_results)
+        ON CONFLICT(make,model) DO UPDATE SET version=version+1",
+    )?;
+    let mut released = None;
+    for id in ids {
+        if remove.execute([id])? == 1 {
+            restart.execute([id.as_str(), now])?;
+            invalidate.execute([id])?;
+            released = Some(id);
+        }
+    }
+    // One new revision is enough to refresh every cached alert preview.
+    if let Some(id) = released {
+        c.execute(
+            "INSERT INTO listing_changes(old_id,new_id) VALUES(?1,?1)",
+            [id],
+        )?;
+    }
+    Ok(())
+}
+pub(super) fn awaiting(c: &Connection) -> Result<std::collections::HashSet<String>> {
+    let mut rows = c.prepare_cached("SELECT listing_id FROM awaiting_match")?;
+    Ok(rows
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 pub fn now() -> i64 {
     Local::now().naive_local().and_utc().timestamp()

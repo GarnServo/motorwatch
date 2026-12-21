@@ -31,6 +31,7 @@ async function loadDashboard(signal){
  const preview=loadDeals(0,signal).then(value=>({value}),failure=>({failure}))
  signal.throwIfAborted()
  appState.runs=bootstrap.runs
+ appState.inventory=bootstrap.inventory
  if(bootstrap.settings){
   appState.config=bootstrap.settings
   appState.channels=bootstrap.channels
@@ -71,6 +72,16 @@ async function refreshJobs(){
  await progress()
 }
 
+// A search saves vehicles while it runs. Show them without moving rows under
+// an open dialog or chart preview. The next check picks up a postponed change.
+async function showSaved(inventory){
+ if(inventory===appState.inventory||dialog.open||marketPeek.visible())return
+ appState.inventory=inventory
+ listingState.filterChoices=null
+ if(appState.view!=='listings'||!$('#results'))return
+ await results()
+}
+
 function checkSoon(ms){clearTimeout(appState.timer); appState.timer=setTimeout(poll,ms)}
 async function poll(){
  try{
@@ -79,9 +90,10 @@ async function poll(){
  if(state.busy!==appState.busy||state.last!==(appState.runs[0]?.id||0))await refreshJobs()
  else if(appState.busy)await progress(state)
  else {if($('#health').className==='off')status();if($('#notice').textContent.includes('Cannot reach'))$('#notice').textContent=''}
+ await showSaved(state.inventory)
  }else if(!appState.config)await refresh()
  }catch(e){$('#health').className='off';$('#health').textContent='Disconnected';error(e)}
- finally{if(!document.hidden)checkSoon(appState.busy?1000:60000)}
+ finally{if(!document.hidden)checkSoon(appState.busy?1000:5000)}
 }
 document.addEventListener('visibilitychange',()=>{
  clearTimeout(appState.timer)

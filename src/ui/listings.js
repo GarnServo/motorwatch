@@ -8,7 +8,7 @@ import { openSheet } from './dialogs.js'
 
 function listingSubtitle(last){
  if(!last)return 'Trade Me Motors · Prices in NZD'
- return (last.result.startsWith('Error')?'Search failed · ':last.result==='running'?'Searching · ':'Last search · ')+timestamp(last.started,true)
+ return (last.result.startsWith('Error')?'Search failed · ':last.result.startsWith('Incomplete')?'Search incomplete · ':last.result==='running'?'Searching · ':'Last search · ')+timestamp(last.started,true)
 }
 
 const vehicleTypes={'':'All vehicles',car:'Cars',motorcycle:'Motorcycles'}
@@ -168,7 +168,10 @@ async function results(){
   head.innerHTML=`<tr role="row">${heading('','year','Vehicle · Year')}${heading('cost','price','Price · NZD','delta','vs median')}${heading('distance','kilometres','Odometer')}<th role="columnheader" scope="col" class="place">Location</th>${heading('seen','date_scraped','First seen')}<th role="columnheader" scope="col" class="bookmark"><span class="sr">Save</span></th></tr>`
   head.dataset.order=order
  }
- updateRows(output.querySelector('tbody'),rows)
+ const body=output.querySelector('tbody')
+ const focused=body.contains(document.activeElement)&&document.activeElement.dataset.act
+ updateRows(body,rows)
+ if(focused&&!body.contains(document.activeElement))body.querySelector('[data-act="'+focused+'"]')?.focus({preventScroll:true})
  updatePager(output.querySelector('.pager'),start,total,count,numbers)
  await applyBadges()
 }

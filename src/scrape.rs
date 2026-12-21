@@ -202,9 +202,7 @@ impl Browser {
             }
             previous = v;
         }
-        anyhow::bail!(
-            "No recognizable cards at {url}. Check the search or page layout. History unchanged."
-        )
+        anyhow::bail!("No recognizable cards at {url}. Check the search or page layout.")
     }
 }
 fn append_query(url: &mut String, key: &str, value: &str) {
@@ -558,18 +556,91 @@ fn save(
     history::init(c)?;
     save_checked(c, cars, scopes, &[], &history::Checks::new())
 }
+// Save sightings and close missing listings as one unit.
 fn save_checked(
     c: &mut Connection,
     cars: HashMap<String, V>,
     scopes: &[(Filter, String)],
-    sources: &[(Filter, std::collections::HashSet<String>, String)],
+    sources: &[Source],
     checks: &history::Checks,
 ) -> Result<String> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let now = Local::now()
+    let now = timestamp();
+    let added = upsert(&tx, &cars.iter().collect::<Vec<_>>(), &now, false)?;
+    let closed = settle(&tx, &cars, scopes, sources, checks, &now)?;
+    deals::materialized::release(&tx, cars.keys(), &now)?;
+    tx.commit()?;
+    Ok(format!(
+        "{} listings seen, {added} new, {closed} closed · {} searches verified",
+        cars.len(),
+        scopes.len()
+    ))
+}
+
+type Source = (Filter, std::collections::HashSet<String>, String);
+
+fn timestamp() -> String {
+    Local::now()
         .naive_local()
         .format("%Y-%m-%dT%H:%M:%S")
-        .to_string();
+        .to_string()
+}
+
+// Publish vehicles while a search is still running. New listings stay out of
+// alerts until `finish` has compared them with the ones that disappeared.
+fn save_sightings(c: &mut Connection, cars: &[(&String, &V)], now: &str) -> Result<usize> {
+    let started = std::time::Instant::now();
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let added = upsert(&tx, cars, now, true)?;
+    publish(tx)?;
+    activity::saved(started.elapsed());
+    Ok(added)
+}
+
+fn finish(
+    c: &mut Connection,
+    cars: &HashMap<String, V>,
+    scopes: &[(Filter, String)],
+    sources: &[Source],
+    checks: &history::Checks,
+    now: &str,
+    matched: &std::collections::HashSet<String>,
+) -> Result<usize> {
+    let started = std::time::Instant::now();
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let closed = settle(&tx, cars, scopes, sources, checks, now)?;
+    deals::materialized::release(&tx, matched, now)?;
+    publish(tx)?;
+    activity::saved(started.elapsed());
+    Ok(closed)
+}
+
+fn publish(tx: rusqlite::Transaction) -> Result<()> {
+    let revision = inventory(&tx)?;
+    tx.commit()?;
+    INVENTORY.store(revision, Ordering::Release);
+    Ok(())
+}
+
+fn settle(
+    tx: &Connection,
+    cars: &HashMap<String, V>,
+    scopes: &[(Filter, String)],
+    sources: &[Source],
+    checks: &history::Checks,
+    now: &str,
+) -> Result<usize> {
+    history::record(tx, sources)?;
+    for id in checks.keys() {
+        tx.execute(
+            "INSERT OR REPLACE INTO closure_checks VALUES(?,unixepoch())",
+            [id],
+        )?;
+    }
+    reconcile(tx, cars, scopes, now, checks)
+}
+
+fn upsert(tx: &Connection, cars: &[(&String, &V)], now: &str, hold: bool) -> Result<usize> {
     let mut added = 0;
     // Once this write alone forces a full reload, nobody can consume more IDs
     // from this transaction. Never pause market tracking or external writers.
@@ -585,12 +656,12 @@ fn save_checked(
         // Avoid touching price/history indexes when only the sighting changed.
         // NULL optional card fields retain the last known detail, as in the full update.
         let mut seen = tx.prepare(
-            "UPDATE listings SET last_seen=?15,is_new=0
+            "UPDATE listings SET is_new=(is_new AND last_seen IS ?15),last_seen=?15
          WHERE listing_id=?16 AND ?1 IS NULL AND expired_at IS NULL AND relisted_as IS NULL
          AND photo IS coalesce(?2,photo) AND location IS coalesce(?3,location)
          AND fuel IS coalesce(?4,fuel) AND engine IS coalesce(?5,engine)
          AND title IS ?6 AND price IS ?7 AND kilometres IS ?8 AND year IS ?9
-         AND make IS ?10 AND model IS ?11 AND url IS ?12 AND listed_as IS ?13 AND region_id IS ?14",
+         AND make IS ?10 AND model IS ?11 AND url IS ?12 AND listed_as IS coalesce(?13,listed_as) AND region_id IS coalesce(?14,region_id)",
         )?;
         let mut insert=tx.prepare("INSERT INTO listings(listing_id,date_scraped,last_seen,is_new,specs,details_at,
             photo,location,fuel,engine,title,price,kilometres,year,make,model,url,listed_as,region_id,photos,photos_due_at)
@@ -606,8 +677,9 @@ fn save_checked(
         details_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()
             WHEN price IS NOT ?7 OR kilometres IS NOT ?8 THEN NULL ELSE details_at END,
         photo=coalesce(?2,photo),location=coalesce(?3,location),fuel=coalesce(?4,fuel),engine=coalesce(?5,engine),
-        relisted_as=NULL,title=?6,price=?7,kilometres=?8,year=?9,make=?10,model=?11,url=?12,listed_as=?13,
-        region_id=?14,last_seen=?15,expired_at=NULL,is_new=0 WHERE listing_id=?16")?;
+        relisted_as=NULL,title=?6,price=?7,kilometres=?8,year=?9,make=?10,model=?11,url=?12,listed_as=coalesce(?13,listed_as),
+        region_id=coalesce(?14,region_id),is_new=(is_new AND last_seen IS ?15),last_seen=?15,expired_at=NULL WHERE listing_id=?16")?;
+        let mut wait = tx.prepare("INSERT OR IGNORE INTO awaiting_match VALUES(?)")?;
         for (i, (id, v)) in cars.iter().enumerate() {
             if let Some(start) = initial
                 && !paused
@@ -640,48 +712,42 @@ fn save_checked(
             if seen.execute(&values[..16])? == 0 {
                 if insert.execute(values)? == 1 {
                     added += 1;
+                    if hold {
+                        wait.execute([id])?;
+                    }
                 } else {
                     update.execute(values)?;
                 }
             }
         }
     }
-    history::record(&tx, sources)?;
-    for id in checks.keys() {
-        tx.execute(
-            "INSERT OR REPLACE INTO closure_checks VALUES(?,unixepoch())",
-            [id],
-        )?;
-    }
-    let closed = reconcile(&tx, &cars, scopes, &now, checks)?;
     if paused {
         tx.execute("DELETE FROM projection_paused", [])?;
     }
-    tx.commit()?;
-    Ok(format!(
-        "{} listings seen, {added} new, {closed} closed · {} searches verified",
-        cars.len(),
-        scopes.len()
-    ))
+    Ok(added)
 }
 // Retry missing galleries daily. A confirmed single photo follows the weekly
 // detail cadence. Keep cached specifications available if a gallery refresh fails.
 const DETAIL_CACHE: &str = "SELECT specs,
     photo IS coalesce(?4,photo) AND coalesce(photos_due_at,details_at+86400)>unixepoch()
     FROM listings WHERE listing_id=?1 AND details_at>unixepoch()-604800 AND price IS ?2 AND kilometres IS ?3";
-fn enrich(
-    browser: &Browser,
+// Apply cached specifications to new sightings and return the listings whose
+// details are missing or stale. Run this before saving, while the previous
+// price, mileage and photo are still stored.
+fn restore_details(
     c: &Connection,
     cars: &mut HashMap<String, V>,
-) -> Result<(usize, usize)> {
+    ids: &[String],
+) -> Result<Vec<String>> {
+    use rusqlite::OptionalExtension;
     let mut lookup = c.prepare(DETAIL_CACHE)?;
-    let mut missing = 0;
-    let mut fresh = 0;
-    let mut failed = 0;
-    let total = cars.len();
+    let mut known_model = c.prepare(
+        "SELECT model FROM listings WHERE listing_id=? AND vehicle_type='motorcycle'
+        AND CASE WHEN json_valid(specs) THEN json_extract(specs,'$.Model') END IS NOT NULL",
+    )?;
     let mut pending = Vec::new();
-    for (id, card) in cars.iter_mut() {
-        use rusqlite::OptionalExtension;
+    for id in ids {
+        let card = cars.get_mut(id).context("Unknown listing")?;
         let cached: Option<(String, bool)> = lookup
             .query_row(
                 params![
@@ -693,14 +759,46 @@ fn enrich(
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+        let mut current = false;
         if let Some((data, gallery_current)) = cached {
             card["specs"] = serde_json::from_str(&data)?;
-            if gallery_current {
-                continue;
+            current = gallery_current;
+        }
+        if !current {
+            pending.push(id.clone());
+            // The title alone could briefly move a motorcycle into another
+            // market while its details refresh.
+            if let Some(model) = known_model
+                .query_row([id], |r| r.get::<_, String>(0))
+                .optional()?
+            {
+                card["model"] = json!(model);
             }
         }
-        pending.push(id.clone());
+        use_advertised_model(card);
     }
+    Ok(pending)
+}
+
+fn use_advertised_model(card: &mut V) {
+    if card["url"]
+        .as_str()
+        .is_some_and(|url| url.starts_with(BIKE_ROOT))
+        && card["specs"]["Model"].is_string()
+    {
+        card["model"] = card["specs"]["Model"].clone();
+    }
+}
+
+fn enrich(
+    browser: &Browser,
+    cars: &mut HashMap<String, V>,
+    pending: &[String],
+    mut save: impl FnMut(&[(&String, &V)]) -> Result<()>,
+) -> Result<(usize, usize)> {
+    let mut missing = 0;
+    let mut fresh = 0;
+    let mut failed = 0;
     let mut handles = Vec::new();
     if pending.len() > 1 {
         // The original search tab can be reused after coverage is recorded.
@@ -731,11 +829,14 @@ fn enrich(
             missing += batch.len();
             continue;
         }
-        let current = total - pending.len() + fresh + missing + 1;
         activity::report(
-            format!("Vehicle details · {current} of {total}"),
-            current,
-            total,
+            format!(
+                "Vehicle details · {} of {}",
+                fresh + missing + 1,
+                pending.len()
+            ),
+            fresh + missing,
+            pending.len(),
         );
         let url = |id: &String| cars[id]["url"].as_str().unwrap_or("");
         let mut answers = Vec::new();
@@ -760,6 +861,7 @@ fn enrich(
                 }
             }
         }
+        let mut ready = Vec::new();
         for (id, result) in answers {
             match result {
                 Ok(mut specs) => {
@@ -769,6 +871,8 @@ fn enrich(
                     }
                     card["specs"] = specs;
                     card["fresh"] = json!(true);
+                    use_advertised_model(card);
+                    ready.push(id);
                     fresh += 1;
                     failed = 0;
                 }
@@ -779,106 +883,223 @@ fn enrich(
                 }
             }
         }
+        if !ready.is_empty() {
+            let rows: Vec<_> = ready.iter().map(|id| (*id, &cars[*id])).collect();
+            save(&rows)?;
+        }
     }
     Ok((fresh, missing))
 }
+#[derive(Default)]
+struct Found {
+    cards: HashMap<String, V>,
+    pages: u64,
+    // Every result was read, so listings missing from it have disappeared.
+    verified: bool,
+}
+
+// On failure, `found` keeps the vehicles from the pages already read.
+fn read_search(
+    browser: &Browser,
+    f: &Filter,
+    model: &str,
+    limit: u64,
+    found: &mut Found,
+    report: impl Fn(u64, usize),
+) -> Result<()> {
+    let mut total = None;
+    let mut consistent = true;
+    let mut terminal = false;
+    for page in 1..=limit {
+        found.pages = page;
+        report(page, found.cards.len());
+        let mut v = browser.page(&search(f, model, page)?)?;
+        if page == 1 {
+            total = v["total"].as_u64();
+        }
+        consistent &= total == v["total"].as_u64();
+        let before = found.cards.len();
+        for mut card in v["cards"]
+            .as_array_mut()
+            .context("Invalid cards")?
+            .drain(..)
+        {
+            card["region"] = json!(f.region_id);
+            if card["kind"].is_null() {
+                card["kind"] = json!(f.kind())
+            }
+            let id = card["id"].as_str().context("Missing ID")?.to_owned();
+            found.cards.insert(id, card);
+        }
+        terminal = v["next"] != true;
+        if terminal || (page > 1 && before == found.cards.len()) {
+            break;
+        }
+    }
+    if terminal && consistent && total == Some(found.cards.len() as u64) {
+        // Independently confirm an empty search before using it to expire history.
+        found.verified = if found.cards.is_empty() {
+            let check = browser.page(&search(f, model, 1)?)?;
+            check["total"] == 0
+                && check["next"] != true
+                && check["cards"].as_array().is_some_and(Vec::is_empty)
+        } else {
+            true
+        };
+    }
+    Ok(())
+}
+
+// Add one search's cards to the run. The first sighting wins, so overlapping
+// searches cannot rewrite a listing twice. A later search can only supply the
+// region or sale type that the first could not tell.
+fn merge(cars: &mut HashMap<String, V>, cards: HashMap<String, V>) -> (Vec<String>, Vec<String>) {
+    use std::collections::hash_map::Entry;
+    let mut new = Vec::new();
+    let mut completed = Vec::new();
+    for (id, mut card) in cards {
+        match cars.entry(id) {
+            Entry::Vacant(entry) => {
+                new.push(entry.key().clone());
+                entry.insert(card);
+            }
+            Entry::Occupied(mut entry) => {
+                let mut changed = false;
+                for key in ["region", "kind"] {
+                    if entry.get()[key].is_null() && !card[key].is_null() {
+                        entry.get_mut()[key] = card[key].take();
+                        changed = true;
+                    }
+                }
+                if changed {
+                    completed.push(entry.key().clone());
+                }
+            }
+        }
+    }
+    (new, completed)
+}
+
 pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<String> {
+    // Two failures in a row suggest a problem with the site or browser.
+    // Stop there instead of sending it every remaining search.
+    const MAX_CONSECUTIVE_FAILURES: usize = 2;
     activity::stage("browser");
     history::init(c)?;
+    let mut plan = Vec::new();
+    for f in &filters {
+        f.check_attributes()?;
+        plan.extend(f.models()?.into_iter().map(|model| (f, model)));
+    }
     let browser = Browser::open()?;
     activity::stage("searches");
+    let now = timestamp();
     let mut cars = HashMap::new();
     let mut scopes = vec![];
-    let mut searches = 0;
-    let mut source_filters = Vec::new();
-    for f in filters {
-        f.check_attributes()?;
-        for model in f.models()? {
-            searches += 1;
-            let started = std::time::Instant::now();
-            let mut pages = 0;
-            let mut ids = std::collections::HashSet::new();
-            let mut total = None;
-            let mut consistent = true;
-            let mut terminal = false;
-            for page in 1..=limit {
-                pages = page;
-                activity::report(
-                    format!(
-                        "{} {} · page {page} of up to {limit} · {} vehicles found",
-                        f.name,
-                        model,
-                        cars.len()
-                    ),
-                    searches - 1,
-                    0,
-                );
-                let mut v = browser.page(&search(&f, model, page)?)?;
-                if page == 1 {
-                    total = v["total"].as_u64();
-                }
-                consistent &= total == v["total"].as_u64();
-                let before = ids.len();
-                for mut card in v["cards"]
-                    .as_array_mut()
-                    .context("Invalid cards")?
-                    .drain(..)
-                {
-                    card["region"] = json!(f.region_id);
-                    if card["kind"].is_null() {
-                        card["kind"] = json!(f.kind())
-                    }
-                    ids.insert(card["id"].as_str().context("Missing ID")?.to_owned());
-                    cars.insert(card["id"].as_str().context("Missing ID")?.to_owned(), card);
-                }
-                terminal = v["next"] != true;
-                if terminal || (page > 1 && before == ids.len()) {
-                    break;
-                }
-            }
-            if terminal && consistent && total == Some(ids.len() as u64) {
-                // Independently confirm an empty search before using it to expire history.
-                let verified = if ids.is_empty() {
-                    let check = browser.page(&search(&f, model, 1)?)?;
-                    check["total"] == 0
-                        && check["next"] != true
-                        && check["cards"].as_array().is_some_and(Vec::is_empty)
-                } else {
-                    true
-                };
-                if verified {
-                    scopes.push((f.clone(), model.to_owned()));
-                }
-            }
-            activity::searched(&f.name, model, pages, ids.len(), started.elapsed());
-            source_filters.push((f.clone(), ids, model.to_owned()));
+    let mut sources: Vec<Source> = Vec::new();
+    let mut pending = Vec::new();
+    let mut added = 0;
+    let mut failures = Vec::new();
+    // A failed search cannot tell whether a new listing replaced an old one.
+    let mut matched = std::collections::HashSet::new();
+    let mut consecutive = 0;
+    for (i, (f, model)) in plan.iter().enumerate() {
+        if consecutive == MAX_CONSECUTIVE_FAILURES {
+            failures.push(format!("{} more not tried", plan.len() - i));
+            break;
         }
+        let label = format!("{} {model}", f.name);
+        let label = label.trim();
+        let started = std::time::Instant::now();
+        let mut found = Found::default();
+        let known = cars.len();
+        let outcome = read_search(&browser, f, model, limit, &mut found, |page, n| {
+            activity::report(
+                format!(
+                    "{label} · page {page} of up to {limit} · {} vehicles found",
+                    known + n
+                ),
+                i,
+                plan.len(),
+            )
+        });
+        activity::searched(
+            &f.name,
+            model,
+            found.pages,
+            found.cards.len(),
+            started.elapsed(),
+        );
+        if outcome.is_ok() {
+            matched.extend(found.cards.keys().cloned());
+        }
+        sources.push((
+            (*f).clone(),
+            found.cards.keys().cloned().collect(),
+            (*model).to_owned(),
+        ));
+        let (mut changed, completed) = merge(&mut cars, found.cards);
+        pending.extend(restore_details(c, &mut cars, &changed)?);
+        changed.extend(completed);
+        if !changed.is_empty() {
+            let rows: Vec<_> = changed.iter().map(|id| (id, &cars[id])).collect();
+            added += save_sightings(c, &rows, &now)?;
+        }
+        match outcome {
+            Ok(()) => {
+                consecutive = 0;
+                if found.verified {
+                    scopes.push(((*f).clone(), (*model).to_owned()));
+                }
+            }
+            Err(e) => {
+                eprintln!("Search {label}: {e:#}");
+                consecutive += 1;
+                failures.push(format!("{label}: {e:#}"));
+            }
+        }
+    }
+    ensure!(
+        failures.is_empty() || !cars.is_empty() || !scopes.is_empty(),
+        "{}",
+        failures.join(" · ")
+    );
+    // Send nothing more to a site that is failing. The next run fetches
+    // whatever is still missing.
+    let halted = consecutive == MAX_CONSECUTIVE_FAILURES;
+    if halted {
+        pending.clear();
     }
     activity::stage("details");
-    let (fresh, missing) = enrich(&browser, c, &mut cars)?;
-    for card in cars.values_mut() {
-        if card["url"]
-            .as_str()
-            .is_some_and(|url| url.starts_with(BIKE_ROOT))
-            && card["specs"]["Model"].is_string()
-        {
-            card["model"] = card["specs"]["Model"].clone();
-        }
-    }
-    activity::stage("closures");
-    let checks = history::check_missing(c, &cars, &scopes, |id, url| {
-        browser.confirmed_closed(id, url)
+    let (fresh, missing) = enrich(&browser, &mut cars, &pending, |rows| {
+        save_sightings(c, rows, &now).map(drop)
     })?;
+    activity::stage("closures");
+    activity::report("Checking for closed listings".into(), 0, 0);
+    let checks = if halted {
+        history::Checks::new()
+    } else {
+        history::check_missing(c, &cars, &scopes, |id, url| {
+            browser.confirmed_closed(id, url)
+        })?
+    };
     activity::stage("matching");
+    let closed = finish(c, &cars, &scopes, &sources, &checks, &now, &matched)?;
+    let matches = matched_count(&cars, &sources);
+    activity::stage("cleanup");
     drop(browser);
-    let matched = matched_count(&cars, &source_filters);
-    let saving = std::time::Instant::now();
-    let result = save_checked(c, cars, &scopes, &source_filters, &checks)?;
-    activity::saved(saving.elapsed());
     eprintln!("scraper timings {}", activity::timings());
-    Ok(format!(
-        "{result} out of {searches} · {matched} matches · {fresh} details updated, {missing} unavailable"
-    ))
+    let summary = format!(
+        "{} listings seen, {added} new, {closed} closed · {} searches verified out of {} · {matches} matches · {fresh} details updated, {missing} unavailable",
+        cars.len(),
+        scopes.len(),
+        plan.len()
+    );
+    Ok(if failures.is_empty() {
+        summary
+    } else {
+        format!("Incomplete: {summary} · Failed: {}", failures.join(" · "))
+    })
 }
 
 fn matched_count(
@@ -1393,4 +1614,228 @@ fn car_market_variants_do_not_expand_search_coverage_or_prove_relisting() -> Res
     );
     assert!(c.query_row("SELECT expired_at IS NOT NULL AND relisted_as IS NULL FROM listings WHERE listing_id='old'",[],|r|r.get::<_,bool>(0))?);
     Ok(())
+}
+
+#[cfg(test)]
+mod live_results {
+    use super::*;
+
+    fn card(price: i64, photo: &str) -> V {
+        json!({"title":"2017 BMW i8","make":"bmw","model":"i8","year":2017,"km":41000,
+            "price":price,"photo":photo,"kind":"classifieds","url":"link"})
+    }
+    fn rows(cars: &HashMap<String, V>) -> Vec<(&String, &V)> {
+        cars.iter().collect()
+    }
+    fn cars<const N: usize>(cards: [(&str, V); N]) -> HashMap<String, V> {
+        cards.map(|(id, v)| (id.to_owned(), v)).into()
+    }
+    fn ids(cars: &HashMap<String, V>) -> std::collections::HashSet<String> {
+        cars.keys().cloned().collect()
+    }
+    fn rule() -> Result<Filter> {
+        Ok(serde_json::from_value(
+            json!({"name":"bargain","make":"bmw"}),
+        )?)
+    }
+    // Pairs of listing ID and median, through the same cache as real alerts.
+    fn alerts(c: &Connection) -> Result<Vec<(String, i64)>> {
+        deals::pending_matches(c, &rule()?)
+    }
+    fn seed() -> Result<Connection> {
+        let mut c = Connection::open_in_memory()?;
+        init(&c)?;
+        let old = cars([
+            ("a", card(50000, "1.jpg")),
+            ("b", card(60000, "2.jpg")),
+            ("old", card(30000, "3.jpg")),
+        ]);
+        save(&mut c, old, &[])?;
+        // The deal was already sent under its original listing ID.
+        c.execute("INSERT INTO sent VALUES('bargain','old',30000)", [])?;
+        Ok(c)
+    }
+    fn scope() -> [(Filter, String); 1] {
+        let f = Filter {
+            make: Some("bmw".into()),
+            ..Default::default()
+        };
+        [(f, "i8".into())]
+    }
+
+    #[test]
+    fn new_listings_wait_for_relist_matching_before_alerts() -> Result<()> {
+        let mut c = seed()?;
+        assert!(alerts(&c)?.is_empty());
+        let seen = cars([
+            ("a", card(50000, "1.jpg")),
+            ("b", card(60000, "2.jpg")),
+            ("relisted", card(30000, "3.jpg")),
+            ("new", card(40000, "4.jpg")),
+        ]);
+        let now = timestamp();
+        assert_eq!(save_sightings(&mut c, &rows(&seen), &now)?, 2);
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM listings WHERE expired_at IS NULL",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            5
+        );
+        assert!(alerts(&c)?.is_empty());
+
+        let checks = history::Checks::new();
+        // Another search ending first must not release these listings.
+        finish(&mut c, &cars([]), &[], &[], &checks, &now, &ids(&cars([])))?;
+        assert!(alerts(&c)?.is_empty());
+
+        assert_eq!(
+            finish(&mut c, &seen, &scope(), &[], &checks, &now, &ids(&seen))?,
+            1
+        );
+        // Only the new vehicle alerts. Its median covers a, b and the relisting once.
+        assert_eq!(alerts(&c)?, [("new".to_owned(), 50000)]);
+        assert_eq!(
+            c.query_row(
+                "SELECT relisted_as FROM listings WHERE listing_id='old'",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            "relisted"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_interrupted_search_recovers_on_the_next_run() -> Result<()> {
+        let mut c = seed()?;
+        let seen = cars([
+            ("a", card(50000, "1.jpg")),
+            ("b", card(60000, "2.jpg")),
+            ("relisted", card(30000, "3.jpg")),
+        ]);
+        save_sightings(&mut c, &rows(&seen), "2026-01-01T00:00:00")?;
+        init(&c)?;
+        assert!(alerts(&c)?.is_empty());
+        let now = timestamp();
+        assert_eq!(save_sightings(&mut c, &rows(&seen), &now)?, 0);
+        assert!(alerts(&c)?.is_empty());
+        finish(
+            &mut c,
+            &seen,
+            &scope(),
+            &[],
+            &history::Checks::new(),
+            &now,
+            &ids(&seen),
+        )?;
+        assert!(alerts(&c)?.is_empty());
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM awaiting_match", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_search_holds_its_new_listings_until_one_succeeds() -> Result<()> {
+        let mut c = seed()?;
+        let seen = cars([
+            ("a", card(50000, "1.jpg")),
+            ("b", card(60000, "2.jpg")),
+            ("relisted", card(30000, "3.jpg")),
+            ("new", card(40000, "4.jpg")),
+        ]);
+        let none = history::Checks::new();
+        // This run began before the alert window, and its search then failed.
+        let earlier = "2020-01-01T00:00:00";
+        save_sightings(&mut c, &rows(&seen), earlier)?;
+        finish(&mut c, &seen, &[], &[], &none, earlier, &ids(&cars([])))?;
+        assert!(alerts(&c)?.is_empty());
+        let now = timestamp();
+        save_sightings(&mut c, &rows(&seen), &now)?;
+        finish(&mut c, &seen, &scope(), &[], &none, &now, &ids(&seen))?;
+        assert_eq!(alerts(&c)?, [("new".to_owned(), 50000)]);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_saves_in_one_run_keep_new_listings_new() -> Result<()> {
+        let mut c = seed()?;
+        let is_new = |c: &Connection| {
+            c.query_row(
+                "SELECT is_new FROM listings WHERE listing_id='new'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        };
+        let mut seen = cars([("new", card(40000, "4.jpg"))]);
+        assert_eq!(save_sightings(&mut c, &rows(&seen), "run 1")?, 1);
+        seen.get_mut("new").unwrap()["fresh"] = json!(true);
+        seen.get_mut("new").unwrap()["specs"] = json!({"Transmission":"Manual"});
+        assert_eq!(save_sightings(&mut c, &rows(&seen), "run 1")?, 0);
+        assert_eq!(is_new(&c)?, 1);
+        save_sightings(&mut c, &rows(&seen), "run 2")?;
+        assert_eq!(is_new(&c)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_searches_settle_on_one_version() -> Result<()> {
+        let mut c = Connection::open_in_memory()?;
+        init(&c)?;
+        history::init(&mut c)?;
+        let broad = card(40000, "4.jpg");
+        let mut regional = broad.clone();
+        regional["region"] = json!(5);
+        let mut revisions = Vec::new();
+        for run in ["run 1", "run 2", "run 3"] {
+            let mut all = HashMap::new();
+            for found in [&broad, &regional] {
+                let (new, completed) = merge(&mut all, cars([("x", found.clone())]));
+                let ids: Vec<_> = new.iter().chain(&completed).collect();
+                let rows: Vec<_> = ids.into_iter().map(|id| (id, &all[id])).collect();
+                save_sightings(&mut c, &rows, run)?;
+            }
+            finish(
+                &mut c,
+                &all,
+                &[],
+                &[],
+                &history::Checks::new(),
+                run,
+                &ids(&all),
+            )?;
+            revisions.push(inventory(&c)?);
+        }
+        assert_eq!(revisions[1], revisions[2]);
+        assert_eq!(
+            c.query_row("SELECT region_id FROM listings", [], |r| r.get::<_, i64>(0))?,
+            5
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_motorcycle_keeps_its_model_until_details_refresh() -> Result<()> {
+        let mut c = Connection::open_in_memory()?;
+        init(&c)?;
+        let bike = json!({"title":"Yamaha R3 ABS 2018","make":"yamaha","model":"R3 ABS","year":2018,
+            "price":4900,"km":10,"url":format!("{BIKE_ROOT}sports/yamaha/listing/1"),
+            "specs":{"Model":"YZF-R3"},"fresh":true});
+        let mut all = cars([("1", bike)]);
+        use_advertised_model(all.get_mut("1").unwrap());
+        save_sightings(&mut c, &rows(&all), "run 1")?;
+        let mut cheaper = all["1"].clone();
+        cheaper["model"] = json!("R3 ABS");
+        cheaper["price"] = json!(4500);
+        cheaper["specs"] = V::Null;
+        cheaper["fresh"] = V::Null;
+        let mut next = cars([("1", cheaper)]);
+        assert_eq!(restore_details(&c, &mut next, &["1".to_owned()])?, ["1"]);
+        assert_eq!(next["1"]["model"], "YZF-R3");
+        Ok(())
+    }
 }

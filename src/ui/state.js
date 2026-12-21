@@ -44,7 +44,8 @@ const appState={
  loading: undefined,
  settingsRevision: undefined,
  timer: undefined,
- displayedSearch: undefined
+ displayedSearch: undefined,
+ inventory: undefined
 }
 
 const listingState={

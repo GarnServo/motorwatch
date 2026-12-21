@@ -29,7 +29,8 @@ async function progress(current){
   box.replaceChildren()
   return
  }
- const failed=run.result.startsWith('Error')||run.result==='interrupted'
+ const incomplete=run.result.startsWith('Incomplete')
+ const failed=incomplete||run.result.startsWith('Error')||run.result==='interrupted'
  const kind=run.job==='scraper'?'Search':run.job==='mailer'?'Notifications':'Test'
  const state=running?(current||await api('health')):null
  if(appState.follow!==run.id)return
@@ -38,7 +39,7 @@ async function progress(current){
   clearTimeout(toastTimer)
   box.dataset.run=run.id
   box.className=mode
-  box.innerHTML='<div><b>'+kind+(running?' in progress':failed?' failed':' complete')+'</b><span aria-hidden="true"></span><p></p></div><button type="button" class="icon" aria-label="Dismiss notification">'+icon('close')+'</button>'
+  box.innerHTML='<div><b>'+kind+(running?' in progress':incomplete?' incomplete':failed?' failed':' complete')+'</b><span aria-hidden="true"></span><p></p><progress aria-label="'+kind+' progress" hidden></progress></div><button type="button" class="icon" aria-label="Dismiss notification">'+icon('close')+'</button>'
   box.querySelector('button').onclick=dismissToast
   if(mode==='done')toastTimer=setTimeout(()=>{
    if(!box.matches(':hover,:focus-within'))dismissToast()
@@ -46,6 +47,9 @@ async function progress(current){
  }
  const message=state?.progress||run.result
  if(box.querySelector('p').textContent!==message)box.querySelector('p').textContent=message
+ const bar=box.querySelector('progress')
+ bar.hidden=!state?.total
+ if(state?.total){bar.max=state.total;bar.value=state.done}
  if(running)box.querySelector('span').textContent=' · '+Math.max(0,Math.round((Date.now()-Date.parse(run.started))/1000))+'s'
 }
 

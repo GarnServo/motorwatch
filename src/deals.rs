@@ -155,7 +155,9 @@ fn calculate(
     now: i64,
 ) -> Result<Vec<Deal>> {
     let eligible = cache.eligibility.eligible(c, f, searches)?;
-    let allowed = |id: &str| eligible.as_ref().is_none_or(|ids| ids.contains(id));
+    let awaiting = materialized::awaiting(c)?;
+    let allowed =
+        |id: &str| !awaiting.contains(id) && eligible.as_ref().is_none_or(|ids| ids.contains(id));
     let models = f.models()?;
     // Broad rules use a sequential pass. Walking the market index to sort
     // sparse candidates causes a random table read for every vehicle.
@@ -902,4 +904,21 @@ fn car_alerts_compare_equivalent_codes_only() -> Result<()> {
     assert_eq!(found[0].alert.comparisons, 2);
     assert_eq!(found[0].alert.median, 5000.);
     Ok(())
+}
+
+// Unsent matches for one rule through the persisted results used by delivery.
+#[cfg(test)]
+pub(super) fn pending_matches(c: &Connection, f: &Filter) -> Result<Vec<(String, i64)>> {
+    let mut batch = materialized::Batch::read(c)?;
+    let found = batch.matches(c, f, &[], &mut Evaluation::default())?;
+    batch.publish(c)?;
+    let mut sent = c.prepare("SELECT count(*) FROM sent WHERE filter=? AND id=? AND price=?")?;
+    let mut out = Vec::new();
+    for d in found {
+        if sent.query_row(params![f.name, d.id, d.alert.price], |r| r.get::<_, i64>(0))? == 0 {
+            out.push((d.id, d.alert.median as i64));
+        }
+    }
+    out.sort();
+    Ok(out)
 }

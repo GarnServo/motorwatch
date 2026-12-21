@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import {pathToFileURL} from 'node:url'
 
 const bindings={
- 'app.js':'refresh checkSoon render run rules settings update edit',
+ 'app.js':'refresh checkSoon poll render run rules settings update edit',
  'ui/state.js':'scope saved preference',
  'ui/api.js':'api',
  'ui/view.js':'$ numericOrder dateOptions money date content dialog error comparison persist',

@@ -313,6 +313,12 @@ fn run(job: JobKind, names: &[String]) -> Result<String> {
 }
 use std::sync::atomic::{AtomicI64, Ordering};
 static LAST_RUN: AtomicI64 = AtomicI64::new(0);
+// Listing revision after the last committed search results. Health checks use it
+// to announce new rows without opening the database.
+static INVENTORY: AtomicI64 = AtomicI64::new(0);
+fn inventory(c: &Connection) -> Result<i64> {
+    Ok(c.query_row("SELECT listings FROM read_revisions", [], |r| r.get(0))?)
+}
 static BUSY: Mutex<bool> = Mutex::new(false);
 #[derive(Serialize)]
 struct StartedRun {
@@ -480,6 +486,7 @@ fn run_history_keeps_order_page_size_and_wire_fields() -> Result<()> {
         })
     );
     let unchanged = Dashboard {
+        inventory: 5,
         runs: history,
         revision: "7".into(),
         settings: None,
@@ -497,12 +504,14 @@ struct Health {
     queue: schedule::Backlog,
     busy: bool,
     last: i64,
+    inventory: i64,
     #[serde(flatten)]
     progress: activity::Progress,
 }
 
 #[derive(Serialize)]
 struct Dashboard {
+    inventory: i64,
     runs: Vec<Run>,
     revision: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -512,6 +521,8 @@ struct Dashboard {
 }
 
 fn dashboard(c: &Connection, known: &str) -> Result<Dashboard> {
+    // Read this first, so the page can never miss a later save.
+    let inventory = INVENTORY.load(Ordering::Acquire);
     let runs = runs(c, 0)?;
     let _guard = CONFIG.read().unwrap();
     let settings = settings::load()?;
@@ -519,6 +530,7 @@ fn dashboard(c: &Connection, known: &str) -> Result<Dashboard> {
     let revision = browse::fingerprint((&settings, &channels)).to_string();
     let changed = known != revision;
     Ok(Dashboard {
+        inventory,
         runs,
         revision,
         settings: changed.then_some(settings),
@@ -602,6 +614,7 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
             queue: schedule::backlog(),
             busy: *BUSY.lock().unwrap(),
             last: LAST_RUN.load(Ordering::Relaxed),
+            inventory: INVENTORY.load(Ordering::Acquire),
             progress: activity::progress(),
         })?),
         ("GET", "/api/runs") => Ok(serde_json::to_string(&runs(
@@ -661,6 +674,7 @@ fn main() -> Result<()> {
         c.query_row("SELECT coalesce(max(id),0) FROM runs", [], |r| r.get(0))?,
         Ordering::Relaxed,
     );
+    INVENTORY.store(inventory(&c)?, Ordering::Release);
     drop(c);
     thread::spawn(schedule::worker);
     let queue = || {

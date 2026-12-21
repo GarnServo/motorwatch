@@ -346,6 +346,50 @@ async function verify(dark,measure,reduced,fallback){
  check($('#subtitle').textContent.includes('Last search'),'publish completed run marker')
  check($('#job').textContent.includes('complete'),'publish completion notification')
  dismissToast()
+ {
+  // Rows saved by a running search appear without a page reload.
+  let health={busy:true,last:2,inventory:7,progress:'bmw i8',done:1,total:4},browses=0
+  let price
+  window.fetch=async(url,options)=>{
+   if(url.startsWith('/api/dashboard'))return Response.json({inventory:7,runs:[{id:2,job:'scraper',result:'running',started:'2025-04-01'}],settings:config,channels:{},revision:'1'})
+   if(url==='/api/health')return Response.json(health)
+   const response=await fetchDashboard(url,options)
+   if(url!=='/api/browse')return response
+   browses++
+   const data=await response.json()
+   const first=data.rows.find(c=>c.listing_id==='1')
+   if(price&&first)Object.assign(first,{price,revision:'saved'})
+   return Response.json(data)
+  }
+  await refresh()
+  browses=0
+  await poll()
+  check(browses===0,'unchanged inventory keeps rows')
+  const bar=$('#job progress')
+  check(!bar.hidden&&bar.max===4&&bar.value===1,'search progress')
+  price=9999
+  health.inventory=8
+  dialog.showModal()
+  await poll()
+  check(browses===0,'postpone rows under a dialog')
+  dialog.close()
+  $('#results [data-act="save:1"]').focus()
+  const kept=$('#results tr[data-id="2"]')
+  await poll()
+  check(browses===1&&$('#results tr[data-id="1"] .cost b').textContent==='$9,999','show rows saved mid-search')
+  check($('#results tr[data-id="2"]')===kept,'keep unchanged rows')
+  check(document.activeElement===$('#results [data-act="save:1"]'),'keep focus on a replaced row')
+  await poll()
+  check(browses===1,'refresh once per save')
+  window.fetch=async(url,options)=>url.startsWith('/api/dashboard')
+   ?Response.json({runs:[{id:2,job:'scraper',result:'Incomplete: 4 listings seen',started:'2025-04-01'}]}):fetchDashboard(url,options)
+  await refresh()
+  check($('#job').textContent.includes('Search incomplete')&&$('#subtitle').textContent.includes('Search incomplete'),'incomplete search')
+  dismissToast()
+  clearTimeout(timer)
+  window.fetch=fetchDashboard
+  await refresh()
+ }
  let releaseOlder
  window.fetch=()=>new Promise(resolve=>releaseOlder=resolve)
  const older=loadDeals()

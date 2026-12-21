@@ -219,7 +219,7 @@ const marketPeek=(()=>{
  document.addEventListener('keydown',e=>{if(active&&e.key==='Escape')hide()})
  window.addEventListener('scroll',hide,{passive:true})
  window.addEventListener('resize',hide)
- return {bind,hide,reset}
+ return {bind,hide,reset,visible:()=>!pop.hidden}
 })()
 function market(markets,order){
  const summary=$('#summary')
