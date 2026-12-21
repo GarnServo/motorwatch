@@ -316,6 +316,12 @@ async function verify(dark,measure,reduced,fallback){
  $('#notice button').click()
  await refresh()
  check(!$('#notice').textContent&&$('tbody'),'retry')
+ for(const [message,cleared] of [['Request timed out',true],['Failed to fetch',true],['Request timed out. It may have completed.',false],['Invalid search',false]]){
+  error(Error(message))
+  await receive({busy:false,last:runs[0]?.id||0,inventory},true)
+  check(!$('#notice').textContent===cleared,'recovery notice: '+message)
+ }
+ $('#notice').textContent=''
  // Successful and failed requests must release their deadline immediately.
  const schedule=window.setTimeout,cancel=window.clearTimeout,deadlines=new Set()
  window.setTimeout=(fn,ms,...args)=>{
@@ -603,6 +609,38 @@ async function verify(dark,measure,reduced,fallback){
  await settle()
  check(peek.querySelector('strong').textContent==='Car 119','market previous listing')
  check(dock()===keyboardDock,'fixed keyboard navigation controls')
+ const marketList=$('#summary'),fillers=[300,3000].map(width=>{
+  const filler=document.createElement('div')
+  filler.style.flex='0 0 '+width+'px'
+  return filler
+ })
+ marketList.prepend(fillers[0])
+ marketList.append(fillers[1])
+ marketList.style.scrollSnapType='none'
+ const scrollList=async left=>{
+  marketList.scrollLeft=left
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+ }
+ keyPoint('Escape')
+ track.focus()
+ keyPoint('End')
+ await settle()
+ const gap=()=>Math.round(track.getBoundingClientRect().left-peek.getBoundingClientRect().left)
+ const attached=gap()
+ await scrollList(8)
+ check(!peek.hidden&&gap()===attached,'preview follows a focused chart')
+ await scrollList(1000)
+ check(peek.hidden,'preview closes when its chart scrolls away')
+ await scrollList(0)
+ track.blur()
+ keyPoint('End')
+ await settle()
+ check(!peek.hidden,'preview reopens')
+ await scrollList(8)
+ check(peek.hidden,'preview closes when an unfocused chart moves')
+ await scrollList(0)
+ for(const filler of fillers)filler.remove()
+ marketList.style.scrollSnapType=''
  keyPoint('Escape')
  check(peek.hidden,'market escape')
  const bounds=track.getBoundingClientRect()

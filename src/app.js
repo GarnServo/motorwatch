@@ -119,12 +119,19 @@ async function receive(state,leading=false){
  })()
  return handling
 }
+// A read that failed may have left old data on screen. A write that timed out
+// keeps its warning, because it may have completed.
+async function recover(){
+ if(appState.config&&/Cannot reach|Request timed out(?!\.)/.test($('#notice').textContent))await refresh()
+}
+// Updates arrive only when something changes, so a failed read needs its own retry.
+setInterval(()=>{if(!document.hidden)recover().catch(error)},5000)
 async function apply(state,leading){
  const finished=appState.busy&&!state.busy
  if(state.busy!==appState.busy||state.last!==(appState.runs[0]?.id||0))await refreshJobs()
  else if(state.busy)await progress(state)
  else if($('#health').className==='off')status()
- if($('#notice').textContent.includes('Cannot reach'))$('#notice').textContent=''
+ await recover()
  await showSaved(state.inventory)
  if(finished&&leading)await announce()
 }
