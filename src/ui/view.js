@@ -22,7 +22,7 @@ const dateOptions={day:'numeric',month:'short',year:'numeric'}
 const dateNZ=new Intl.DateTimeFormat('en-NZ',dateOptions)
 const dateTimeNZ=new Intl.DateTimeFormat('en-NZ',{...dateOptions,hour:'2-digit',minute:'2-digit'})
 const num=n=>n==null?'—':numbersNZ.format(n)
-const money=n=>n?'$'+num(n):'—'
+const money=n=>n?'$'+num(Math.round(n)):'—'
 function date(v,time=false,markup=false){
  if(!v)return '—'
  const value=new Date(v)
@@ -33,7 +33,7 @@ function date(v,time=false,markup=false){
 const timestamp=(value,time)=>date(value,time,true)
 const paths={
  ai:'M4 7h6v10H4zM10 10h5m-5 4h5m0-9v14m0-7h6',
- listings:'M3 6h18M3 12h18M3 18h18',
+ listings:'M3 6h18M3 12h18M3 18h18',watches:'M2 12q10-14 20 0-10 14-20 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
  saved:'M6 3h12v18l-6-4-6 4z',
  alerts:'M18 9a6 6 0 1 0-12 0q0 6-3 8h18q-3-2-3-8M10 20q2 3 4 0',
  searches:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
@@ -47,7 +47,7 @@ const paths={
  mail:'M3 5h18v14H3zM3 6l9 7 9-7',open:'M6 18 19 5M7 5h12v12'
 }
 const icon=k=>`<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="${paths[k]}"/></svg>`
-const pages={listings:'Listings',alerts:'Deal alerts',searches:'Searches',activity:'Activity',settings:'Schedule',channels:'Notifications',ai:'AI integration'}
+const pages={listings:'Vehicles',watches:'Watches',activity:'Activity',settings:'Settings'}
 const btn=(id,text,i='',cls='')=>`<button type="button" class="${cls}" data-act="${id}">${i?icon(i):''}${text}</button>`
 const content=$('#content'),dialog=$('dialog')
 
@@ -63,16 +63,22 @@ const mark=id=>`<button class="icon ${saved.has(id)?'on':''}" aria-label="Save l
 
 function listingFocus(index,selector){
  const rows=document.querySelectorAll('#results tbody tr')
- return rows[Math.min(index,rows.length-1)]?.querySelector(selector)||$('#statusFilter')||$('h1')
+ return rows[Math.min(index,rows.length-1)]?.querySelector(selector)||$('.tabs [aria-current]')||$('h1')
 }
 
 function error(e){
- if(dialog.open){$('.error').textContent=e.message;$('.error').scrollIntoView({block:'nearest'});return}
+ if(dialog.open){$('dialog .error').textContent=e.message;$('dialog .error').scrollIntoView({block:'nearest'});return}
  $('#notice').innerHTML='<span>'+esc(e.message==='Failed to fetch'?'Cannot reach Motorwatch. Check the local service.':e.message)+'</span>'+btn('retry','Reload data')
  if(!appState.config){content.textContent='';$('#health').textContent='Disconnected'}
 }
 
 const clock=s=>[s?.hour??18,s?.minute??0].map(n=>String(n).padStart(2,'0')).join(':')
+const relative=new Intl.RelativeTimeFormat('en-NZ',{numeric:'auto',style:'short'})
+function ago(value){
+ const seconds=(new Date(value)-Date.now())/1000
+ const [unit,size]=[['day',86400],['hour',3600],['minute',60]].find(([,n])=>Math.abs(seconds)>=n)||['minute',60]
+ return relative.format(Math.round(seconds/size),unit)
+}
 
 const empty=t=>'<div class="empty">'+t+'</div>'
 
@@ -81,7 +87,10 @@ function inMarket(c){
 }
 
 const modelKey=c=>c.marketKey??=([c.make,c.model].map(s=>(s||'').toUpperCase()).join(' ').trim()||'Unknown model')
-const modelLabel=c=>modelKey(c).replace(/^BMW I(\d)/,'BMW i$1').replace(/^MAZDA /,'Mazda ')
+// Market names are stored in capitals. Codes such as BMW, GT-R and MX-5 stay so.
+const shortNames=new Set(['KIA','RAM','FIT','KEI','ACE','VAN','BEE','AIR','ONE'])
+const readable=part=>/\d/.test(part)||part==='CFMOTO'||(part.length<4&&!shortNames.has(part))?part:part.charAt(0)+part.slice(1).toLowerCase()
+const modelLabel=c=>modelKey(c).replace(/^BMW I(\d)/,'BMW i$1').split(' ').map(word=>/[a-z]/.test(word)?word:word.split('-').map(readable).join('-')).join(' ')
 export const photoURL=(file,large)=>`https://trademe.tmcdn.co.nz/photoserver/${large?'1024sq':'352x264c'}/${file}`
 function photo(c,large=false,first=false){
  return /^\d+\.jpg$/.test(c.photo)?`<img class="${large?'hero':'thumb'}" alt="${large?esc(c.title):''}" loading="${large||first?'eager':'lazy'}" decoding="async" ${large?'':'width="352" height="264"'} referrerpolicy="no-referrer" src="${photoURL(c.photo,large)}">`:''
@@ -101,7 +110,7 @@ function comparison(c){
 
 const submit=text=>'<button class="primary">'+text+'</button>'
 function field(label,key,value='',type='number',attr=''){
- return `<label>${label}<input type="${type}" name="${key}" value="${esc(value)}" ${type==='number'?'min="0"':''} ${attr}></label>`
+ return `<label>${label}<input type="${type}" name="${key}" value="${esc(value)}" ${type==='number'&&!attr.includes('min=')?'min="0"':''} ${attr}></label>`
 }
 
 function historyLinks(c){
@@ -110,4 +119,4 @@ function historyLinks(c){
  return '<div class="history"><h3>Likely relistings</h3><p>Matched by photo or similar mileage and price. Identity is estimated.</p>'+related.map(r=>btn('car:'+esc(r.listing_id),esc('#'+r.listing_id)+' · '+money(r.price)+' · '+timestamp(r.date_scraped))).join('')+'</div>'
 }
 
-export { $, btn, clock, comparison, content, dialog, empty, error, esc, field, historyLinks, icon, listingFocus, mark, modelLabel, money, num, numericOrder, pages, persist, photo, submit, timestamp }
+export { $, ago, btn, clock, comparison, content, dialog, empty, error, esc, field, historyLinks, icon, listingFocus, mark, modelLabel, money, num, numericOrder, pages, persist, photo, submit, timestamp }

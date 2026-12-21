@@ -1,48 +1,83 @@
-import { $, btn, comparison, content, error, esc, icon, mark, money, num, placeBefore, setText, persist, photo, submit, timestamp } from './view.js'
-import { describe, loadOptions, readAttributes, vehicleFields } from './filters.js'
-import { appState, listingState, pageSizes, saved, browseQuery, cancelBrowse, changeQuery } from './state.js'
-import { applyBadges } from './alerts.js'
+import { $, btn, comparison, content, error, esc, icon, mark, modelLabel, money, num, placeBefore, setText, persist, photo, submit, timestamp } from './view.js'
+import { describe, loadOptions, readAttributes, specText, vehicleFields } from './filters.js'
+import { address, alertState, appState, listingState, pageSizes, saved, browseQuery, cancelBrowse, changeQuery } from './state.js'
+import { applyBadges, review, reviewPager, syncAlertCount } from './alerts.js'
 import { api } from './api.js'
 import { market, marketPeek } from './markets.js'
 import { openSheet } from './dialogs.js'
 
 function listingSubtitle(last){
  if(!last)return 'Trade Me Motors · Prices in NZD'
- return (last.result.startsWith('Error')?'Search failed · ':last.result.startsWith('Incomplete')?'Search incomplete · ':last.result==='running'?'Searching · ':'Last search · ')+timestamp(last.started,true)
+ return (last.result.startsWith('Error')?'Last check failed · ':last.result.startsWith('Incomplete')?'Last check incomplete · ':last.result==='running'?'Checking now · started ':'Last checked · ')+timestamp(last.started,true)
 }
 
 const vehicleTypes={'':'All vehicles',car:'Cars',motorcycle:'Motorcycles'}
 const lamsLabels={yes:'LAMS approved',no:'Not LAMS approved',unknown:'LAMS unknown'}
 const ranges=[['engine_size','cc'],['engine_hours','hours']]
-function describeBike(b){
- return [b.style,lamsLabels[b.lams],...ranges.map(([key,unit])=>{
+const sections={all:'All',deals:'Deals',saved:'Saved'}
+
+// Every active filter, with the change that removes it.
+function activeFilters(){
+ const s=listingState,chips=[]
+ const add=(label,patch)=>chips.push({label,patch})
+ if(s.selectedModel)add(s.modelNames.get(s.selectedModel)||modelLabel({marketKey:s.selectedModel}),{selectedModel:''})
+ if(s.selectedLocation)add(s.selectedLocation,{selectedLocation:''})
+ if(s.low||s.high)add(!s.high?'From '+money(s.low):!s.low?'Up to '+money(s.high):money(s.low)+' to '+money(s.high),{low:'',high:''})
+ for(const [key,value] of Object.entries(s.specFilter)){
+  const {[key]:_,...specFilter}=s.specFilter
+  add(specText(key,value),{specFilter})
+ }
+ const without=(...keys)=>({bikeFilters:Object.fromEntries(Object.entries(s.bikeFilters).filter(([k])=>!keys.includes(k)))})
+ const b=s.bikeFilters
+ if(b.style)add(b.style,without('style'))
+ if(b.lams)add(lamsLabels[b.lams]||b.lams,without('lams'))
+ for(const [key,unit] of ranges){
   const lo=b[key+'_min'],hi=b[key+'_max']
-  if(lo==null&&hi==null)return ''
-  return (lo==null?'Up to '+hi:hi==null?'From '+lo:lo+'–'+hi)+' '+unit
- })].filter(Boolean).join(' · ')
+  if(lo!=null||hi!=null)add((lo==null?'Up to '+hi:hi==null?'From '+lo:lo+' to '+hi)+' '+unit,without(key+'_min',key+'_max'))
+ }
+ if(s.includeOutside)add('Including vehicles outside your watches',{includeOutside:false})
+ return chips
+}
+// Watches that ask for details, such as a manual gearbox, narrow the default list.
+const detailedWatches=()=>appState.config.watches.filter(w=>Object.keys(w.filter?.attributes||{}).length)
+
+function chips(){
+ const filters=activeFilters(),box=$('#chips')
+ const detailed=!listingState.includeOutside&&listingState.section!=='saved'?detailedWatches():[]
+ const markup=filters.map((f,i)=>`<button type="button" class="chip" data-chip="${i}" aria-label="Remove filter ${esc(f.label)}">${esc(f.label)}${icon('close')}</button>`).join('')+
+  (filters.length>1?'<button type="button" class="chip clear" data-chip="all">Clear all</button>':'')+
+  (detailed.length?`<button type="button" class="chip" data-chip="outside" title="${esc(detailed.map(w=>w.name+': '+describe(w.filter.attributes)).join('\n'))}" aria-label="Also show vehicles without the details your watches ask for">Only details from your watches${icon('close')}</button>`:'')
+ if(box.markup!==markup){
+  box.markup=markup
+  box.innerHTML=markup
+ }
+ box.onclick=e=>{
+  const key=e.target.closest('[data-chip]')?.dataset.chip
+  if(!key)return
+  changeQuery(key==='outside'?{includeOutside:true}:key==='all'?Object.assign({},...filters.map(f=>f.patch),{specFilter:{},bikeFilters:{}}):filters[key].patch)
+  list()
+  ;(box.querySelector('button')||$('.listing-tools [data-act="filter"]')).focus()
+ }
+ return filters.length
 }
 
 function list(){
- const specText=[describeBike(listingState.bikeFilters),describe(listingState.specFilter)].filter(Boolean).join(' · ')
- const savedSpecs=appState.config.searches.filter_sets.filter(f=>Object.keys(f.attributes||{}).length).map(f=>f.name+' · '+describe(f.attributes))
- const constrained=savedSpecs.length>0
- const scope=[specText,constrained?(listingState.includeOutside?'Including vehicles outside searches':savedSpecs.join(' / ')):''].filter(Boolean).join(' · ')
- const n=[listingState.selectedModel,listingState.selectedLocation,listingState.low||listingState.high,listingState.includeOutside,...Object.keys(listingState.specFilter),...Object.keys(listingState.bikeFilters)].filter(Boolean).length
  if(!$('#results')){
   const keys=[['delta','vs median'],['year','Year'],['price','Price'],['kilometres','Odometer'],['date_scraped','First seen']]
-  content.innerHTML=`<div class="vehicle-types" role="group" aria-label="Vehicle type">${Object.entries(vehicleTypes).map(([key,label])=>`<button type="button" data-type="${key}" aria-pressed="${listingState.vehicleType===key}">${label}<span></span></button>`).join('')}</div>
-  <div id="listing-scope"></div><div id="summary"></div><div class="list-panel">
+  content.innerHTML=`<div class="view-bar"><div class="tabs" role="group" aria-label="Show">${Object.entries(sections).map(([key,label])=>`<a data-section="${key}">${label}</a>`).join('')}</div>
+  <div class="vehicle-types" role="group" aria-label="Vehicle type">${Object.entries(vehicleTypes).map(([key,label])=>`<button type="button" data-type="${key}">${label}<span></span></button>`).join('')}</div></div>
+  <div id="deals" class="list-panel" hidden></div>
+  <div id="summary" role="region" aria-label="Market prices by model"></div><div class="list-panel" id="listing-panel">
   <div class="listing-tools">
   <select id="statusFilter" aria-label="Listing status"></select>
   <label class="search">${icon('searches')}<input type="search" aria-label="Search vehicles" placeholder="Search vehicles" value="${esc(listingState.q)}"></label>
-  ${btn('filter',n?'Filters · '+n:'Filters','settings')}
-  <label class="mobile-sort">Sort<select id="sort" aria-label="Sort listings">${keys.flatMap(([k,v])=>[1,-1].map(d=>`<option value="${k}:${d}" ${listingState.sort===k&&listingState.dir===d?'selected':''}>${v} ${d===1?'↑':'↓'}</option>`)).join('')}</select></label>
-  </div><div id="results"></div></div>`
+  ${btn('filter','Filters','settings')}
+  <label class="mobile-sort">Sort<select id="sort" aria-label="Sort listings">${keys.flatMap(([k,v])=>[1,-1].map(d=>`<option value="${k}:${d}">${v} ${d===1?'↑':'↓'}</option>`)).join('')}</select></label>
+  </div><div id="chips"></div><div id="results"></div></div>`
   $('.vehicle-types').onclick=e=>{
    const button=e.target.closest('[data-type]')
    if(!button||button.getAttribute('aria-pressed')==='true')return
-   const vehicleType=button.dataset.type
-   changeQuery({vehicleType,selectedModel:'',specFilter:{},bikeFilters:{}})
+   changeQuery({vehicleType:button.dataset.type,selectedModel:'',specFilter:{},bikeFilters:{}})
    list()
   }
   $('#statusFilter').onchange=e=>{changeQuery({tab:e.target.value});results()}
@@ -53,20 +88,42 @@ function list(){
   }
   $('#sort').onchange=e=>{const [k,d]=e.target.value.split(':');changeQuery({sort:k,dir:+d});results()}
  }
+ const {section}=listingState
+ content.dataset.section=section
+ for(const link of document.querySelectorAll('.tabs a')){
+  link.href=address({section:link.dataset.section,page:0})
+  if(link.dataset.section===section)link.setAttribute('aria-current','page')
+  else link.removeAttribute('aria-current')
+ }
  for(const button of document.querySelectorAll('.vehicle-types button')){
   const pressed=String(button.dataset.type===listingState.vehicleType)
   if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed)
  }
- const filter=$('.listing-tools [data-act="filter"]')
- setText(filter.lastChild,n?'Filters · '+n:'Filters')
- const scopePanel=$('#listing-scope')
- if(scopePanel.scope!==scope){
-  scopePanel.scope=scope
-  scopePanel.innerHTML=scope?'<div class="scope line"><span>'+esc(scope)+'</span>'+btn('filter','Adjust')+'</div>':''
- }
+ syncAlertCount()
+ $('#deals').hidden=section!=='deals'
+ $('.vehicle-types').hidden=$('#summary').hidden=$('#listing-panel').hidden=section==='deals'
+ if(section==='deals')return dealList()
+ const n=chips()
+ setText($('.listing-tools [data-act="filter"]').lastChild,n?'Filters · '+n:'Filters')
  const input=$('.search input')
  if(input.value!==listingState.q)input.value=listingState.q
  return results()
+}
+
+function dealList(){
+ cancelBrowse()
+ const {deals,reviewReady}=alertState,box=$('#deals')
+ $('#subtitle').textContent='Vehicles that match your watches.'
+ if(!reviewReady){
+  if(!box.childElementCount)box.innerHTML='<p class="empty" role="status">Loading deals…</p>'
+  return
+ }
+ const silent=deals.total&&!Object.values(appState.channels).some(c=>c.enabled)
+ box.innerHTML=(silent?'<p class="hint">These are only shown here. <a href="/settings">Set up notifications</a> to get them by email or Discord.</p>':'')+
+  (deals.items.map(review).join('')||(appState.config.watches.some(w=>w.alert?.mode)
+   ?'<div class="empty"><h2>No deals right now</h2><p>Matches from the last few days appear here as your watches find them.</p><a class="btn" href="/watches">Review your watches</a></div>'
+   :'<div class="empty"><h2>No watch is looking for deals</h2><p>Choose when a watch should tell you about a vehicle.</p><a class="btn" href="/watches">Open watches</a></div>'))+
+  (deals.total>50?reviewPager():'')
 }
 
 function row(c,first){
@@ -90,6 +147,7 @@ async function results(){
  const controller=listingState.request=new AbortController()
  // One chart tree per vehicle type. Revalidate its revision before reattaching.
  const current=$('#summary'),type=listingState.vehicleType
+ for(const link of document.querySelectorAll('.tabs a'))link.href=address({section:link.dataset.section,page:0})
  const query=browseQuery()
  const marketScope=JSON.stringify(query.scope)
  if(current.marketScope!==marketScope){
@@ -122,13 +180,15 @@ async function results(){
  listingState.listingTotal=total
  const filter=$('#statusFilter')
  if(!filter.options.length){
-  for(const key of ['Active','Expired','All','Saved'])filter.add(new Option(key,key))
+  for(const key of ['Active','Expired','All'])filter.add(new Option(key,key))
  }
  for(const option of filter.options){
   const label=option.value+' · '+groups[option.value]
   if(option.text!==label)option.text=label
  }
  filter.value=listingState.tab
+ const savedTab=$('.tabs [data-section=saved]')
+ savedTab.innerHTML='Saved'+(groups.Saved?' <b>'+groups.Saved+'</b>':'')
  $('#sort').value=listingState.sort+':'+listingState.dir
  if(target!==current){
   current.removeAttribute('id')
@@ -147,11 +207,11 @@ async function results(){
  listingState.page=Math.max(0,Math.min(listingState.page,count-1))
  const start=listingState.page*listingState.size
  const numbers=[...new Set([0,listingState.page-1,listingState.page,listingState.page+1,count-1])].filter(i=>i>=0&&i<count)
- setText($('#count'),total+' '+listingState.tab.toLowerCase()+' listings'+(count?', page '+(listingState.page+1)+' of '+count:''))
+ setText($('#count'),total+' '+query.tab.toLowerCase()+' listings'+(count?', page '+(listingState.page+1)+' of '+count:''))
  const output=$('#results')
  if(!rows.length){
-  const fresh=data.empty,unmarked=listingState.tab==='Saved'&&!saved.size
-  output.innerHTML='<div class="empty">'+(unmarked?'<h2>No saved vehicles</h2><p>Use the bookmark beside a vehicle to save it here.</p><button data-act="tab:Active">Browse listings</button>':fresh?'<h2>No listings yet</h2><p>Set up a search, then run it to see vehicles here.</p><a class="btn" href="#searches">Manage searches</a>':'<h2>No matching listings</h2><p>Try another model, price range or listing status.</p>'+btn('reset','Show all listings'))+'</div>'
+  const fresh=data.empty,unmarked=listingState.section==='saved'&&!saved.size
+  output.innerHTML='<div class="empty">'+(unmarked?'<h2>No saved vehicles</h2><p>Use the bookmark beside a vehicle to save it here.</p><a class="btn" href="/">Browse vehicles</a>':fresh?'<h2>No vehicles yet</h2><p>Tell Motorwatch what to look for, and it will collect matching vehicles from Trade Me.</p><a class="btn primary" href="/watches/new">Create your first watch</a>':'<h2>No matching vehicles</h2><p>Remove a filter or try another listing status.</p>'+btn('reset','Show all vehicles'))+'</div>'
   return applyBadges()
  }
  function heading(cls,key,label,secondary,caption){
@@ -173,6 +233,8 @@ async function results(){
  updateRows(body,rows)
  if(focused&&!body.contains(document.activeElement))body.querySelector('[data-act="'+focused+'"]')?.focus({preventScroll:true})
  updatePager(output.querySelector('.pager'),start,total,count,numbers)
+ // The market names arrive with the rows, after an opened link names a model.
+ if(markets&&listingState.selectedModel)chips()
  await applyBadges()
 }
 // A listing can keep its ID across price, detail and eligibility changes.
@@ -255,11 +317,10 @@ async function listingFilters(){
  const top=Math.max(options.top,+listingState.low,+listingState.high)
  const step=top<=50000?100:top<=250000?500:1000
  const last=Math.ceil(top/(step*10))*step*10+step
- const outside=appState.config.searches.filter_sets.some(f=>Object.keys(f.attributes||{}).length)
+ const outside=detailedWatches().length>0
  const {models,locations}=options
  const bikes=new Set(options.motorcycle_models)
  openSheet('Listing filters',`<div class="grid">
- <label class="wide">Vehicle type<select name="vehicle_type">${Object.entries(vehicleTypes).map(([v,label])=>`<option value="${v}" ${v===listingState.vehicleType?'selected':''}>${label}</option>`).join('')}</select></label>
  <label>Model<select name="model"><option value="">All models</option>${[...models].sort().map(([v,label])=>`<option value="${esc(v)}" ${v===listingState.selectedModel?'selected':''}>${esc(label)}</option>`).join('')}</select></label>
  <label>Location<select name="location"><option value="">All locations</option>${locations.map(v=>`<option ${v===listingState.selectedLocation?'selected':''}>${esc(v)}</option>`).join('')}</select></label>
  ${bikeFields(options.styles||[])}</div>
@@ -272,34 +333,27 @@ async function listingFilters(){
  <input type="range" min="0" max="${last}" step="${step}" id="floor" value="${+listingState.low}">
  <input type="range" min="0" max="${last}" step="${step}" id="ceiling" value="${+listingState.high||last}">
  </div><div class="scale"><small>$0</small><small>Unlimited</small></div></fieldset>
- <details class="preferences filter-section" ${Object.keys(listingState.specFilter).length||listingState.includeOutside?'open':''}><summary>Vehicle specifications</summary>
- <p>Specifications also filter market medians. Vehicles missing a required detail are excluded.</p>
+ <details class="preferences filter-section" ${Object.keys(listingState.specFilter).length||listingState.includeOutside?'open':''}><summary>Vehicle details</summary>
+ <p>These also apply to the market medians. Vehicles that do not list a chosen detail are left out.</p>
  <fieldset class="grid spec-form car-specs">${vehicleFields(listingState.specFilter,true)}</fieldset>
- ${outside?`<label class="line scope"><input type="checkbox" name="outside" ${listingState.includeOutside?'checked':''}> Include vehicles outside my saved specifications</label>`:''}</details>`,
+ ${outside?`<label class="line scope"><input type="checkbox" name="outside" ${listingState.includeOutside?'checked':''}> Include vehicles without the details my watches ask for</label>`:''}</details>`,
  btn('clear','Reset filters')+submit('Apply filters'),fd=>{
  changeQuery({
-  vehicleType:fd.get('vehicle_type'),selectedModel:fd.get('model'),selectedLocation:fd.get('location'),
+  selectedModel:fd.get('model'),selectedLocation:fd.get('location'),
   specFilter:readAttributes(fd),bikeFilters:readBikeFilters(fd),includeOutside:fd.has('outside'),
   low:+floor.value||'',high:+ceiling.value===last?'':+ceiling.value
  })
  list()
  })
- const type=$('dialog select[name=vehicle_type]'),model=$('dialog select[name=model]')
- function filterModels(){
-  const bike=type.value==='motorcycle'
-  for(const [selector,disabled] of [['.bike-specs',!bike],['.car-specs',bike]]){
-   const group=$('dialog '+selector)
-   group.hidden=group.disabled=disabled
-  }
-  $('dialog details').hidden=bike&&!outside
-  for(const option of model.options){
-   const excluded=!!(type.value&&option.value&&bikes.has(option.value)!==(type.value==='motorcycle'))
-   option.hidden=option.disabled=excluded
-   if(excluded&&option.selected)model.value=''
-  }
+ const type=listingState.vehicleType,bike=type==='motorcycle'
+ for(const [selector,disabled] of [['.bike-specs',!bike],['.car-specs',bike]]){
+  const group=$('dialog '+selector)
+  group.hidden=group.disabled=disabled
  }
- type.onchange=filterModels
- filterModels()
+ $('dialog details').hidden=bike&&!outside
+ for(const option of $('dialog select[name=model]').options){
+  option.hidden=option.disabled=!!(type&&option.value&&bikes.has(option.value)!==bike)
+ }
  const floor=$('#floor'),ceiling=$('#ceiling'),sliders=$('.sliders')
  function paint(handle){
   if(handle===floor)floor.value=Math.min(+floor.value,+ceiling.value-step)

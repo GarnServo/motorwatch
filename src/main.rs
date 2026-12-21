@@ -9,6 +9,7 @@ mod alert;
 mod browse;
 mod deals;
 mod email;
+mod events;
 mod filters;
 mod mcp;
 mod mcp_access;
@@ -17,6 +18,7 @@ mod schedule;
 mod scrape;
 mod settings;
 mod vehicle;
+mod watch;
 
 fn path(name: &str) -> PathBuf {
     PathBuf::from(env::var("DATA_DIR").unwrap_or("data".into())).join(name)
@@ -109,6 +111,9 @@ struct Filter {
     engine_size_min: Option<u32>,
     engine_size_max: Option<u32>,
     lams_approved: Option<bool>,
+    // The watch this came from. Results and sent history are filed under it.
+    #[serde(skip)]
+    id: String,
     name: String,
     attributes: filters::Attributes,
     make: Option<String>,
@@ -127,6 +132,13 @@ struct Filter {
     min_comps: Option<usize>,
 }
 impl Filter {
+    fn key(&self) -> &str {
+        if self.id.is_empty() {
+            &self.name
+        } else {
+            &self.id
+        }
+    }
     fn motorcycle(&self) -> bool {
         self.vehicle_type == VehicleType::Motorcycle
     }
@@ -240,6 +252,7 @@ fn init(c: &Connection) -> Result<()> {
     INSERT OR IGNORE INTO cache_revisions VALUES(1,0,0);",
     )?;
     vehicle::init(c)?;
+    watch::init(c)?;
     // Complete searches cover raw slugs. Canonical market aliases must never
     // broaden expiry to a nearby model or trim.
     c.execute_batch("CREATE INDEX IF NOT EXISTS active_search_scope ON listings(make COLLATE NOCASE,model COLLATE NOCASE,vehicle_type) WHERE expired_at IS NULL")?;
@@ -288,26 +301,29 @@ impl JobKind {
     fn progress(self) -> &'static str {
         match self {
             Self::Scraper => "Starting Chromium…",
-            Self::Mailer => "Checking alert rules…",
+            Self::Mailer => "Checking for deals…",
             Self::Test(_) => "Sending test notification…",
         }
     }
 }
 
-fn run(job: JobKind, names: &[String]) -> Result<String> {
+// An empty list means every watch.
+fn run(job: JobKind, ids: &[String]) -> Result<String> {
     match job {
         JobKind::Scraper => {
-            let cfg = {
+            let book = {
                 let _guard = CONFIG.read().unwrap();
-                config(settings::file("searches")?)?
+                watch::book()?
             };
-            let mut filters: Vec<Filter> = serde_json::from_value(cfg["filter_sets"].clone())
-                .context("Check filter configuration")?;
-            filters.retain(|f| names.is_empty() || names.contains(&f.name));
-            ensure!(!filters.is_empty(), "No matching filters configured");
-            scrape::collect(&mut db()?, filters, cfg["max_pages"].as_u64().unwrap_or(10))
+            let mut filters: Vec<Filter> = book.watches.iter().map(|w| w.search()).collect();
+            filters.retain(|f| ids.is_empty() || ids.contains(&f.id));
+            ensure!(!filters.is_empty(), "No watches to check");
+            let result = scrape::collect(&mut db()?, filters, book.max_pages);
+            // Which watch found a vehicle also decides its alerts.
+            browse::EPOCH.fetch_add(1, Ordering::Release);
+            result
         }
-        JobKind::Mailer => deals::notify(&db()?, names),
+        JobKind::Mailer => deals::notify(&db()?, ids),
         JobKind::Test(channel) => notify::test(channel.label()),
     }
 }
@@ -469,11 +485,15 @@ struct Run {
     finished: Option<String>,
     result: Option<String>,
     slot: Option<String>,
+    // What each watch found, as recorded when the run ended.
+    searches: V,
 }
 
 fn runs(c: &Connection, offset: u32) -> Result<Vec<Run>> {
     let mut stmt = c.prepare_cached(
-        "SELECT id,job,started,result,slot,finished FROM runs ORDER BY id DESC LIMIT 20 OFFSET ?",
+        "SELECT id,job,started,result,slot,finished,
+         CASE WHEN json_valid(timings) THEN json_extract(timings,'$.searches') END
+         FROM runs ORDER BY id DESC LIMIT 20 OFFSET ?",
     )?;
     let rows = stmt.query_map([offset], |row| {
         Ok(Run {
@@ -483,6 +503,10 @@ fn runs(c: &Connection, offset: u32) -> Result<Vec<Run>> {
             result: row.get(3)?,
             slot: row.get(4)?,
             finished: row.get(5)?,
+            searches: row
+                .get::<_, Option<String>>(6)?
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or(V::Null),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -492,27 +516,29 @@ fn runs(c: &Connection, offset: u32) -> Result<Vec<Run>> {
 fn run_history_keeps_order_page_size_and_wire_fields() -> Result<()> {
     let c = Connection::open_in_memory()?;
     c.execute_batch(
-        "CREATE TABLE runs(id INTEGER PRIMARY KEY, job TEXT, started TEXT, result TEXT, slot TEXT, finished TEXT);",
+        "CREATE TABLE runs(id INTEGER PRIMARY KEY, job TEXT, started TEXT, result TEXT, slot TEXT, finished TEXT, timings TEXT);",
     )?;
     for id in 1..=22 {
         c.execute(
-            "INSERT INTO runs VALUES(?, 'scraper', '2026-01-01', 'done', NULL, NULL)",
+            r#"INSERT INTO runs VALUES(?, 'scraper', '2026-01-01', 'done', NULL, NULL, '{"searches":[{"name":"i8"}]}')"#,
             [id],
         )?;
     }
     let history = runs(&c, 1)?;
     assert_eq!(history.len(), 20);
     assert_eq!(history[0].id, 21);
+    assert_eq!(history[0].searches[0]["name"], "i8");
     assert_eq!(history[19].id, 2);
     assert_eq!(
         serde_json::to_value(&history[0])?,
         json!({
-            "id":21,"job":"scraper","started":"2026-01-01","result":"done","slot":null,"finished":null
+            "id":21,"job":"scraper","started":"2026-01-01","result":"done","slot":null,"searches":[{"name":"i8"}],"finished":null
         })
     );
     let unchanged = Dashboard {
         inventory: 5,
         runs: history,
+        checks: vec![],
         revision: "7".into(),
         settings: None,
         channels: None,
@@ -538,6 +564,7 @@ struct Health {
 struct Dashboard {
     inventory: i64,
     runs: Vec<Run>,
+    checks: Vec<watch::Check>,
     revision: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     settings: Option<settings::Settings>,
@@ -557,23 +584,34 @@ fn dashboard(c: &Connection, known: &str) -> Result<Dashboard> {
     Ok(Dashboard {
         inventory,
         runs,
+        checks: watch::checks(c)?,
         revision,
         settings: changed.then_some(settings),
         channels: changed.then_some(channels),
     })
 }
 
-fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
+fn health() -> Result<String> {
+    Ok(serde_json::to_string(&Health {
+        queue: schedule::backlog(),
+        busy: *BUSY.lock().unwrap(),
+        last: LAST_RUN.load(Ordering::Relaxed),
+        inventory: INVENTORY.load(Ordering::Acquire),
+        progress: activity::progress(),
+    })?)
+}
+fn local_host(req: &tiny_http::Request) -> bool {
     let host = req
         .headers()
         .iter()
         .find(|h| h.field.equiv("Host"))
         .map(|h| h.value.as_str())
         .unwrap_or("");
-    ensure!(
-        matches!(host.split(':').next(), Some("localhost" | "127.0.0.1")),
-        "Use localhost"
-    );
+    matches!(host.split(':').next(), Some("localhost" | "127.0.0.1"))
+}
+
+fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
+    ensure!(local_host(req), "Use localhost");
     if req.url() == "/api/mcp-access" && req.method().as_str() == "POST" {
         return mcp_access::manage(req);
     }
@@ -638,13 +676,7 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
             let tx = db.unchecked_transaction()?;
             reader.1.read_query(&tx, query)
         }
-        ("GET", "/api/health") => Ok(serde_json::to_string(&Health {
-            queue: schedule::backlog(),
-            busy: *BUSY.lock().unwrap(),
-            last: LAST_RUN.load(Ordering::Relaxed),
-            inventory: INVENTORY.load(Ordering::Acquire),
-            progress: activity::progress(),
-        })?),
+        ("GET", "/api/health") => health(),
         ("GET", "/api/runs") => Ok(serde_json::to_string(&runs(
             reader.get()?,
             run_offset(q)?,
@@ -652,7 +684,21 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
         ("POST", _) => {
             let job = JobKind::from_route(route).context("Unknown endpoint")?;
             ensure!(local_run(req.headers()), "Missing X-Local-Run");
-            Ok(serde_json::to_string(&start(job, Vec::new(), None)?)?)
+            #[derive(Deserialize)]
+            struct Only {
+                watch: Option<String>,
+            }
+            let body = bounded_body(req.as_reader(), 1024, "Request too large")?;
+            let only = if body.is_empty() {
+                None
+            } else {
+                serde_json::from_slice::<Only>(&body)?.watch
+            };
+            Ok(serde_json::to_string(&start(
+                job,
+                only.into_iter().collect(),
+                None,
+            )?)?)
         }
         _ => anyhow::bail!("Unknown endpoint"),
     }
@@ -692,6 +738,7 @@ fn main() -> Result<()> {
     let c = db()?;
     init(&c)?;
     notify::init_store()?;
+    watch::convert()?;
     settings::init_mcp()?;
     mcp_access::init()?;
     c.execute(
@@ -750,6 +797,21 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+// The dashboard draws every page from one document.
+fn page(url: &str) -> bool {
+    let path = url.split('?').next().unwrap_or("");
+    matches!(path, "/" | "/watches" | "/activity" | "/settings") || path.starts_with("/watches/")
+}
+#[test]
+fn pages_have_real_addresses() {
+    for url in ["/", "/?tab=deals&q=mx-5", "/watches/new", "/settings?x"] {
+        assert!(page(url), "{url}");
+    }
+    for url in ["/api/health", "/watchesx", "/app.js", "/mcp"] {
+        assert!(!page(url), "{url}");
+    }
+}
+
 type Queued = (tiny_http::Request, std::time::Instant);
 type Queue = std::sync::mpsc::SyncSender<Queued>;
 fn gzip(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -800,7 +862,11 @@ fn serve(server: &tiny_http::Server, browse: &Queue, preview: &Queue) {
             }
             continue;
         }
-        if req.url() == "/" {
+        if req.url() == "/api/events" {
+            events::open(req);
+            continue;
+        }
+        if page(req.url()) {
             let _ = req.respond(
                 tiny_http::Response::from_data(html.as_bytes())
                     .with_header(nosniff())

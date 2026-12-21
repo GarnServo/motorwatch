@@ -1,14 +1,14 @@
 import { appState } from './state.js'
-import { $, clock, icon } from './view.js'
+import { $, icon } from './view.js'
 import { api } from './api.js'
 
 function status(){
  appState.busy=appState.runs.some(r=>r.result==='running')
  $('#health').className=''
  $('#health').textContent=appState.busy?'Job running':'Server online'
- const s=appState.config.schedule.scraper
- $('#next').textContent=s?.rows?(s.rows.some(r=>r.interval)?'Scheduled searches · '+s.rows.filter(r=>r.interval).length:'Manual searches'):s?.enabled?'Daily search · '+clock(s):'Manual searches'
- document.querySelectorAll('[data-act="scraper"],[data-act="mailer"],[data-act^="test:"]').forEach(b=>b.disabled=appState.busy)
+ const active=appState.config.watches.filter(w=>w.interval&&!w.paused).length
+ $('#next').textContent=active?active+(active===1?' watch':' watches')+' on schedule':'Nothing scheduled'
+ document.querySelectorAll('[data-act="scraper"],[data-act^="check:"],[data-act="mailer"],[data-act^="test:"]').forEach(b=>b.disabled=appState.busy)
 }
 
 let toastTimer,hiddenRun
@@ -31,7 +31,7 @@ async function progress(current){
  }
  const incomplete=run.result.startsWith('Incomplete')
  const failed=incomplete||run.result.startsWith('Error')||run.result==='interrupted'
- const kind=run.job==='scraper'?'Search':run.job==='mailer'?'Notifications':'Test'
+ const kind=run.job==='scraper'?'Check':run.job==='mailer'?'Notifications':'Test'
  const state=running?(current||await api('health')):null
  if(appState.follow!==run.id)return
  const mode=running?'working':failed?'failed':'done'
@@ -50,7 +50,14 @@ async function progress(current){
  const bar=box.querySelector('progress')
  bar.hidden=!state?.total
  if(state?.total){bar.max=state.total;bar.value=state.done}
- if(running)box.querySelector('span').textContent=' · '+Math.max(0,Math.round((Date.now()-Date.parse(run.started))/1000))+'s'
+ box.started=running?Date.parse(run.started):null
+ tick()
 }
+// Updates arrive only when something changes, so the clock runs by itself.
+function tick(){
+ const box=$('#job'),label=box.querySelector('span')
+ if(box.started&&label)label.textContent=' · '+Math.max(0,Math.round((Date.now()-box.started)/1000))+'s'
+}
+setInterval(()=>{if(!document.hidden)tick()},1000)
 
 export { progress, status, toastTimer }

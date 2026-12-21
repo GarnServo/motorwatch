@@ -160,7 +160,7 @@ impl Batch {
         let mut base = f.clone();
         base.max_price = None;
         let key = serde_json::to_string(&(2, &base, searches))?;
-        let previous = load(c, &f.name)?.filter(|p| {
+        let previous = load(c, f.key())?.filter(|p| {
             p.key == key
                 && p.as_of <= self.at
                 && p.ceiling.unwrap_or(i64::MAX) >= f.max_price.unwrap_or(i64::MAX)
@@ -201,7 +201,7 @@ impl Batch {
                 deals,
             };
             self.writes
-                .push((f.name.clone(), serde_json::to_vec(&record)?));
+                .push((f.key().to_owned(), serde_json::to_vec(&record)?));
             deals = record.deals;
         }
         Ok(deals)

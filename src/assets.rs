@@ -45,6 +45,10 @@ pub(super) static SITE: LazyLock<Site> = LazyLock::new(|| {
         "ui/markets.js",
         "ui/navigation.js",
         "ui/settings.js",
+        "ui/watches.js",
+        "ui/places.js",
+        "ui/activity.js",
+        "ui/live.js",
         "ui/ai.js"
     );
     let prefix = format!("/assets/{:x}", super::browse::fingerprint(sources));

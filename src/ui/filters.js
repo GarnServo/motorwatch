@@ -19,8 +19,9 @@ const suggestions={
 const names=new Map([['nz new','NZ New'],['cvt','CVT'],['suv','SUV']])
 const pretty=v=>names.get(v)||v.charAt(0).toUpperCase()+v.slice(1)
 const specLabel=k=>k==='Engine size'?'Engine size (cc)':k
+const specText=(k,v)=>['Seats','Doors','Cylinders','Number of owners','Engine size'].includes(k)?specLabel(k)+' '+v:pretty(v)
 function describe(attrs={}){
- return Object.entries(attrs).map(([k,v])=>['Seats','Doors','Cylinders','Number of owners','Engine size'].includes(k)?specLabel(k)+' '+v:pretty(v)).join(' · ')
+ return Object.entries(attrs).map(([k,v])=>specText(k,v)).join(' · ')
 }
 const specExamples={'Body style':'sedan','Fuel type':'petrol','Exterior colour':'blue',Seats:5,Doors:4,Cylinders:4,'Engine size':1998,'Number of owners':2}
 function vehicleFields(attrs={},local=false){
@@ -44,4 +45,4 @@ function readAttributes(fd){
  return attrs
 }
 
-export { describe, loadOptions, readAttributes, vehicleFields }
+export { describe, loadOptions, readAttributes, specText, vehicleFields }

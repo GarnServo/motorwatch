@@ -1,17 +1,33 @@
 import { alertState, appState, listingState, saved, changeQuery, clearFilters, cancelBrowse } from './ui/state.js'
 import { api } from './ui/api.js'
-import { syncAlertCount, applyBadges, deliveryNames, loadDeals, watchAlertExpiry } from './ui/alerts.js'
-import { setText, $, btn, content, dialog, empty, error, esc, field, icon, listingFocus, pages, persist, submit, timestamp } from './ui/view.js'
+import { applyBadges, deliveryNames, loadDeals, reviewing, syncAlertCount, watchAlertExpiry } from './ui/alerts.js'
+import { setText, $, btn, content, dialog, error, esc, icon, listingFocus, pages, persist, submit } from './ui/view.js'
 import { progress, status, toastTimer } from './ui/jobs.js'
 import { marketPeek } from './ui/markets.js'
 import { list, listingFilters, results } from './ui/listings.js'
 import { createSettings } from './ui/settings.js'
-import { closeMenu, closeSettings, installNavigation } from './ui/navigation.js'
+import { closeEditor, editor, onWatchChange, pause, removeWatch, unsaved, watchList } from './ui/watches.js'
+import { activity, showEarlier } from './ui/activity.js'
+import { closeMenu, currentView, installNavigation, openVehicleId, pushVehicle, settled } from './ui/navigation.js'
 import { openSheet, vehicle } from './ui/dialogs.js'
+import { announce, listen } from './ui/live.js'
 
-const {channelEdit,channelPage,edit,rules,settings,update}=createSettings({refresh,render})
-installNavigation(render)
-watchAlertExpiry(()=>appState.view==='listings'?applyBadges():appState.view==='alerts'?render():undefined)
+const {channelEdit,settings}=createSettings({render})
+installNavigation({render,openVehicle:id=>vehicle(id,listingState.section==='deals'),unsaved})
+watchAlertExpiry(()=>appState.view==='listings'?(reviewing()?render():applyBadges()):undefined)
+onWatchChange(({created})=>{
+ listingState.includeOutside=false
+ appState.loading?.abort()
+ appState.loading=null
+ refresh().then(()=>{if(created&&!appState.busy)return run('scraper',{watch:created})}).catch(error)
+})
+// Going back to the list may still be under way. Wait, or it would close this one.
+function showVehicle(id,evidence){
+ const open=()=>{pushVehicle(id);vehicle(id,evidence)}
+ const pending=settled()
+ if(pending)pending.then(open)
+ else open()
+}
 
 function refresh(){
  if(appState.loading)return appState.loading.promise
@@ -31,6 +47,7 @@ async function loadDashboard(signal){
  const preview=loadDeals(0,signal).then(value=>({value}),failure=>({failure}))
  signal.throwIfAborted()
  appState.runs=bootstrap.runs
+ appState.checks=bootstrap.checks||[]
  appState.inventory=bootstrap.inventory
  if(bootstrap.settings){
   appState.config=bootstrap.settings
@@ -40,12 +57,13 @@ async function loadDashboard(signal){
  marketPeek.reset()
  listingState.filterChoices=null
  $('#notice').textContent=''
- const waitForReview=location.hash==='#alerts'
+ const waitForReview=reviewing()
  const ready=waitForReview?null:render()
  const {value,failure}=await preview
  signal.throwIfAborted()
- if(waitForReview||value&&appState.view==='alerts')await render()
+ if(waitForReview||value&&reviewing())await render()
  else if(value&&appState.view==='listings')await applyBadges()
+ else if(value&&appState.view==='watches')render()
  await ready
  if(failure)throw failure
  performance.clearMeasures('dashboard')
@@ -64,7 +82,7 @@ async function refreshJobs(){
   await loadDeals()
  }
  appState.runs=latest
- if(appState.view==='listings'&&$('#results')){
+ if(appState.view==='listings'&&$('#results')&&!reviewing()){
   renderHeader()
   status()
   if(changed.some(r=>r.job==='mailer'))await applyBadges()
@@ -82,118 +100,132 @@ async function showSaved(inventory){
  await results()
 }
 
-function checkSoon(ms){clearTimeout(appState.timer); appState.timer=setTimeout(poll,ms)}
-async function poll(){
- try{
- if(!document.hidden&&appState.config){
- const state=await api('health')
- if(state.busy!==appState.busy||state.last!==(appState.runs[0]?.id||0))await refreshJobs()
- else if(appState.busy)await progress(state)
- else {if($('#health').className==='off')status();if($('#notice').textContent.includes('Cannot reach'))$('#notice').textContent=''}
- await showSaved(state.inventory)
- }else if(!appState.config)await refresh()
- }catch(e){$('#health').className='off';$('#health').textContent='Disconnected';error(e)}
- finally{if(!document.hidden)checkSoon(appState.busy?1000:5000)}
+// The server sends its state whenever something changes.
+let handling,latest
+async function receive(state,leading=false){
+ latest=state
+ // Motorwatch has just come back, or the first load has not finished.
+ if(!appState.config)return refresh().catch(error)
+ if(handling)return handling
+ handling=(async()=>{
+  try{
+   while(latest){
+    const state=latest
+    latest=null
+    await apply(state,leading)
+   }
+  }catch(e){error(e)}
+  finally{handling=null}
+ })()
+ return handling
 }
-document.addEventListener('visibilitychange',()=>{
- clearTimeout(appState.timer)
- if(!document.hidden)checkSoon(50)
-})
+async function apply(state,leading){
+ const finished=appState.busy&&!state.busy
+ if(state.busy!==appState.busy||state.last!==(appState.runs[0]?.id||0))await refreshJobs()
+ else if(state.busy)await progress(state)
+ else if($('#health').className==='off')status()
+ if($('#notice').textContent.includes('Cannot reach'))$('#notice').textContent=''
+ await showSaved(state.inventory)
+ if(finished&&leading)await announce()
+}
+function lost(){
+ $('#health').className='off'
+ $('#health').textContent='Disconnected'
+}
 
 function render(){
  if(!appState.config)return
  cancelBrowse()
  appState.detailToken++
  const previous=appState.view
- appState.view=Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'listings'
+ appState.view=currentView()||'listings'
  if(appState.view!==previous){
+  if(previous==='editor')closeEditor()
   marketPeek.reset()
-  if(previous==='alerts')alertState.reviewReady=false
   if(previous==='listings'){
    alertState.badges?.controller.abort()
    alertState.badges=null
   }
  }
  renderHeader()
+ if(!reviewing())alertState.reviewReady=false
  const ready=renderContent()
- if(appState.view==='alerts'&&!alertState.reviewReady){
-  return loadDeals().then(next=>{
-   if(next&&appState.view==='alerts'&&location.hash==='#alerts'){
-    renderHeader()
-    rules()
-   }
-  }).catch(error)
- }
- return ready
+ if(!reviewing()||alertState.reviewReady)return ready
+ return loadDeals().then(next=>{
+  if(next&&reviewing()){
+   renderHeader()
+   return list()
+  }
+ }).catch(error)
+}
+
+function title(){
+ if(appState.view!=='editor')return pages[appState.view]
+ const id=decodeURIComponent(location.pathname.split('/')[2]||'')
+ return id==='new'?'New watch':appState.config.watches.find(w=>w.id===id)?.name||'Watch'
 }
 function renderHeader(){
- const title=pages[appState.view]+' · Motorwatch'
- if(document.title!==title)document.title=title
- const navLink=k=>`<a href="#${k}" ${k===appState.view?'class="active" aria-current="page"':''}>${icon(k==='channels'?'mail':k)}${pages[k]}</a>`
-
+ const {view}=appState,heading=title()
+ if(document.title!==heading+' · Motorwatch')document.title=heading+' · Motorwatch'
+ const paths={listings:'/',watches:'/watches',activity:'/activity',settings:'/settings'}
+ const current=view==='editor'?'watches':view
  const nav=$('nav')
- const navKey=appState.view
- if(nav.dataset.key!==navKey){
-  nav.dataset.key=navKey
-  nav.innerHTML=['listings','alerts','searches','activity'].map(navLink).join('')+`<details><summary>${icon('settings')}Settings</summary>${navLink('settings')}${navLink('channels')}${navLink('ai')}</details>`
+ if(nav.dataset.key!==view){
+  nav.dataset.key=view
+  nav.innerHTML=Object.entries(paths).map(([k,path])=>`<a href="${path}" ${k===current?'class="active" aria-current="'+(k===view?'page':'true')+'"':''}>${icon(k)}${pages[k]}</a>`).join('')
  }
  syncAlertCount()
- if(document.body.dataset.view!==appState.view)document.body.dataset.view=appState.view
- setText($('#eyebrow'),['settings','channels','ai'].includes(appState.view)?'Settings':appState.view==='listings'?'Trade Me Motors':'Motorwatch')
+ if(document.body.dataset.view!==view)document.body.dataset.view=view
+ setText($('#eyebrow'),view==='listings'?'Trade Me Motors':view==='editor'?'Watches':'Motorwatch')
  appState.busy=appState.runs.some(r=>r.result==='running')
- setText($('h1'),pages[appState.view])
- if(appState.view!=='listings'||!$('#results'))$('#subtitle').innerHTML={
- listings:$('#results')?'Updating listings…':'Loading listings…',
- alerts:'Review matching deals before sending notifications.',
- searches:'Choose which vehicles to collect from Trade Me.',activity:'The last 20 search and notification runs.',settings:'Pacific/Auckland · Search and digest schedules.',ai:'Connect a local assistant to Motorwatch using MCP.',channels:'Manage delivery channels and test each connection.'}[appState.view]
- const actions=$('#actions')
+ setText($('h1'),heading)
+ const about={
+  listings:$('#results')?null:'Loading vehicles…',
+  watches:'What to look for, how often to check and where to tell you.',
+  editor:'',
+  activity:'What each check found and what was sent.',
+  settings:'Notifications, search depth and AI access.'}[view]
+ if(about!=null)setText($('#subtitle'),about)
+ const actions=$('#actions'),{waiting}=alertState.deals
  const markup={
- listings:btn('scraper',appState.busy?'Running…':'Run search','run','primary'),
- searches:btn('edit:new','New search','plus','primary'),
- alerts:btn('edit:new','New rule','plus')+(alertState.reviewReady&&alertState.deals.total&&deliveryNames().length?btn('mailer','Send alerts','mail','primary'):'')
- }[appState.view]||''
+ listings:(reviewing()&&waiting&&deliveryNames().length?btn('mailer','Send '+waiting+' now','mail','primary'):'')+
+  (appState.config.watches.length?btn('scraper',appState.busy?'Checking…':'Check now','run',reviewing()&&waiting?'':'primary'):''),
+ watches:(appState.config.watches.length>1?btn('scraper',appState.busy?'Checking…':'Check all','run'):'')+`<a class="btn primary" href="/watches/new">${icon('plus')}New watch</a>`
+ }[view]||''
  if(actions.rendered!==markup){
   actions.innerHTML=markup
   actions.rendered=markup
  }
 }
-function duration(run){
- const seconds=Math.max(0,Math.round((Date.parse(run.finished)-Date.parse(run.started))/1000))
- return seconds<60?seconds+'s':Math.floor(seconds/60)+'m '+seconds%60+'s'
-}
 function renderContent(){
- const ready=appState.view==='listings'?list():null
- if(['alerts','searches'].includes(appState.view))rules()
+ let ready=null
+ if(appState.view==='listings')ready=list()
+ if(appState.view==='watches')watchList()
+ if(appState.view==='editor')ready=editor(decodeURIComponent(location.pathname.split('/')[2]||''))
  if(appState.view==='settings')settings()
- if(appState.view==='channels')channelPage()
- if(appState.view==='ai')return import('./ui/ai.js').then(({integration})=>{
-  if(appState.view==='ai')return integration()
- }).catch(error)
+ if(appState.view==='activity')activity()
  status()
- if(appState.view==='activity')content.innerHTML='<div class="panel">'+(appState.runs.map(r=>`<div class="block"><div class="line"><h3>${r.job==='scraper'?'Vehicle search':r.job==='mailer'?'Deal notifications':esc(r.job)}</h3><small>${timestamp(r.started,true)}${r.finished?' · '+duration(r):''}</small></div><p>${esc(r.result)}</p></div>`).join('')||empty('No jobs yet.'))+'</div>'
  return ready
 }
 
-async function run(job){
+async function run(job,data={}){
  clearTimeout(toastTimer)
  $('#job').className='working'
  $('#job').textContent='Starting…'
- try{appState.follow=(await api(job,{})).id}catch(e){$('#job').textContent='';throw e}
+ appState.checking=data.watch
+ try{appState.follow=(await api(job,data)).id}catch(e){$('#job').textContent='';throw e}
  await refreshJobs()
- checkSoon(1400)
 }
 document.addEventListener('click',async e=>{
  if(e.target.closest('.skip')){e.preventDefault();$('#main').focus();return}
- if(e.target.closest('a[href^="#"]:not([data-act])'))closeMenu()
- else if(!e.target.closest('nav details'))closeSettings()
  const action=e.target.closest('[data-act]')?.dataset.act
  if(!action){
- const tr=e.target.closest('tr[data-id]')
- if(tr&&!e.target.closest('a,button'))vehicle(tr.dataset.id)
+ const tr=e.target.closest('tr[data-id],.deal[data-id]')
+ if(tr&&!e.target.closest('a,button'))showVehicle(tr.dataset.id,reviewing())
  return
  }
  e.preventDefault()
- const [k,v]=action.split(':')
+ const split=action.indexOf(':'),k=split<0?action:action.slice(0,split),v=split<0?'':action.slice(split+1)
  switch(k){
  case 'review':{
  const token=++appState.detailToken
@@ -209,8 +241,8 @@ document.addEventListener('click',async e=>{
  case 'reset':clearFilters(true);list();$('.search input').focus();break
  case 'retry':if(dialog.open)dialog.close();refresh().catch(error);break
  case 'close':dialog.requestClose();break
- case 'evidence':vehicle(v,true);break
- case 'car':vehicle(v,appState.view==='alerts');break
+ case 'evidence':showVehicle(v,true);break
+ case 'car':showVehicle(v,reviewing());break
  case 'save':
  const rowIndex=e.target.closest('tr')?.sectionRowIndex
  saved.has(v)?saved.delete(v):saved.add(v)
@@ -220,27 +252,30 @@ document.addEventListener('click',async e=>{
   b.classList.toggle('on',saved.has(v))
   b.setAttribute('aria-pressed',String(saved.has(v)))
  }
- if($('#results'))await results()
+ if($('#results')&&!reviewing())await results()
  const focusTarget=[...(dialog.open?dialog:content).querySelectorAll('[data-act^="save:"]')].find(b=>b.dataset.act===action)
  if(focusTarget)focusTarget.focus({preventScroll:true})
  else listingFocus(rowIndex,'.bookmark button').focus()
  break
- case 'tab':changeQuery({tab:v});results();$('#statusFilter').focus({preventScroll:true});break
- case 'page':listingState.page=+v;await results();$('.title')?.focus();break
+ case 'model':changeQuery({selectedModel:v});list();break
+ case 'check':run('scraper',{watch:v}).catch(error);break
+ case 'pause':pause(v).catch(error);break
+ case 'delete-watch':removeWatch();break
+ case 'earlier':showEarlier().catch(error);break
+ case 'page':changeQuery({page:+v});await results();$('.title')?.focus();break
  case 'channel':channelEdit(v);break
- case 'test':openSheet('Send a test?',`Use the saved ${esc(v)} connection to send a simulated 2014 BMW i8 deal. This will not mark any real alerts as sent.`,btn('close','Cancel')+submit('Send test'),()=>run('test-'+v));break
+ case 'test':openSheet('Send a test?',`Use the saved ${esc(v)} connection to send a simulated 2014 BMW i8 deal. This will not mark any real vehicle as sent.`,btn('close','Cancel')+submit('Send test'),()=>run('test-'+v));break
 
  case 'scraper':run(k).catch(error);break
- case 'mailer':openSheet('Send deal notifications?', 'Send '+alertState.deals.total+' matching vehicle'+(alertState.deals.total===1?'':'s')+' in batches of up to 500 per channel via '+deliveryNames().join(', ')+'?',btn('close','Cancel')+submit('Send alerts'),()=>run(k));break
- case 'edit':edit(v);break
- case 'pages':{
- const prev=appState.config.searches
- openSheet('Search depth',field('Pages per search','pages',prev.max_pages,'number','required max="100"'),submit('Save'),fd=>update('searches',{...prev,max_pages:+fd.get('pages')},prev))
- break}
+ case 'mailer':openSheet('Send these now?', 'Send '+alertState.deals.waiting+' matching vehicle'+(alertState.deals.waiting===1?'':'s')+' via '+deliveryNames().join(', ')+'?',btn('close','Cancel')+submit('Send'),()=>run(k));break
  case 'filter':listingFilters();break
  case 'clear':clearFilters();dialog.close();list();break
  }
 })
 
 content.innerHTML='<p class="empty" role="status">Loading vehicles…</p>'
-refresh().catch(error).finally(()=>checkSoon(3000))
+refresh().catch(error).then(()=>{
+ const id=openVehicleId()
+ if(id&&!dialog.open)vehicle(id,reviewing())
+})
+listen(receive,lost)

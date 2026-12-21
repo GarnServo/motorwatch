@@ -47,13 +47,8 @@ pub fn saved(elapsed: Duration) {
     update(|a| a.saving += elapsed);
 }
 
-pub fn searched(name: &str, model: &str, pages: u64, vehicles: usize, elapsed: Duration) {
-    update(|a| {
-        a.searches.push(json!({
-            "name":name,"model":model,"pages":pages,"vehicles":vehicles,
-            "ms":elapsed.as_millis() as u64
-        }));
-    });
+pub fn searched(result: V) {
+    update(|a| a.searches.push(result));
 }
 
 pub fn progress() -> Progress {

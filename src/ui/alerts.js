@@ -1,12 +1,13 @@
-import { alertState, appState } from './state.js'
+import { alertState, appState, listingState } from './state.js'
 import { api } from './api.js'
-import { $, btn, error, esc, icon, money, num } from './view.js'
+import { $, ago, btn, error, esc, icon, mark, money, num, photo } from './view.js'
 import { describe } from './filters.js'
 
-const channelNames={email:'Email',discord:'Discord',generic:'Generic webhook'}
+const channelNames={email:'Email',discord:'Discord',generic:'Webhook'}
 
 let expiryTimer, redrawAlerts
 const expiresAt=preview=>Number.isFinite(preview.expires)?preview.expires*1000:Infinity
+const reviewing=()=>location.pathname==='/'&&listingState.section==='deals'
 
 export function watchAlertExpiry(redraw){
  redrawAlerts=redraw
@@ -29,13 +30,13 @@ function scheduleExpiry(preview){
 }
 
 async function loadDeals(start=0,signal,accept=()=>true){
- const summary=location.hash!=='#alerts'
+ const summary=!reviewing()
  const generation=++alertState.previewGeneration
  try{
   const next=await api('deals',summary?{summary:true}:{start},signal)
   if(generation===alertState.previewGeneration&&!signal?.aborted&&accept()){
    alertState.deals=next
-   alertState.reviewReady=!summary&&location.hash==='#alerts'
+   alertState.reviewReady=!summary&&reviewing()
    alertState.reviewStart=next.start
    syncAlertCount()
    scheduleExpiry(next)
@@ -75,7 +76,7 @@ async function applyBadges(){
    const data=await api('deals',{visible},signal)
    if(signal.aborted||snapshot.revision!==alertState.deals.revision)return
    if(data.revision!==snapshot.revision){
-    if(location.hash!=='#alerts'&&await loadDeals(0,signal))await applyBadges()
+    if(!reviewing()&&await loadDeals(0,signal))await applyBadges()
     return
    }
    return new Set(data.matches)
@@ -84,36 +85,48 @@ async function applyBadges(){
   }
  }
 }
-const badge=id=>btn('evidence:'+esc(id),'Alert ready '+icon('open'),'','match')
+const badge=id=>btn('evidence:'+esc(id),'Matches a watch '+icon('open'),'','match')
 
 function deliveryNames(){
- return Object.keys(channelNames).filter(k=>appState.channels[k]?.enabled&&(!alertState.deals.total||alertState.deals.channels.includes(k))).map(k=>channelNames[k])
+ return Object.keys(channelNames).filter(k=>appState.channels[k]?.enabled&&(!alertState.deals.waiting||alertState.deals.channels.includes(k))).map(k=>channelNames[k])
 }
 function ruleEvidence(d){
  const rule=d.comparisonRule||d.filter
  const evidence=Number.isFinite(d.median)&&d.comparisons>=2&&Number.isFinite(d.discount)
- return `<div class="deal-evidence"><b>${money(d.price)} asking</b>${evidence?`<span>${money(d.median)} median</span><span class="saving">${money(d.median-d.price)} below (${d.discount.toFixed(1)}%)</span>`:''}</div>
- <small>${evidence?num(d.comparisons)+' other vehicles · '+esc([rule,describe(appState.config.alerts.find(f=>f.name===rule)?.attributes)].filter(Boolean).join(' · ')) :d.comparisons===0?'All matching listings':'Comparison unavailable'}</small>`
+ const attributes=appState.config.watches.find(w=>w.name===rule)?.filter?.attributes
+ return `<div class="deal-evidence"><b>${money(d.price)}</b>${evidence?`<span class="saving">${money(d.median-d.price)} below (${d.discount.toFixed(1)}%)</span><span>${money(d.median)} median</span>`:''}</div>
+ <small>${evidence?'Compared with '+num(d.comparisons)+' other vehicles · '+esc([rule,describe(attributes)].filter(Boolean).join(' · ')) :d.comparisons===0?'Every new listing · '+esc(rule):'Comparison unavailable'}</small>`
 }
 function review(d){
- const channels=d.channels.map(k=>channelNames[k]||k).join(' + ')
- return `<div class="block line review"><div><small>${esc([d.filter,channels].filter(Boolean).join(' · '))}</small>
- <h3>${esc(d.title||d.listing_id)}</h3>${ruleEvidence(d)}</div>
- ${btn('car:'+esc(d.listing_id),'Review')}</div>`
+ const id=esc(d.listing_id)
+ const channels=(d.channels||[]).map(k=>channelNames[k]||k).join(' + ')
+ const facts=[d.kilometres!=null&&num(d.kilometres)+' km',d.location,d.date_scraped&&'found '+ago(d.date_scraped),d.filter!==d.comparisonRule&&d.filter].filter(Boolean).join(' · ')
+ return `<div class="deal" data-id="${id}"><div class="picture">${photo(d)||'<span>No photo</span>'}</div>
+ <div><button class="title" type="button" data-act="evidence:${id}">${esc(d.title||d.listing_id)}</button>${facts?`<small>${esc(facts)}</small>`:''}${ruleEvidence(d)}</div>
+ <span class="tag ${channels?'good':''}">${channels?'To send · '+esc(channels):d.sent?'Sent':'Not sent'}</span>${mark(d.listing_id)}</div>`
 }
 function reviewPager(){
+ const {reviewStart,deals}=alertState
  const nav=(n,label)=>btn('review:'+n,label)
- return '<div class="pager">'+(alertState.reviewStart?nav(alertState.reviewStart-50,'Previous'):'')+(alertState.reviewStart+1)+'–'+(alertState.reviewStart+alertState.deals.items.length)+' of '+alertState.deals.total+(alertState.reviewStart+50<alertState.deals.total?nav(alertState.reviewStart+50,'Next'):'')+'</div>'
+ return '<div class="pager"><span>'+(reviewStart+1)+'–'+(reviewStart+deals.items.length)+' of '+deals.total+'</span>'+(reviewStart?nav(reviewStart-50,'Previous'):'')+(reviewStart+50<deals.total?nav(reviewStart+50,'Next'):'')+'</div>'
 }
 
-export { applyBadges, channelNames, deliveryNames, loadDeals, review, reviewPager, ruleEvidence }
+export { applyBadges, channelNames, deliveryNames, loadDeals, review, reviewPager, reviewing, ruleEvidence }
 
-export function syncAlertCount(){
- const link=$('nav a[href="#alerts"]')
- if(link){
-  const badge=link.querySelector('b')
-  if(!alertState.deals.total)badge?.remove()
-  else if(!badge)link.insertAdjacentHTML('beforeend','<b>'+alertState.deals.total+'</b>')
-  else if(badge.textContent!==String(alertState.deals.total))badge.textContent=alertState.deals.total
+function count(element,value,label){
+ let badge=element.querySelector('b')
+ if(!value){badge?.remove();return}
+ if(!badge){
+  badge=document.createElement('b')
+  element.append(badge)
  }
+ if(badge.textContent!==String(value))badge.textContent=value
+ if(label)badge.title=label
+}
+export function syncAlertCount(){
+ const {total,waiting}=alertState.deals
+ const link=$('nav a[href="/"]')
+ if(link)count(link,waiting,'Matches waiting to be sent')
+ const tab=$('.tabs [data-section=deals]')
+ if(tab)count(tab,total)
 }

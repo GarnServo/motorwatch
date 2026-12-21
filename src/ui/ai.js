@@ -1,17 +1,17 @@
 import { appState } from './state.js'
 import { api } from './api.js'
-import { $, content, esc } from './view.js'
+import { $, esc } from './view.js'
 
 const endpoint=location.origin+'/mcp'
 const access=data=>api('mcp-access',data)
 
-export async function integration(){
+export async function integration(container){
  if($('#integration'))return
- content.innerHTML=`<div id="integration">
+ container.innerHTML=`<div id="integration">
   <section class="panel block">
-   <div class="line"><h2>Local AI access <span class="tag" id="ready"></span></h2>
+   <div class="line"><h2>AI integration <span class="tag" id="ready"></span></h2>
     <label class="line"><input type="checkbox" role="switch" id="mcp"> Enable MCP</label></div>
-   <p>Keep Motorwatch on localhost. Client tokens protect MCP only. The dashboard and settings API have no login. Turning access off leaves existing <a href="#settings">schedules</a> running.</p>
+   <p>Keep Motorwatch on localhost. Client tokens protect MCP only. The dashboard and settings API have no login. Turning access off leaves your <a href="/watches">watches</a> running.</p>
    <div class="line"><code id="endpoint">${esc(endpoint)}</code><button type="button" data-copy="endpoint">Copy URL</button></div>
    <div class="line"><small id="last">Checking access…</small><button type="button" id="checkAccess">Refresh status</button></div>
    <p role="status" id="aiFeedback"></p>
@@ -20,7 +20,7 @@ export async function integration(){
    <h2>Permissions</h2>
    <fieldset id="policy" class="vehicle-fields" disabled>
     <label class="line"><input type="checkbox" id="readOnly" role="switch"> Read only for all clients</label>
-    <p>Read listings, view settings and preview watches. With write access, clients can also run searches and schedule deliveries to <a href="#channels">enabled channels</a>.</p>
+    <p>Read listings, view settings and preview watches. With write access, clients can also run searches and schedule deliveries to enabled notification channels.</p>
     <label class="line"><input type="checkbox" id="requireToken" role="switch"> Require a client token</label>
     <p>Creating a token requires one for every client. Revoke all tokens before switching back to anonymous access.</p>
     <div id="clients"></div>

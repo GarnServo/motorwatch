@@ -1,6 +1,6 @@
 import { marketPeek } from './markets.js'
 import { $, btn, comparison, dialog, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, timestamp } from './view.js'
-import { appState, listingState, scope } from './state.js'
+import { appState, scope } from './state.js'
 import { api } from './api.js'
 import { ruleEvidence } from './alerts.js'
 
@@ -12,11 +12,11 @@ function openSheet(title,body,actions='',submit){
  disposeGallery=null
  marketPeek.hide()
  const sheet=$('#sheet')
+ dialog.classList.remove('wide-view')
  const reuse=title==='Listing filters'&&sheet.filterBody===body
  sheet.filterBody=title==='Listing filters'?body:null
  if(reuse){
   sheet.querySelector('form').reset()
-  sheet.querySelector('details').open=!!(Object.keys(listingState.specFilter).length||listingState.includeOutside)
   sheet.querySelector('.error').textContent=''
  }else sheet.innerHTML=`<div class="block line"><h2 id="dialog-title" tabindex="-1">${esc(title)}</h2><button class="icon" aria-label="Close" data-act="close">${icon('close')}</button></div>
  <form><div class="block">${body}</div><div class="error" role="alert"></div><div class="bar">${actions}</div></form>`
@@ -69,6 +69,7 @@ function vehicleDetails(c){
 }
 async function vehicle(id,withAlert=false){
  openSheet('Vehicle details','<p role="status">Loading vehicle details…</p>')
+ dialog.classList.add('wide-view')
  ++appState.detailToken
  const request=new AbortController()
  detailRequest=request
@@ -90,15 +91,15 @@ async function vehicle(id,withAlert=false){
   return
  }
  if(!active()){request.abort();return}
- const explanation=withAlert?'<div class="alert-evidence"><b>Deal alert</b><div role="status">Loading alert evidence…</div></div>':''
+ const explanation=withAlert?'<div class="alert-evidence"><b>Your watch</b><div role="status">Loading the comparison…</div></div>':''
  const link=/^https:\/\/www\.trademe\.co\.nz\//.test(c.url)?c.url:'https://www.trademe.co.nz/a/motors/cars/listing/'+encodeURIComponent(id)
  const gallery=[c.photo,...(Array.isArray(c.photos)?c.photos:[])].some(f=>typeof f==='string'&&/^\d+\.jpg$/.test(f))
  sheet.querySelector('h2').textContent=c.title
- sheet.querySelector('form .block').innerHTML=`${gallery?'<div class="gallery"></div>':''}<div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
+ sheet.querySelector('form .block').innerHTML=`<div class="vehicle-view"><div class="overview">${gallery?'<div class="gallery"></div>':''}<div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
  ${explanation}
  <div class="detail-evidence"><b>Active ${esc(modelLabel(c))} market</b>${comparison(c)}
- ${Number.isFinite(c.delta)&&c.priced?`<p>${num(c.priced)} priced listings, including this vehicle. Alert rules exclude it and may use a different group.</p>`:''}</div><p>Trade Me #${esc(id)}</p><hr style="border:0;border-bottom:1px solid var(--line);margin:20px 0">
- ${vehicleDetails(c)}${historyLinks(c)}`
+ ${Number.isFinite(c.delta)&&c.priced?`<p>${num(c.priced)} priced listings, including this vehicle. Watches exclude it and may use a different group.</p>`:''}</div><p>Trade Me #${esc(id)}</p>${historyLinks(c)}</div>
+ <div class="facts">${vehicleDetails(c)}</div></div>`
  sheet.querySelector('form .bar').innerHTML=`<a class="btn primary" target="_blank" rel="noopener noreferrer" href="${esc(link)}">View on Trade Me ${icon('open')}</a>`
  const root=sheet.querySelector('.gallery')
  if(root)import('./gallery.js').then(({mountGallery})=>{
@@ -109,8 +110,8 @@ async function vehicle(id,withAlert=false){
   const alert=result?.item
   const current=alert&&alert.listing_id===id&&alert.price===c.price&&result.inventory===c.inventory
   const evidence=sheet.querySelector('.alert-evidence')
-  evidence.innerHTML='<b>Deal alert</b>'+(current?ruleEvidence(alert):'<p>'+
-   (result?'This alert has changed or is no longer pending.':'Could not load alert evidence.')+'</p>'+btn('retry','Reload data'))
+  evidence.innerHTML='<b>Your watch</b>'+(current?ruleEvidence(alert):'<p>'+
+   (result?'This vehicle has changed and no longer matches.':'Could not load the comparison.')+'</p>'+btn('retry','Reload data'))
  })
 }
 

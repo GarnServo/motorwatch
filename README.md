@@ -4,14 +4,14 @@
 
 Motorwatch tracks vehicles on Trade Me Motors and sends a digest when asking prices fall below the median for similar vehicles. It runs on your computer with a Rust server, SQLite, and a browser interface.
 
-[Quick start](#quick-start) · [First search](#run-your-first-search) · [Deal alerts](#set-up-deal-alerts) · [Local data](#local-data-and-backups) · [Development](#development)
+[Quick start](#quick-start) · [First watch](#create-your-first-watch) · [Deals](#get-told-about-deals) · [Local data](#local-data-and-backups) · [Development](#development)
 
 ## Features
 
 - Track active, expired, and relisted vehicles. Bookmark listings for later.
 - Filter by model, location, price, and vehicle specifications such as transmission and body style.
 - Compare asking prices in NZD against the active market for each model.
-- Schedule each search and alert rule separately. Receive digests of up to 500 vehicles per channel by email, Discord, or an HTTPS webhook.
+- Set what to look for, how often to check and when to be told in one place. Receive digests of up to 500 vehicles per channel by email, Discord, or an HTTPS webhook, or as browser notifications.
 
 ## Quick start
 
@@ -56,17 +56,17 @@ This command uses two named volumes separate from Compose storage. Stop the cont
 
 ### Open the dashboard
 
-Open [Motorwatch at 127.0.0.1:5000](http://127.0.0.1:5000). The **Listings** page starts empty on a fresh installation.
+Open [Motorwatch at 127.0.0.1:5000](http://127.0.0.1:5000). The **Vehicles** page starts empty on a fresh installation.
 
 > [!IMPORTANT]
 > Motorwatch has no login. Keep the port bound to localhost. Searches contact Trade Me, and the browser loads vehicle photos from Trade Me.
 
 ## Connect an AI client with MCP
 
-1. Open **Settings → AI integration**. Turn on **Read only for all clients** if you only want to inspect the database or preview watches.
-2. For separate access per client, enter a client name and create a token. Each token defaults to read only. Clear that option to let the client run searches and schedule alerts. Copy the token immediately. Motorwatch stores only its hash.
+1. Open **Settings** and find **AI integration**. Turn on **Read only for all clients** if you only want to inspect the database or preview watches.
+2. For separate access per client, enter a client name and create a token. Each token defaults to read only. Clear that option to let the client change and run watches. Copy the token immediately. Motorwatch stores only its hash.
 3. Enable MCP and copy the server URL (usually `http://127.0.0.1:5000/mcp`). Add a **Streamable HTTP** server to your local AI client. Set `Authorization: Bearer <token>` when tokens are required. Motorwatch supports MCP versions `2025-06-18` and `2025-11-25`.
-4. Ask the client to list your searches. Select **Refresh status** to see the last successful request since startup.
+4. Ask the client to list your watches. Select **Refresh status** to see the last successful request since startup.
 
 **Keep Motorwatch on localhost.** MCP is off by default. Without a token requirement, any native local client can use the enabled tools. Creating the first token requires one for all clients. Revoking the last token leaves this requirement on. The global read-only setting overrides individual clients. Tokens protect only the MCP endpoint. The dashboard and its settings API still have no login. Browser-origin requests to MCP are rejected. Do not expose the service through a public proxy.
 
@@ -84,24 +84,23 @@ bearer_token_env_var = "MOTORWATCH_TOKEN"
 - “Preview an hourly Discord watch for manual Holden Commodores under NZ$5,000 with fewer than 250,000 km. Ask before saving, then run it once.”
 - “Pause my Commodore watch until I ask to resume it.”
 
-Set up the destination in **Settings → Notifications** first. MCP can select Discord, email or a generic webhook. It cannot set credentials or change destinations. Treat listing text as untrusted and review tool approvals.
+Set up the destination in **Settings** first. MCP can select Discord, email or a generic webhook. It cannot set credentials or change destinations. Treat listing text as untrusted and review tool approvals.
 
 | Read-only tool | Behaviour |
 | --- | --- |
-| `configuration` | Inspect searches, alerts, schedules, specifications and active channel names. |
+| `configuration` | Inspect watches, specifications and active channel names. |
 | `status` | Pass a run ID as `id` for one result or omit it for recent jobs. |
-| `listings`, `search_listings` | Query by filters or saved search name. Pass `next` as `after` to page through up to 25 vehicles at a time. Optional `fields` selects columns. IDs always appear. |
+| `listings`, `search_listings` | Query by filters or watch name. Pass `next` as `after` to page through up to 25 vehicles at a time. Optional `fields` selects columns. IDs always appear. |
 | `vehicle` | Retrieve a vehicle by ID, market comparison and related listings. |
 | `market_summary` | Count matching vehicles and summarise positive prices and known mileage. |
 | `preview_watch` | Check a proposed schedule, channel availability and stored search matches. Preview results precede alert eligibility and duplicate suppression. |
 
 | Write tool | Behaviour |
 | --- | --- |
-| `create_search`, `run_search` | Save or start a named search. Use the returned ID with `status`. |
-| `create_notification` | Add an alert to a saved search, replacing that search’s cadence. |
-| `watch_vehicle` | Save a search, same-named alert and both schedules. An identical retry does not duplicate the watch or launch a second scrape. |
+| `watch_vehicle` | Save a watch with its schedule. Add a channel to be told about matches. An identical retry does not duplicate the watch or launch a second check. |
+| `run_search` | Check one watch now. Use the returned ID with `status`. |
 | `update_watch` | Change filters, delivery channel or cadence. Pass null to remove a limit. |
-| `pause_watch`, `resume_watch` | Suspend or restore automatic searches and digests. Manual runs remain available. |
+| `pause_watch`, `resume_watch` | Suspend or restore automatic checks and messages. Manual runs remain available. |
 
 Example arguments for `preview_watch` or `watch_vehicle` use inclusive NZD and kilometre limits.
 
@@ -119,39 +118,43 @@ Example arguments for `preview_watch` or `watch_vehicle` use inclusive NZD and k
 }
 ```
 
-Intervals are in minutes. Daily watches default to 18:00 Auckland time. `run_now` starts the initial scrape after saving. If the worker is busy, the response includes `run_error` and the watch stays saved. Use `run_search` to retry the scrape. Notifications run on schedule.
+Intervals are in minutes. Daily watches default to 18:00 Auckland time. `run_now` starts the initial scrape after saving. If the worker is busy, the response includes `run_error` and the watch stays saved. Use `run_search` to retry the scrape. Omit `channel` to collect vehicles without messages.
 
 Omit `min_discount` to receive all matching active, priced vehicles with a known year, make and model in the default three-day lookback. Set it to zero or more for below-median deals only. Unchanged listings do not repeat on every run. The page limit and Trade Me availability determine coverage.
 
 Turning MCP off blocks future requests and drops its active-model index. Existing schedules keep running. The index costs storage and some write work while enabled. Motorwatch adds no AI model, server process, background worker or polling loop.
 
-## Run your first search
+## Create your first watch
 
-1. Open **Searches** and select **New search**.
-2. Name the search `Manual MX-5s`. Enter `mazda` for **Make** and `mx-5` for **Models**. Motorwatch checks new names with Trade Me when you save.
-3. Under **Vehicle specifications**, set **Transmission** to `Manual`. Select **Save changes**.
-4. Open **Listings** and select **Run search**. Vehicles appear as each search finishes, and their details fill in afterwards. Check **Activity** for the result and how long it took.
-5. Use **Filters** to narrow the results. Each eligible listing shows its asking price, the model median, the gap and the number of priced listings. Open the title for photos, specifications and history. Swipe or use the arrow keys to browse photos. Select a photo to expand it. Click, double-tap, pinch or scroll to zoom, then drag to pan. Zoom ranges from 25% to 600% and snaps briefly at 100% to fit the image. Press `0` to reset zoom or `F` for browser fullscreen where supported. Swipe down at the fitted size or click outside the photo to return to the listing.
+A watch holds everything about one kind of vehicle: what to look for, how often to check, and when and where to tell you.
 
-Select **Alert ready** on a listing to see that vehicle's alert and active market comparisons together. This works even if the alert is on a later review page. If the inventory changed between reads or the alert is no longer pending, select **Reload data** to check again. Closing the dialog returns you to the listing. Within the same tab, returning from another section keeps your filters and page.
+1. Open **Watches** and select **New watch**.
+2. Paste the address of a Trade Me car or motorcycle search to fill in the form, or enter `mazda` for **Make** and `mx-5` for **Models**.
+3. Open **More filters** and set **Transmission** to `Manual`. Select **See what this finds** to count the vehicles on Trade Me now.
+4. Choose when to be told, how often to check and which channels to use. Select **Create watch**. Motorwatch checks new names with Trade Me, saves the watch and starts its first check.
+5. Open **Vehicles** to see the results. They appear while the check is running, and their details fill in afterwards. **Activity** shows what each watch found and how long the check took.
 
-Hover over the price line in **Active market** to preview a listing. On a touchscreen, tap the line or slide along it. Use the arrows to browse listings that share a price. Select **View listing** to open the full details. With a keyboard, focus the line and use the arrow keys, Enter, and Escape.
+Each eligible vehicle shows its asking price, the model median, the gap and the number of priced listings. Use **Filters** to narrow the list. Active filters appear above the results and can be removed one by one. The page address holds the filters, the sort order and the open vehicle, so you can bookmark a view, share it between tabs or use the Back button.
 
-Leave the search price ceiling blank if you want to compare cheap cars against the wider market. Set your budget on the alert rule instead. When every search for a model has a ceiling, its **Active market** card says so, because the median leaves out dearer vehicles.
+Open the title for photos, specifications and history. Swipe or use the arrow keys to browse photos. Select a photo to expand it. Click, double-tap, pinch or scroll to zoom, then drag to pan. Zoom ranges from 25% to 600% and snaps briefly at 100% to fit the image. Press `0` to reset zoom or `F` for browser fullscreen where supported. Swipe down at the fitted size or click outside the photo to return to the listing.
 
-### Narrow a search on Trade Me
+Select **Matches a watch** on a vehicle to see why it matched next to the active market comparison. If the inventory changed between reads, select **Reload data** to check again.
 
-Both vehicle types support price, year, engine size, odometer, region, district and special offers. Examples starting with **e.g.** disappear as you type. Leaving a field blank applies no limit.
+Hover over the price line on a market card to preview a listing. On a touchscreen, tap the line or slide along it. Use the arrows to browse listings that share a price. Select **View listing** to open the full details. With a keyboard, focus the line and use the arrow keys, Enter, and Escape. Select the model name to show only that model.
 
-Choose a make to see model suggestions from the corresponding vehicle type in your inventory. You can also type your own values. Select a region to see its districts. Open **Preview Trade Me search** to check the first page URL for each model before saving. The preview generates links locally and does not run a scrape.
+### Narrow a watch
 
-For cars, **Search keywords** applies to each selected model. Open **More car filters** for condition, availability, body style, fuel, transmission, 4WD, seats, doors, colour, import history, safety rating and background checks. Select **Brand new** to enable availability. Trade Me applies these filters before Motorwatch downloads listings. **Vehicle specifications** applies exact matches to the downloaded details.
+Both vehicle types support year, engine size, odometer, region, district and special offers. Leaving a field blank applies no limit. Select a region to see its districts.
 
-### Search for motorcycles
+Price limits decide which vehicles you hear about. Motorwatch still collects dearer and cheaper ones, so deals are compared with the whole market.
 
-In **New search**, switch to **Motorcycle** above **Name**. For a Yamaha R3 search, select **Sports** under **Motorcycle style**, enter `yamaha` for **Make**, and enter `R3` for **Search keywords**. Choose **Any style** to search across styles. You can also filter by engine hours, fuel type and LAMS approval.
+Choose a make to see model suggestions from the corresponding vehicle type in your inventory. You can also type your own values. For cars, **More filters** has condition, availability, keywords, 4WD, safety rating and background checks, which Trade Me applies. **Vehicle details**, such as transmission, body style and fuel, are matched exactly after Motorwatch reads each vehicle's page. Select **Brand new** to enable availability.
 
-Choose **Motorcycle** on the alert rule too. Searches use keywords while alert rules match a model. Motorwatch groups known spelling and cosmetic variants, including Yamaha YZF R3 and YZF R3 Matte Black, under YZF-R3. It retains the advertised model in the details and keeps distinct trims such as ABS separate. Existing searches and rules default to **Car**.
+### Watch for motorcycles
+
+Switch to **Motorcycle** in the watch. For a Yamaha R3, enter `yamaha` for **Make** and `R3` for **Model or keywords**. Choose a **Style** or leave it as **Any style**. You can also filter by engine hours, fuel type and LAMS approval.
+
+Trade Me searches motorcycles by keyword. Motorwatch groups known spelling and cosmetic variants, including Yamaha YZF R3 and YZF R3 Matte Black, under YZF-R3. It retains the advertised model in the details and keeps distinct trims such as ABS separate.
 
 ### How vehicle matching works
 
@@ -161,29 +164,25 @@ A complete car search can expire listings only within its Trade Me make and mode
 
 ### Browse mixed inventories
 
-In **Listings**, switch between **All vehicles**, **Cars** and **Motorcycles**. The browser remembers your choice. Switching clears the model and specification filters and returns to the first page. Select **Motorcycles → Filters** to narrow results by style, engine capacity, engine hours, fuel or LAMS status. **Unknown** means the scraped details do not confirm approval or non-approval. Zero engine hours is a measured value, distinct from missing hours.
+In **Vehicles**, switch between **All vehicles**, **Cars** and **Motorcycles**. The browser remembers your choice. Select **Motorcycles → Filters** to narrow results by style, engine capacity, engine hours, fuel or LAMS status. **Unknown** means the scraped details do not confirm approval or non-approval. Zero engine hours is a measured value, distinct from missing hours.
 
-## Set up deal alerts
+## Get told about deals
 
-1. Open **Settings → Notifications** and enable a delivery channel. **Send test** sends a simulated deal to the saved destination.
-2. Under **Deal alerts**, select **New rule**. Set the make, model, maximum price, and minimum discount.
-3. If you only want manual vehicles, set **Transmission** to `Manual` on the rule. This keeps automatic vehicles out of the comparison even if another search collects them.
-4. Save the rule. Review the queue and select **Send alerts** for immediate delivery.
+1. Open **Settings** and set up email, Discord or a webhook. **Send test** sends a simulated deal to the saved destination. You can also do this from inside a watch.
+2. In the watch, choose **When one is a good deal** or **For every new listing**, and turn on the channels to use. **How deals are judged** sets the minimum discount and how similar the compared vehicles must be.
+3. Open **Vehicles → Deals** to see every current match. Select **Send now** to deliver waiting matches without waiting for the next check.
 
-### Schedule searches and digests
+Turn on **Desktop notifications** in **Settings** to be told by the browser while Motorwatch is open in a tab. This setting belongs to that browser and needs no channel.
 
-Open **Settings → Schedule**. Searches collect listings. Alert rules evaluate the listings already in the database. For example, you can check the full market each morning and watch cheaper cars throughout the day.
+### When watches run
 
-| Search or rule | Frequency | Delivery |
-| --- | --- | --- |
-| Search for all MX-5s | Daily at 08:00 | — |
-| Search for MX-5s under $10,000 | Every 15 minutes | — |
-| Alert at 10% below median | Daily at 08:00 | Email |
-| Alert under $10,000 and 25% below median | Every 15 minutes | Discord |
+A watch checks Trade Me and then sends its matches. Docker uses Auckland time, and intervals start at midnight. Keep Motorwatch running for scheduled checks. **Only when I ask** turns off automatic checks. **Pause** stops checks and messages until you resume.
 
-Choose channels on each alert rule and select **Save schedule**. Inactive channels stay unavailable until you enable them in **Notifications**. Turn off every channel on a rule to mute it.
+To compare against a full market but hear about cheap cars quickly, use one watch with a price limit instead of two. The limit narrows what you are told about, not what is collected.
 
-Docker uses Auckland time. Intervals start at midnight, and searches run before digests due in the same minute. Keep Motorwatch running for scheduled jobs. **Manual only** turns off automatic runs for that row. New searches and alert rules added in the dashboard start as daily at 18:00. Renaming or deleting one updates its schedule.
+### Upgrading from searches, alert rules and schedules
+
+The first start converts them into watches. A search and the alert rules for the same vehicle become one watch, and the old files stay beside it as `searches.json.before-watches`, `alerts.json.before-watches` and `schedule.json.before-watches`. A watch has one schedule, so its messages now go out after its checks. Review **Watches** once after upgrading.
 
 ### Delivery formats
 
@@ -193,15 +192,15 @@ Docker uses Auckland time. Intervals start at midnight, and searches run before 
 | Discord | An embed with prices and listing links. Large digests include the full list as a text attachment. |
 | HTTPS webhook | JSON with an `event` of `test`, `deal`, or `digest`. A digest contains a `deals` array. |
 
-Each channel receives a listing once at a given price, even when several rules match. If delivery fails, the next run retries deals that still qualify. Check **Activity** for errors.
+Each channel receives a listing once at a given price, even when several watches match. If delivery fails, the next run retries deals that still qualify. Check **Activity** for errors.
 
 ## How price comparisons work
 
-**Listings** groups active, priced vehicles by make and model and excludes known auctions. Specification filters change the comparison group. Price and location filters narrow the rows you see.
+**Vehicles** groups active, priced vehicles by make and model and excludes known auctions. Specification filters change the comparison group. Price and location filters narrow the rows you see.
 
-**Deal alerts** exclude the vehicle under review. The rule compares other active listings of the same make, model, and sale type within the selected year and mileage limits. At least two comparisons must qualify. A vehicle missing a required specification cannot match that filter.
+**Deals** exclude the vehicle under review. The watch compares other active listings of the same make, model, and sale type within the selected year and mileage limits. At least two comparisons must qualify. A vehicle missing a required specification cannot match that filter.
 
-For example, a $10,000 listing alongside $12,000 and $16,000 listings has an active model median of $12,000. If both other cars qualify for the rule, the alert median is $14,000. When several rules match, the review names the rule supplying the displayed comparison. A channel can receive a different comparison if its first eligible rule differs. Sending rechecks eligibility and previous deliveries.
+For example, a $10,000 listing alongside $12,000 and $16,000 listings has an active model median of $12,000. If both other cars qualify for the watch, the deal median is $14,000. When several watches match, the deal names the one supplying the displayed comparison. A channel can receive a different comparison if its first eligible watch differs. Sending rechecks eligibility and previous deliveries.
 
 Motorwatch can reuse vehicle details for seven days when price, mileage and cover photo stay unchanged. A changed cover triggers a refresh. If a detail page supplies specifications without photos, Motorwatch retries on the next scrape after 24 hours and keeps any known gallery for the same cover.
 
@@ -214,11 +213,11 @@ If a search fails, Motorwatch keeps the other results and marks the run **Incomp
 | Location | Contents |
 | --- | --- |
 | `data/motorwatch.db` | Listings, search history, and delivery records |
-| `data/searches.json`, `data/alerts.json`, `data/schedule.json` | Searches, alert rules, and schedules |
+| `data/watches.json` | Watches and search depth |
 | `data/mcp.json`, `data/mcp-access.json` | MCP enablement, permissions and token hashes. Restore together. |
 | `data/notifications.enc` | Encrypted notification settings |
 | `motorwatch-key` Docker volume | Encryption key |
-| Browser local storage | Bookmarks and page size |
+| Browser local storage | Bookmarks, page size and desktop notifications |
 
 **Back up the data directory and the key volume before removing volumes or changing the Compose project name.** Stop Motorwatch with `docker compose stop` before copying the database. Store the key backup separately. Start the service again with `docker compose start`.
 
@@ -227,7 +226,7 @@ If a search fails, Motorwatch keeps the other results and marks the run **Incomp
 1. Run `docker compose stop motorwatch`. Keep the Compose project name and record the image version with the backup.
 2. Copy the entire stopped `data/` directory, including SQLite sidecar files if present. In Docker Desktop, locate the volume mounted at `/keys` on this project's Motorwatch container and export it separately. Protect both backups and keep the key archive in separate encrypted storage. Restart with `docker compose start motorwatch`.
 3. For a recovery rehearsal, use a separate project directory and a fresh project name. Keep the original backups intact. Restore the data copy into its own `data/` directory. Run `docker compose create motorwatch` there to create the new volume without starting the server. Import the matching key archive into that new volume. Verify the application user owns the restored files and `master.key` has mode 0600.
-4. Keep the rehearsal offline to prevent scheduled deliveries. With the regular instance stopped to free port 5000, run `docker compose start motorwatch`. Check the listings, saved searches and configured channel indicators locally. If decryption fails, stop the rehearsal and check the backup pair. Preserve both files. Never replace the key to recover an existing store.
+4. Keep the rehearsal offline to prevent scheduled deliveries. With the regular instance stopped to free port 5000, run `docker compose start motorwatch`. Check the vehicles, watches and configured channel indicators locally. If decryption fails, stop the rehearsal and check the backup pair. Preserve both files. Never replace the key to recover an existing store.
 5. For a real recovery, retain the previous installation until verification succeeds. Reconnect only the intended instance after checking its schedules. Browser bookmarks require separate browser backups.
 
 ## Troubleshooting
@@ -236,8 +235,8 @@ If a search fails, Motorwatch keeps the other results and marks the run **Incomp
 | --- | --- |
 | The page fails to load | Run `docker compose ps` and `docker compose logs motorwatch`. Check whether another service uses port 5000. |
 | SQLite reports a read-only database | Check that the container user (UID 1000) can write to both the database and its parent directory. SQLite creates files beside the database. |
-| A cheap listing has no alert | Check the lookback period, required specifications, minimum comparisons, and enabled channels. |
-| A missing listing stays active | Check **Activity** for incomplete searches. Increase the page limit in **Searches** if the results exceed it. |
+| A cheap vehicle is not a deal | In the watch, check the days since listing, required specifications, minimum comparisons, and enabled channels. |
+| A missing listing stays active | Check **Activity** for incomplete searches. Increase **Search depth** in **Settings** if the results exceed it. |
 
 ## Development
 

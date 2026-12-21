@@ -13,12 +13,19 @@ function setup(){
   make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null,
   inScope:true,median:10059.5,priced:120,delta:i===120?null:i-59.5
  }))
- const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:{total:0,items:[],channels:[]},options:{models:['BMW I8','YAMAHA R3'],motorcycle_models:['YAMAHA R3'],locations:[],attributes:{},top:20000},runs:[]}
+ const fixtures={listings,settings:{mcp:false,max_pages:10,attribute_fields:[],watches:[
+   {id:"a",name:"Test alert",filter:{vehicle_type:"car",make:"mazda",model:"mx-5"},alert:{mode:"deals",max_price:20000,min_discount:10,days_back:3,year_window:2,min_comps:2,channels:[]},interval:1440,hour:18,minute:0,paused:false},
+   {id:"b",name:"Daily",filter:{vehicle_type:"motorcycle",make:"yamaha"},alert:{mode:"off"},interval:0,hour:18,minute:0}]},
+  channels:{email:{},discord:{},generic:{}},
+  checks:[{watch:"a",checked:Date.now()/1000-60,vehicles:120},{watch:"b",checked:Date.now()/1000-60,vehicles:0,problem:"Trade Me stopped answering"}],
+  deals:{total:0,waiting:0,items:[],channels:[],watches:{}},options:{models:['BMW I8','YAMAHA R3'],motorcycle_models:['YAMAHA R3'],locations:[],attributes:{},top:20000},runs:[]}
  fixtures.options.makes={car:{bmw:['i8'],subaru:['legacy']},motorcycle:{yamaha:['YZF-R3'],bmw:['S 1000 RR']}}
+ window.fixtures=fixtures
+ window.EventSource=class{constructor(){window.events=this}}
  const reply=value=>({ok:true,json:async()=>structuredClone(value)})
  window.fetch=async (url,options)=>{
   const args=JSON.parse(options?.body||'{}')
-  if(url.startsWith('/api/dashboard'))return reply({runs:[],settings:fixtures.settings,channels:{},revision:'1'})
+  if(url.startsWith('/api/dashboard'))return reply({runs:fixtures.runs,settings:fixtures.settings,channels:fixtures.channels,checks:fixtures.checks,revision:'1'})
   if(url==='/api/point'){
    window.pointFetches=(window.pointFetches||0)+1
    return reply(listings.slice(0,120).map((car,rank)=>({...car,rank,total:120,bin:Math.round(rank*1024/119),delta:rank-59.5})))
@@ -301,7 +308,6 @@ async function verify(dark,measure,reduced,fallback){
  check(extract()['LAMS approved']===null,'missing LAMS badge clears stale approval')
  const fetchDashboard=window.fetch
  await refresh()
- clearTimeout(timer)
  window.fetch=async()=>{throw new TypeError('Failed to fetch')}
  config=null
  await refresh().catch(error)
@@ -336,9 +342,22 @@ async function verify(dark,measure,reduced,fallback){
   el.value=value
   el.dispatchEvent(new Event(el.type==='search'?'input':'change'))
  }
+ const close=async()=>{
+  const closed=new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}))
+  dialog.close()
+  await closed
+  await settled()
+ }
+ const visit=async(go,test,label)=>{
+  go()
+  for(let i=0;i<120&&!test();i++)await settle()
+  await document.activeViewTransition?.finished
+  await settled()
+  check(test(),label)
+ }
  check(dialog.closedBy==='any'&&typeof dialog.requestClose==='function','native dialog dismissal')
  check(size===10&&!saved.size&&ids().length===10,'invalid preferences')
- check($('.cost b').textContent==='$10,000'&&$('tbody .cost').textContent.includes('Median $10,059.5')&&$('tbody .name').textContent.includes('120 priced'),'inline price evidence')
+ check($('.cost b').textContent==='$10,000'&&$('tbody .cost').textContent.includes('Median $10,060')&&$('tbody .name').textContent.includes('120 priced'),'inline price evidence')
  check(!comparison({inScope:true,price:10,delta:null}).includes('below'),'missing reference')
  const evidence=review({title:'Car',price:50,median:100,discount:50,comparisons:4,filter:'A, B',comparisonRule:'A',channels:['email']})
  check(evidence.includes('4 other vehicles')&&evidence.includes('$50 below')&&evidence.includes('A, B'),'rule evidence')
@@ -351,13 +370,13 @@ async function verify(dark,measure,reduced,fallback){
  }
  const pendingRows=refresh()
  await blocked
- check($('tbody tr')&&!$('#subtitle').textContent.includes('Last search'),'hold completed run marker')
+ check($('tbody tr')&&!$('#subtitle').textContent.includes('Last checked'),'hold completed run marker')
  follow=1
  await progress()
  check(!$('#job').textContent.includes('complete'),'hold completion notification')
  releaseRows()
  await pendingRows
- check($('#subtitle').textContent.includes('Last search'),'publish completed run marker')
+ check($('#subtitle').textContent.includes('Last checked'),'publish completed run marker')
  check($('#job').textContent.includes('complete'),'publish completion notification')
  dismissToast()
  {
@@ -365,7 +384,7 @@ async function verify(dark,measure,reduced,fallback){
   let health={busy:true,last:2,inventory:7,progress:'bmw i8',done:1,total:4},browses=0
   let price
   window.fetch=async(url,options)=>{
-   if(url.startsWith('/api/dashboard'))return Response.json({inventory:7,runs:[{id:2,job:'scraper',result:'running',started:'2025-04-01'}],settings:config,channels:{},revision:'1'})
+   if(url.startsWith('/api/dashboard'))return Response.json({inventory:7,runs:[{id:2,job:'scraper',result:'running',started:'2025-04-01'}],settings:config,channels,revision:'1'})
    if(url==='/api/health')return Response.json(health)
    const response=await fetchDashboard(url,options)
    if(url!=='/api/browse')return response
@@ -377,31 +396,30 @@ async function verify(dark,measure,reduced,fallback){
   }
   await refresh()
   browses=0
-  await poll()
+  await receive(health,true)
   check(browses===0,'unchanged inventory keeps rows')
   const bar=$('#job progress')
   check(!bar.hidden&&bar.max===4&&bar.value===1,'search progress')
   price=9999
   health.inventory=8
   dialog.showModal()
-  await poll()
+  await receive(health,true)
   check(browses===0,'postpone rows under a dialog')
   dialog.close()
   $('#results [data-act="save:1"]').focus()
   const kept=$('#results tr[data-id="2"]')
-  await poll()
+  await receive(health,true)
   check(browses===1&&$('#results tr[data-id="1"] .cost b').textContent==='$9,999','show rows saved mid-search')
   check($('#results tr[data-id="2"]')===kept,'keep unchanged rows')
   check(document.activeElement===$('#results [data-act="save:1"]'),'keep focus on a replaced row')
-  await poll()
+  await receive(health,true)
   check(browses===1,'refresh once per save')
   window.fetch=async(url,options)=>url.startsWith('/api/dashboard')
    ?Response.json({runs:[{id:2,job:'scraper',result:'Incomplete: 4 listings seen',started:'2025-04-01'}]}):fetchDashboard(url,options)
   await refresh()
-  check($('#job').textContent.includes('Search incomplete')&&$('#subtitle').textContent.includes('Search incomplete'),'incomplete search')
+  check($('#job').textContent.includes('Check incomplete')&&$('#subtitle').textContent.includes('Last check incomplete'),'incomplete search')
   dismissToast()
-  clearTimeout(timer)
-  window.fetch=fetchDashboard
+   window.fetch=fetchDashboard
   await refresh()
  }
  let releaseOlder
@@ -467,6 +485,7 @@ async function verify(dark,measure,reduced,fallback){
  const cancelled=new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}))
  dialog.requestClose()
  await cancelled
+ await settled()
  check(vehicleSignal.aborted&&alertSignal.aborted,'closing detail cancels both requests')
  completeVehicle(Response.json({title:'Cancelled',related:[]}))
  await settle()
@@ -527,6 +546,7 @@ async function verify(dark,measure,reduced,fallback){
   const closed=new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}))
   dialog.requestClose()
   await closed
+  await settled()
   check(document.activeElement===openerBadge,'badge focus restored')
  }
  const galleryMetrics=await galleryProbe(check)
@@ -611,7 +631,7 @@ async function verify(dark,measure,reduced,fallback){
  document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))
  check(peek.hidden,'dismiss market outside')
  const first=$('tbody tr'),head=$('thead tr'),pager=$('#size')
- const menu=$('nav summary')
+ const menu=$("nav a")
  menu.focus()
  let churn=0
  const observer=new MutationObserver(records=>{churn+=records.length})
@@ -619,7 +639,7 @@ async function verify(dark,measure,reduced,fallback){
  await refresh()
  observer.disconnect()
  check(!churn,'unchanged refresh mutated '+churn+' nodes')
- check(menu===$('nav summary')&&document.activeElement===menu,'keep focus on unchanged navigation')
+ check(menu===$("nav a")&&document.activeElement===menu,'keep focus on unchanged navigation')
  check(first===$('tbody tr'),'reuse rows after refresh')
  change('.search input','car')
  await settle()
@@ -663,8 +683,7 @@ async function verify(dark,measure,reduced,fallback){
  await settle()
  $('tbody .bookmark button').click()
  await settle()
- change('#statusFilter','Saved')
- await settle()
+ await visit(()=>$('.tabs [data-section=saved]').click(),()=>location.search.includes('tab=saved')&&$('tbody').rows.length===10&&ids()[0]===1,'saved tab')
  check(saved.size===11&&ids().length===10,'saved')
  $('[data-act="page:1"]').click()
  await settle()
@@ -676,11 +695,6 @@ async function verify(dark,measure,reduced,fallback){
  await settle()
  check($('tbody tr')===retained&&ids().length===9,'saved row reuse')
  check(document.activeElement===$('tbody .bookmark button'),'focus after removal')
- const close=async()=>{
-  const closed=new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}))
-  dialog.close()
-  await closed
- }
  const opener=$('.title')
  opener.focus()
  opener.click()
@@ -691,32 +705,19 @@ async function verify(dark,measure,reduced,fallback){
  await settle()
  await close()
  check(document.activeElement===$('.title'),'focus after dialog removal')
- change('#statusFilter','Active')
+ await visit(()=>$('.tabs [data-section=all]').click(),()=>!location.search.includes('saved'),'all tab')
  await settle()
  check($('tbody time').dateTime==='2025-01-01T00:00:00.000Z','machine-readable date')
  // Browser history should restore the listing state captured when leaving it.
+ // Browser history should restore the listing state captured when leaving it.
  change('.search input','car 1')
  await settle()
- const returnSearch=$('.search input')
- returnSearch.focus({preventScroll:true})
+ $('.search input').focus({preventScroll:true})
  const returnTop=Math.min(180,document.documentElement.scrollHeight-innerHeight)
  window.scrollTo(0,returnTop)
- const waitForHash=()=>new Promise(resolve=>window.addEventListener('hashchange',resolve,{once:true}))
- const alertsNavigation=waitForHash()
- location.hash='alerts'
- await alertsNavigation
- for(let i=0;i<40&&view!=='alerts';i++)await settle()
- await document.activeViewTransition?.finished
- check(view==='alerts','history test navigated to alerts')
- const listingsNavigation=waitForHash()
- history.back()
- await listingsNavigation
- // Route rendering and state restoration can finish after hashchange.
- for(let i=0;i<40&&(view!=='listings'||$('.search input')?.value!=='car 1'||document.activeElement!==$('.search input'));i++)await settle()
- await document.activeViewTransition?.finished
- check(view==='listings'&&$('.search input').value==='car 1','history restores filtered listing')
+ await visit(()=>$('nav a[href="/watches"]').click(),()=>view==='watches','leave the list')
+ await visit(()=>history.back(),()=>view==='listings'&&$('.search input')?.value==='car 1'&&document.activeElement===$('.search input'),'history restores search and focus')
  check(Math.abs(scrollY-returnTop)<2,'history restores listing scroll')
- check(document.activeElement===$('.search input'),'history restores search focus')
  change('.search input','')
  await settle()
  window.scrollTo(0,0)
@@ -726,12 +727,11 @@ async function verify(dark,measure,reduced,fallback){
  const original=summary.innerHTML
  summary.innerHTML=original.repeat(30)
  check(getComputedStyle(summary.firstElementChild).contentVisibility==='visible','first market eager')
- if(CSS.supports('content-visibility:auto')&&CSS.supports('contain-intrinsic-block-size:auto 90px')){
-  check(getComputedStyle(summary.lastElementChild).contentVisibility==='auto','offscreen market containment')
- }
- summary.scrollTop=summary.scrollHeight
+ if(CSS.supports('content-visibility:auto'))check(getComputedStyle(summary.lastElementChild).contentVisibility==='auto','offscreen market containment')
+ check(summary.offsetHeight<260,'markets stay in one row')
+ summary.scrollTo({left:summary.scrollWidth,behavior:'instant'})
  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
- check(summary.lastElementChild.getBoundingClientRect().top<summary.getBoundingClientRect().bottom,'last market reachable')
+ check(summary.lastElementChild.getBoundingClientRect().left<summary.getBoundingClientRect().right,'last market reachable')
  summary.innerHTML=original
  const resize=async width=>{
   frameElement.width=width
@@ -752,10 +752,6 @@ async function verify(dark,measure,reduced,fallback){
    if(fallback)check(nav.style.getPropertyValue('--menu-top'),'position fallback')
    const box=nav.getBoundingClientRect(),bar=$('aside').getBoundingClientRect()
    check(Math.abs(box.top-bar.bottom-5)<1&&Math.abs(box.width-bar.width+2)<1,'popover position '+width+' '+JSON.stringify(box))
-   $('nav summary').click()
-   check($('nav details').open,'nested menu')
-   document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}))
-   check(!$('nav details').open&&nav.matches(':popover-open'),'nested escape')
    $('#menu').click()
    check(!shown('nav'),'native toggle')
    if(width===809)$('#menu').click()
@@ -767,25 +763,17 @@ async function verify(dark,measure,reduced,fallback){
   filter.focus()
   filter.click()
   await settle()
-  check(document.activeElement===$('dialog select[name=vehicle_type]'),'filter focus')
+  check(document.activeElement===$('dialog select[name=model]'),'filter focus')
   check($('fieldset.price-range input')&&dialog.scrollWidth<=dialog.clientWidth,'price controls '+width)
   const columns=getComputedStyle($('dialog .grid')).gridTemplateColumns.split(' ').length
   check(columns===(width<=480?1:2),'filter columns '+width)
   if(width===320){
-   const model=$('dialog select[name=model]')
-   model.value='BMW I8'
-   change('dialog select[name=vehicle_type]','motorcycle')
-   check(!model.value&&model.options[1].disabled&&!model.options[2].disabled,'motorcycle models only')
-   check(!$('dialog .bike-specs').disabled&&$('dialog .car-specs').disabled,'bike filters only')
-   $('dialog [name=lams]').value='unknown'
-   $('dialog [name=engine_hours_min]').value='0'
    const slider=$('#floor')
    const initial=slider.value
    slider.value=slider.step
    await close()
    filter.click()
    await settle()
-   check(!$('dialog select[name=vehicle_type]').value&&!model.options[1].disabled,'discard unsaved vehicle type')
    check($('#floor')===slider&&slider.value===initial,'reuse filters without unsaved edits')
   }
   await close()
@@ -807,150 +795,284 @@ async function verify(dark,measure,reduced,fallback){
  check($('tbody .name').textContent.includes('321 cc · Sports · LAMS approved · 0 h'),'bike information')
  check($('.vehicle-types [data-type=motorcycle] span').textContent==='1','vehicle count')
  await listingFilters()
+ const bikeModels=$('dialog select[name=model]')
+ check(bikeModels.querySelector('[value="BMW I8"]').disabled&&!bikeModels.querySelector('[value="YAMAHA R3"]').disabled,'motorcycle models only')
+ check(!$('dialog .bike-specs').disabled&&$('dialog .car-specs').disabled,'bike filters only')
  $('dialog [name=lams]').value='unknown'
  $('dialog [name=engine_hours_min]').value='0'
  $('dialog form').requestSubmit()
  await settle()
  check(sentScope.lams==='unknown'&&sentScope.engine_hours_min===0,'LAMS unknown and zero engine hours')
+ // Filters show as chips, live in the address and can be removed one by one.
+ const chip=text=>[...document.querySelectorAll('#chips [data-chip]')].find(el=>el.textContent.includes(text))
+ check(chip('LAMS unknown')&&chip('From 0 hours')&&chip('Clear all'),'filter chips')
+ check(new URLSearchParams(location.search).get('type')==='motorcycle'&&location.search.includes('lams=unknown')&&location.search.includes('engine_hours_min=0'),'filters in the address')
+ chip('LAMS unknown').click()
+ await settle()
+ check(!sentScope.lams&&sentScope.engine_hours_min===0&&!chip('LAMS unknown'),'remove one filter')
+ await visit(()=>history.back(),()=>chip('LAMS unknown')&&sentScope.lams==='unknown','Back restores a removed filter')
+ chip('LAMS unknown').click()
+ await settle()
+ chip('From 0 hours').click()
+ await settle()
  $('.vehicle-types [data-type=""]').click()
  await settle()
  check(!sentScope.lams&&$('#summary')===initialTree,'return to cached all vehicles chart')
  window.fetch=preSwitchFetch
- settings()
- check($('fieldset.routes legend').textContent.includes('Test alert'),'channel grouping')
- for(const width of [390,1280]){
+ // A market card narrows the list to its model.
+ $('#summary h2 button').click()
+ await settle()
+ check(location.search.includes('model=TEST+MODEL')&&chip('Test Model'),'market opens its model')
+ chip('Test Model').click()
+ await settle()
+ check(!location.search.includes('model='),'model chip clears')
+
+ // Deals are a tab of the same page.
+ const deal={listing_id:'1',title:'Car 1',price:10000,median:12500,discount:20,comparisons:9,filter:'Test alert',comparisonRule:'Test alert',channels:[],sent:false,kilometres:5000,location:'Nelson'}
+ fixtures.deals={total:1,waiting:0,items:[deal],channels:[],revision:'d',start:0,watches:{'Test alert':1}}
+ await visit(()=>$('.tabs [data-section=deals]').click(),()=>$('#deals .deal'),'deals tab')
+ check(location.search==='?tab=deals'&&!shown('#listing-panel')&&shown('#deals')&&$('#deals .deal').textContent.includes('9 other vehicles')&&$('#deals .deal').textContent.includes('Nelson'),'deal evidence')
+ check($('.tabs [data-section=deals] b').textContent==='1','deal count')
+ for(const width of [320,390,1280]){
   await resize(width)
-  check(document.documentElement.scrollWidth<=width,'schedule overflow '+width)
-  const columns=getComputedStyle($('#times .panel:last-of-type')).gridTemplateColumns.split(' ')
-  check(columns.length===(width===390?1:2),'schedule columns '+columns)
-  const [firstRow,secondRow]=document.querySelectorAll('.cadence')
-  check(firstRow.getBoundingClientRect().left===secondRow.getBoundingClientRect().left,'aligned schedules')
-  check(getComputedStyle($('.timing')).gridTemplateColumns.startsWith('subgrid'),'shared schedule tracks')
+  check(document.documentElement.scrollWidth<=width,'deals overflow '+width)
  }
+ await visit(()=>$('#deals .title').click(),()=>dialog.open&&location.search.includes('vehicle=1'),'a vehicle has an address')
+ check(dialog.offsetWidth>900,'wide vehicle view')
+ await visit(()=>history.back(),()=>!dialog.open&&location.search==='?tab=deals','Back closes the vehicle')
+ await visit(()=>$('.tabs [data-section=all]').click(),()=>shown('#listing-panel')&&$('tbody tr'),'back to all vehicles')
+ fixtures.deals={total:0,waiting:0,items:[],channels:[],watches:{}}
+ // Updates arrive as events. Losing the stream says so, and it recovers.
+ for(let i=0;i<40&&!window.events;i++)await settle()
+ check(window.events,'open the event stream')
+ window.events.onerror()
+ check($('#health').textContent==='Disconnected','lost connection')
+ window.events.onmessage({data:JSON.stringify({busy:false,last:0,inventory})})
+ for(let i=0;i<40&&$('#health').textContent!=='Server online';i++)await settle()
+ check($('#health').textContent==='Server online','connection recovers')
+ {
+  // Desktop alerts skip what was there when they were turned on, and never repeat.
+  const live=await import('/ui/live.js'),shownNotices=[],store=new Map(),blockedStorage=localStorage
+  const NativeNotification=window.Notification
+  Object.defineProperty(window,'localStorage',{configurable:true,writable:true,value:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}})
+  window.Notification=class{
+   static permission='default'
+   static async requestPermission(){return this.permission='granted'}
+   constructor(title,options){shownNotices.push(title+' '+options.body)}
+   close(){}
+  }
+  const match=(id,price)=>({listing_id:id,title:'Match '+id,price,filter:'Test alert'})
+  fixtures.deals.items=[match('1',900)]
+  await live.setDesktopAlerts(true)
+  await live.announce()
+  check(!shownNotices.length,'existing matches stay quiet')
+  fixtures.deals.items=[match('1',900),match('2',800)]
+  await live.announce()
+  await live.announce()
+  check(shownNotices.length===1&&shownNotices[0].includes('Match 2')&&shownNotices[0].includes('$800'),'announce a new match once')
+  fixtures.deals.items=[match('1',700),match('2',800)]
+  await live.announce()
+  check(shownNotices.length===2&&shownNotices[1].includes('$700'),'announce a lower price')
+  await live.setDesktopAlerts(false)
+  fixtures.deals.items=[match('3',1)]
+  await live.announce()
+  check(shownNotices.length===2,'desktop alerts off')
+  fixtures.deals.items=[]
+  window.Notification=NativeNotification
+  Object.defineProperty(window,'localStorage',{configurable:true,writable:true,value:blockedStorage})
+ }
+ // Every page has its own address, and moving between them keeps one document.
  await resize(390)
  $('#menu').click()
  const nativeTransition=document.startViewTransition?.bind(document)
  let transition
  if(nativeTransition)document.startViewTransition=update=>transition=nativeTransition(update)
- const navigated=new Promise(resolve=>window.addEventListener('hashchange',resolve,{once:true}))
- $('nav a[href="#alerts"]').click()
- await navigated
+ await visit(()=>$('nav a[href="/watches"]').click(),()=>view==='watches','watches page')
  if(nativeTransition&&matchMedia('(prefers-reduced-motion:no-preference)').matches){
   check(transition,'route transition started')
   await transition.finished
  }else check(!transition,'instant navigation')
- check(view==='alerts'&&!shown('nav')&&document.activeElement===$('h1'),'route dismissal')
- const previous=config.alerts
- const writes=[]
- window.fetch=async(url,options)=>{
-  writes.push(JSON.parse(options.body))
-  return Response.json({error:'Test rejection'},{status:409})
- }
- await edit('0')
- $('dialog input[name=all_matches]').click()
- check($('dialog [name=min_comps]').matches(':disabled')&&!new FormData($('dialog form')).has('km_window'),'all matches ignores comparisons')
- $('dialog input[name=all_matches]').click()
- check(!$('dialog [name=min_comps]').matches(':disabled'),'comparison mode restored')
- $('dialog input[name=name]').value='Updated'
- const submitEdit=()=>$('dialog form').onsubmit({preventDefault(){},currentTarget:$('dialog form')})
- await submitEdit()
- check(writes[0].value[0].name==='Updated'&&previous[0].name==='Test alert'&&dialog.open,'immutable edit')
- window.confirm=()=>true
- await $('dialog [data-act=delete]').onclick()
- check(writes[1].value.length===1&&writes[1].value[0].name==='Daily'&&previous.length===2,'immutable delete')
- await close()
- await edit('new')
- $('dialog input[name=name]').value='New'
- await submitEdit()
- await submitEdit()
- check(writes[3].value.length===3&&previous.length===2,'retry without duplicate insert')
- await close()
+ check(location.pathname==='/watches'&&!shown('nav')&&document.activeElement===$('h1'),'route dismissal')
  document.startViewTransition=undefined
- const searchesReady=new Promise(resolve=>window.addEventListener('hashchange',resolve,{once:true}))
- location.hash='searches'
- await searchesReady
- const oldSearches=config.searches
- let previewed
- const sampleLink='https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/sports/yamaha/search?search_string=R3'
- let updated
- let problems=['Trade Me has no mazda model called “mx5”. Try “mx-5”.']
- const checks=[]
- window.fetch=async(url,options)=>{
-  if(url==='/api/search-preview'){
-   previewed=JSON.parse(options.body)
-   return Response.json({urls:[sampleLink]})
-  }
-  if(url==='/api/search-check'){
-   checks.push(JSON.parse(options.body))
-   return Response.json({problems})
-  }
-  if(url.startsWith('/api/dashboard'))return Response.json({runs:[],settings:updated,channels:{},revision:'2'})
-  if(url!=='/api/settings')return fetchDashboard(url,options)
-  if(options?.body){
-   const payload=JSON.parse(options.body)
-   check(payload.key==='searches'&&payload.previous.filter_sets.length===0,'previous searches')
-   updated={...config,searches:payload.value}
-  }
-  return Response.json(updated)
+ for(const width of [390,1280]){
+  await resize(width)
+  check(document.documentElement.scrollWidth<=width,'watches overflow '+width)
  }
- await edit('new')
- check($('dialog input[name=make]').placeholder==='e.g. mazda'&&!$('dialog input[name=make]').value,'car example only')
- $('dialog [name=year_max]').value='2025'
- $('dialog [name=opt-keywords]').value='leather seats'
- $('dialog [name=opt-body_style][value=sedan]').checked=true
- $('dialog [name=opt-body_style][value=suv]').checked=true
- $('dialog input[name=name]').value='Hybrid'
- $('dialog input[name=model]').value='A, B'
- $('dialog [value=motorcycle]').click()
- check($('dialog select[name=category]').options.length===11&&$('dialog select[name=category]').value==='','motorcycle styles')
- check($('dialog [name=model]:enabled').placeholder==='e.g. R3'&&!$('dialog [name=model]:enabled').value,'bike example only')
- $('dialog [name=category]').value='sports'
- $('dialog [name=model]:enabled').value='R3'
- $('dialog [name=lams_approved]').value='true'
- const bikeMake=$('dialog [name=make]:enabled')
- check([...bikeMake.list.options].some(o=>o.value==='yamaha'),'motorcycle make suggestions')
- check(![...bikeMake.list.options].some(o=>o.value==='subaru'),'excludes car makes')
- bikeMake.value='bmw'
- bikeMake.dispatchEvent(new Event('input'))
- check([...$('dialog [name=model]:enabled').list.options].map(o=>o.value).join()==='S 1000 RR','same make, bike models only')
- bikeMake.value='yamaha'
- bikeMake.dispatchEvent(new Event('input'))
- check([...$('dialog [name=model]:enabled').list.options].some(o=>o.value==='YZF R3'),'model suggestions')
- change('dialog [name=region_id]','2')
- change('dialog [name=district_id]','13')
- check($('dialog [name=district_id]').selectedOptions[0].text==='Auckland City','Trade Me Motors districts')
- $('#search-preview').open=true
- for(let i=0;i<80&&!$('#search-preview a');i++)await settle()
- check(previewed?.district_id===13&&previewed.model==='R3'&&$('#search-preview a')?.href===sampleLink,'preview uses draft')
- $('#search-preview').open=false
- change('dialog [name=region_id]','3')
- check(!$('dialog [name=district_id]').value,'region clears district')
- const bikeForm=new FormData($('dialog form'))
- check(!bikeForm.has('opt-body_style')&&!bikeForm.has('opt-keywords')&&bikeForm.get('category')==='sports','bike excludes car filters')
- check(bikeForm.get('model')==='R3'&&bikeForm.get('lams_approved')==='true'&&bikeForm.get('name')==='Hybrid','motorcycle fields')
- $('dialog [value=car]').click()
- check(!new FormData($('dialog form')).has('category'),'car excludes bike fields')
- check($('#ceiling-note').hidden,'no price warning without a ceiling')
- $('dialog [name=max_price]').value='8000'
- $('dialog [name=max_price]').dispatchEvent(new Event('input'))
- check(!$('#ceiling-note').hidden,'price ceiling warning')
- await submitEdit()
- check(dialog.open&&!updated&&dialog.textContent.includes('Try “mx-5”')&&!$('dialog .bar .primary').disabled,'unknown names are not saved')
- check($('dialog .error').getBoundingClientRect().bottom<=$('dialog .bar').getBoundingClientRect().top+1,'name errors are visible')
- problems=[]
- await submitEdit()
- check(checks.length===2,'names checked on each attempt')
- check($('#content .line.block small')?.textContent.startsWith('Manual only'),'unscheduled searches say so')
- check(!dialog.open&&oldSearches.filter_sets.length===0&&config.searches.filter_sets[0].model.join()==='a,b','save search and reload')
- const savedCar=config.searches.filter_sets[0]
- check(savedCar.year_max===2025&&savedCar.options.keywords==='leather seats'&&savedCar.options.body_style.join()==='sedan,suv','car options persist')
- await edit(0)
- check($('dialog [name=opt-keywords]').value==='leather seats'&&$('dialog [value=sedan]').checked,'reopen car filters')
- const brandNew=$('dialog [value=brandnew]'),inStock=$('dialog [value=instock]')
+ const card=name=>[...document.querySelectorAll('.watch')].find(el=>el.querySelector('h2').textContent===name)
+ check(card('Test alert').textContent.includes('Mazda MX-5')&&card('Test alert').textContent.includes('120'),'watch card shows its vehicle and last count')
+ check(card('Test alert').textContent.includes('Next check'),'watch card shows its next check')
+ check(card('Daily').querySelector('.problem').textContent.includes('Trade Me stopped'),'watch card shows a problem')
+ check(!card('Daily').querySelector('[data-act^="pause:"]')&&card('Daily').textContent.includes('only when you ask'),'manual watch cannot pause')
+
+ // The schedule follows Auckland clocks, including the hour that is skipped.
+ const at=text=>Temporal.ZonedDateTime.from(text+'[Pacific/Auckland]')
+ const next=(w,now)=>nextCheck(w,at(now))?.toPlainDateTime().toString()
+ check(next({interval:1440,hour:18,minute:0},'2026-06-01T17:59')==='2026-06-01T18:00:00','daily check today')
+ check(next({interval:1440,hour:18,minute:0},'2026-06-01T18:00')==='2026-06-02T18:00:00','daily check tomorrow')
+ check(next({interval:240},'2026-06-01T23:10')==='2026-06-02T00:00:00','interval restarts at midnight')
+ check(next({interval:60},'2026-09-27T01:30')==='2026-09-27T03:00:00','clocks going forward')
+ check(nextCheck({interval:60,paused:true})===null&&nextCheck({interval:0})===null,'paused and manual watches have no next check')
+
+ // A Trade Me address fills in the fields it corresponds to.
+ const link=readLink('https://www.trademe.co.nz/a/motors/cars/mazda/mx-5/search?year_min=1998&price_max=15000&odometer_max=150000&body_style=convertible&user_region=2')
+ check(JSON.stringify(link)==='{"filter":{"options":{"body_style":["convertible"]},"vehicle_type":"car","make":"mazda","model":"mx-5","year_min":1998,"max_kms":150000,"region_id":2},"alert":{"max_price":15000}}','read car link')
+ const bikeLink=readLink('https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/sports/yamaha/search?search_string=R3').filter
+ check(bikeLink.category==='sports'&&bikeLink.make==='yamaha'&&bikeLink.model==='R3','read motorcycle link')
+ check(!readLink('https://www.trademe.co.nz/a/marketplace/books')&&!readLink('https://example.com/a/motors/cars/mazda')&&!readLink('mazda'),'refuse other links')
+
+ const writes=[],checks=[],started=[]
+ let problems=['Trade Me has no mazda model called “mx5”. Try “mx-5”.'],reject=false,previewed
+ const sampleLink='https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/sports/yamaha/search?search_string=R3'
+ window.fetch=async(url,options)=>{
+  const body=options?.body&&JSON.parse(options.body)
+  if(url==='/api/search-preview'){previewed=body;return Response.json({urls:[sampleLink]})}
+  if(url==='/api/search-check'){checks.push(body);return Response.json(problems.length?{problems}:{problems,found:8})}
+  if(url==='/api/scraper'){started.push(body);return Response.json({id:0})}
+  if(url==='/api/settings'&&body){
+   writes.push(body)
+   if(reject)return Response.json({error:'Settings changed elsewhere'},{status:409})
+   const watches=[...config.watches],index=watches.findIndex(w=>w.id===body.previous?.id)
+   if(body.value===null)watches.splice(index,1)
+   else if(index<0)watches.push({...body.value,id:'new'})
+   else watches[index]=body.value
+   return Response.json(fixtures.settings={...config,watches})
+  }
+  return fetchDashboard(url,options)
+ }
+ const firstWatch=structuredClone(config.watches[0])
+ $('[data-act="pause:a"]').click()
+ for(let i=0;i<40&&!card('Test alert')?.classList.contains('paused');i++)await settle()
+ check(writes[0].key==='watch'&&!writes[0].previous.paused&&writes[0].value.paused&&card('Test alert').textContent.includes('Paused'),'pause from the card')
+ $('[data-act="pause:a"]').click()
+ for(let i=0;i<40&&card('Test alert')?.classList.contains('paused');i++)await settle()
+ check(!writes[1].value.paused,'resume from the card')
+ await refresh()
+
+ const form=()=>$('#watch-form')
+ const input=(name,value)=>{
+  const el=form().elements[name]
+  el.value=value
+  el.dispatchEvent(new Event('input',{bubbles:true}))
+  el.dispatchEvent(new Event('change',{bubbles:true}))
+ }
+ const saveWatch=async done=>{
+  form().requestSubmit()
+  for(let i=0;i<120&&!done();i++)await settle()
+ }
+ await visit(()=>card('Test alert').querySelector('a[href="/watches/a"]').click(),()=>view==='editor'&&form(),'watch editor')
+ check($('h1').textContent==='Test alert'&&form().elements.model.value==='mx-5'&&form().elements.max_price.value==='20000','editor shows the saved watch')
+ for(const width of [320,390,1280]){
+  await resize(width)
+  check(document.documentElement.scrollWidth<=width,'editor overflow '+width)
+ }
+ form().querySelector('[name=mode][value=all]').click()
+ check($('.tuning').matches(':disabled')&&!new FormData(form()).has('km_window')&&!$('#where').hidden,'every listing ignores comparisons')
+ form().querySelector('[name=mode][value=off]').click()
+ check($('#where').hidden&&!new FormData(form()).has('days_back'),'no alerts hides channels')
+ form().querySelector('[name=mode][value=deals]').click()
+ check(!$('.tuning').matches(':disabled'),'comparison mode restored')
+ input('interval','60')
+ check($('#time').hidden&&$('#when').textContent.includes('Next check'),'hourly check needs no time of day')
+ input('interval','1440')
+ input('name','Updated')
+ reject=true
+ await saveWatch(()=>$('.error').textContent)
+ check(writes[2].value.name==='Updated'&&writes[2].previous.name==='Test alert'&&form()&&$('.error').textContent.includes('elsewhere'),'rejected edit keeps the form')
+ check(!checks.length,'an unchanged vehicle is not checked again')
+ check(JSON.stringify(writes[2].previous)===JSON.stringify({...firstWatch,paused:false}),'edit sends the watch it started from')
+ // Leaving with unsaved changes asks first.
+ let asked=0
+ window.confirm=()=>{asked++;return false}
+ $('nav a[href="/activity"]').click()
+ for(let i=0;i<20&&!asked;i++)await settle()
+ check(asked===1&&view==='editor'&&form().elements.name.value==='Updated','keep unsaved changes')
+ reject=false
+ await saveWatch(()=>view==='watches')
+ check(view==='watches'&&card('Updated')&&location.pathname==='/watches','saved watch returns to the list')
+
+ // A new watch, first with a name that Trade Me does not know.
+ await visit(()=>$('#actions a[href="/watches/new"]').click(),()=>view==='editor'&&form(),'new watch')
+ check(form().elements.make.placeholder==='e.g. mazda'&&!form().elements.make.value,'car example only')
+ $('.more').open=true
+ input('make','mazda')
+ input('model','mx5, Axela')
+ input('year_max','2025')
+ input('opt-keywords','leather seats')
+ check(form().elements.name.placeholder==='Mazda MX5'&&$('.more summary').textContent==='More filters · 1','suggested name and filter count')
+ const inStock=form().querySelector('[value=instock]')
  check(inStock.disabled,'availability needs a new car')
- brandNew.click()
+ form().querySelector('[value=brandnew]').click()
  check(!inStock.disabled,'brand new enables availability')
- dialog.close()
+ form().querySelector('[value=brandnew]').click()
+ input('region_id','2')
+ input('district_id','13')
+ check(form().elements.district_id.selectedOptions[0].text==='Auckland City','Trade Me Motors districts')
+ input('region_id','3')
+ check(!form().elements.district_id.value,'region clears district')
+ const before=writes.length
+ await saveWatch(()=>$('.error').textContent)
+ check(writes.length===before&&form()&&$('.error').textContent.includes('Try “mx-5”')&&!$('.save .primary').disabled,'unknown names are not saved')
+ const errorBox=$('.error').getBoundingClientRect()
+ check(errorBox.top>=0&&errorBox.bottom<=innerHeight,'name errors are visible')
+ problems=[]
+ input('model','mx-5, Axela')
+ $('#try').click()
+ for(let i=0;i<40&&!$('#found a');i++)await settle()
+ check($('#found').textContent.includes('8 vehicles')&&$('#found a').href===sampleLink&&previewed.model.join()==='mx-5,axela','count uses the draft')
+ await saveWatch(()=>started.length)
+ const created=writes.at(-1)
+ check(created.previous===null&&created.value.name==='Mazda MX-5'&&created.value.filter.model.join()==='mx-5,axela'&&created.value.filter.year_max===2025&&created.value.filter.options.keywords==='leather seats','new watch is saved whole')
+ check(started.length===1&&started[0].watch==='new'&&card('Mazda MX-5'),'first check starts after saving')
+ dismissToast()
+
+ // Motorcycles have their own fields and suggestions.
+ await visit(()=>$('#actions a[href="/watches/new"]').click(),()=>view==='editor'&&form(),'new motorcycle watch')
+ input('make','mazda')
+ form().querySelector('[value=motorcycle]').click()
+ await settle()
+ check(form().elements.category.options.length===11&&!form().elements['opt-keywords']&&form().elements.make.value==='mazda','motorcycle fields')
+ check([...$('#makes').options].some(o=>o.value==='yamaha')&&![...$('#makes').options].some(o=>o.value==='subaru'),'motorcycle makes only')
+ input('make','bmw')
+ check([...$('#models').options].map(o=>o.value).join()==='S 1000 RR','same make, bike models only')
+ $('#paste').value='https://example.com/'
+ $('#paste').dispatchEvent(new Event('input',{bubbles:true}))
+ check(!$('#paste').validity.valid&&form().elements.make.value==='bmw','other links leave the form alone')
+ $('#paste').value=sampleLink+'&year_min=2018'
+ $('#paste').dispatchEvent(new Event('input',{bubbles:true}))
+ check(form().elements.make.value==='yamaha'&&form().elements.model.value==='R3'&&form().elements.category.value==='sports'&&form().elements.year_min.value==='2018','pasted link fills the form')
+ window.confirm=()=>true
+ await visit(()=>$('.save a[href="/watches"]').click(),()=>view==='watches','cancel leaves the editor')
+
+ // Deleting asks first and can be cancelled.
+ await visit(()=>navigation.navigate('/watches/a'),()=>view==='editor'&&form(),'open watch to delete')
+ $('[data-act="delete-watch"]').click()
+ check(dialog.open&&dialog.textContent.includes('Vehicles it already found are kept'),'delete explains itself')
+ await close()
+ check(form()&&writes.at(-1).value!==null,'cancelled delete')
+ $('[data-act="delete-watch"]').click()
+ $('dialog .danger').click()
+ for(let i=0;i<60&&view!=='watches';i++)await settle()
+ check(writes.at(-1).value===null&&writes.at(-1).previous.name==='Updated'&&!card('Updated')&&!dialog.open,'delete')
+ window.fetch=fetchDashboard
+
+ // Activity shows each watch, and folds checks that had nothing to say.
+ const quietRun=id=>({id,job:'mailer',result:'0 digests sent · 0 vehicles',started:'2025-04-01T00:00:00Z',finished:'2025-04-01T00:00:01Z',slot:'1'})
+ runs=[quietRun(9),quietRun(8),{id:7,job:'scraper',result:'Incomplete: 5 listings seen',started:'2025-04-01T00:00:00Z',finished:'2025-04-01T00:01:05Z',slot:null,
+  searches:[{watch:'b',name:'Daily',vehicles:2},{watch:'b',name:'Daily',vehicles:3,problem:'Trade Me stopped answering'}]},{id:6,job:'mailer',result:'1 digests sent · 2 vehicles',started:'2025-04-01T00:00:00Z',slot:'1'}]
+ await visit(()=>$('nav a[href="/activity"]').click(),()=>view==='activity','activity page')
+ check(document.querySelectorAll('.quiet').length===1&&$('.quiet summary').textContent.includes('2 notification checks'),'fold empty digests')
+ const entry=$('.run').textContent
+ check(entry.includes('Checked Daily')&&entry.includes('1m 5s')&&entry.includes('Needs attention')&&$('.run li b').textContent==='5'&&$('.run li').textContent.includes('stopped answering'),'activity per watch')
+ check($('.run a[href="/watches/b"]')&&document.querySelectorAll('.run')[1].textContent.includes('Sent 2 vehicles in 1 message'),'activity links and digests')
+ $('.quiet').open=true
+ activity()
+ check($('.quiet').open,'keep an open group')
+ for(const width of [390,1280]){
+  await resize(width)
+  check(document.documentElement.scrollWidth<=width,'activity overflow '+width)
+ }
+ runs=[]
+
  const car={photo:'123.jpg',title:'Test'}
  check(photo(car).includes('loading="lazy"')&&photo(car).includes('decoding="async"')
   &&photo(car,true).includes('loading="eager"')&&photo(car,false,true).includes('loading="eager"'),'images')
@@ -972,13 +1094,15 @@ async function verify(dark,measure,reduced,fallback){
    if(args.action==='create')return Response.json({...permission,require_token:true,clients:[{name:args.name,read_only:args.read_only}],token:'a'.repeat(64)})
    return Response.json(permission)
   }
-  if(url==='/api/settings')return Response.json({...config,mcp:args.value})
-  throw Error('Unexpected AI request '+url)
+  if(url==='/api/settings')return Response.json({...config,...(args.key==='pages'?{max_pages:args.value}:{mcp:args.value})})
+  throw Error('Unexpected settings request '+url)
  }
- const aiReady=waitForHash()
- location.hash='ai'
- await aiReady
+ await visit(()=>$('nav a[href="/settings"]').click(),()=>view==='settings','settings page')
  for(let i=0;i<100&&!$('#policy:enabled');i++)await new Promise(r=>setTimeout(r,20))
+ check(document.querySelectorAll('#channels [data-act^="channel:"]').length===3&&$('#pages').value==='10','one settings page')
+ $('#pages').value='50'
+ await $('#pages').onchange({target:$('#pages')})
+ check(config.max_pages===50&&$('#pages').value==='50','search depth')
  check($('#endpoint')?.textContent===location.origin+'/mcp','MCP endpoint')
  check(!$('#mcp').checked,'MCP off by default')
  for(const width of [390,1280]){
@@ -1032,9 +1156,9 @@ import '/app.js'
 const browser=process.argv[2]||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 let finish,failedPhoto=false
 const server=createServer(async(req,res)=>{
- if(req.url==='/'){
+ if(req.url==='/frame'){
   res.writeHead(200,{'Content-Type':'text/html'})
-  res.end('<iframe src="/dashboard" width="1280" height="800"></iframe>')
+  res.end('<iframe src="/" width="1280" height="800"></iframe>')
  }else if(req.url==='/inter.woff2'||req.url==='/geist.woff2'){
   const font=req.url==='/inter.woff2'?'inter':'geist-mono'
   res.writeHead(200,{'Content-Type':'font/woff2'})
@@ -1050,7 +1174,7 @@ const server=createServer(async(req,res)=>{
   const name=req.url.slice(1)
   res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'})
   res.end(instrument(name,read(name)).replaceAll('https://trademe.tmcdn.co.nz/photoserver/','/photo?slow='))
- }else if(req.url==='/dashboard'){
+ }else if(req.url==='/'){
   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'})
   res.end(page)
  }else if(req.url==='/result'&&req.method==='POST'){
@@ -1061,7 +1185,7 @@ const server=createServer(async(req,res)=>{
  }else res.writeHead(404).end()
 })
 server.listen(0,'127.0.0.1',()=>{
- const url='http://127.0.0.1:'+server.address().port
+ const url='http://127.0.0.1:'+server.address().port+'/frame'
  const firefox=/firefox/i.test(browser)
  if(firefox)mkdirSync(join(dir,'profile'))
  const child=spawn(browser,firefox?['-headless','-no-remote','-profile',join(dir,'profile'),url]:['--headless=new',...(process.env.TEST_REDUCED?['--force-prefers-reduced-motion']:[]),...(process.env.TEST_DARK?['--force-dark-mode']:[]),'--disable-gpu','--no-first-run','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--user-data-dir='+join(dir,'profile'),url],{windowsHide:true})

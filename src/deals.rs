@@ -137,7 +137,7 @@ fn evaluate(
         c.prepare("SELECT NOT EXISTS(SELECT 1 FROM sent WHERE filter=? AND id=? AND price=?)")?;
     let mut unsent = Vec::new();
     for d in deals.drain(..) {
-        if check.query_row(params![f.name, d.id, d.alert.price], |r| {
+        if check.query_row(params![f.key(), d.id, d.alert.price], |r| {
             r.get::<_, bool>(0)
         })? {
             unsent.push(d)
@@ -300,7 +300,9 @@ pub struct Item {
     pub expires: i64,
     deal: Deal,
     rules: Vec<String>,
+    // Channels that have not reported this vehicle at this price.
     channels: Vec<&'static str>,
+    sent: bool,
     // Only later rules can introduce a different comparison for a new route.
     overrides: Vec<(&'static str, (f64, usize))>,
 }
@@ -310,6 +312,7 @@ pub struct ReviewItem<'a> {
     title: &'a str,
     filter: String,
     channels: &'a [&'static str],
+    sent: bool,
     listing_id: &'a str,
     price: i64,
     discount: f64,
@@ -334,12 +337,16 @@ impl Item {
             .map(|(_, value)| *value)
             .unwrap_or((self.deal.alert.median, self.deal.alert.comparisons))
     }
+    pub fn rules(&self) -> &[String] {
+        &self.rules
+    }
     pub fn review(&self) -> ReviewItem<'_> {
         let d = &self.deal;
         ReviewItem {
             title: &d.alert.title,
             filter: self.rules.join(", "),
             channels: &self.channels,
+            sent: self.sent,
             listing_id: &d.id,
             price: d.alert.price,
             discount: d.alert.discount(),
@@ -350,12 +357,13 @@ impl Item {
         }
     }
 }
+// Matches to send, or with `all` also those already sent or with nowhere to go.
 fn queue(
     c: &Connection,
-    rules: Vec<Filter>,
+    rules: Vec<watch::Rule>,
     searches: &[Filter],
-    plan: &schedule::Plan,
     cfg: &V,
+    all: bool,
 ) -> Result<Vec<Item>> {
     // Keep cached groups and candidates on the same WAL snapshot.
     let snapshot = c.unchecked_transaction()?;
@@ -369,13 +377,18 @@ fn queue(
         "SELECT EXISTS(SELECT 1 FROM sent WHERE filter IN (?,?,?) AND id=? AND price=?)",
     )?;
     let mut cache = Evaluation::default();
-    for f in rules {
+    for watch::Rule {
+        filter: f,
+        channels,
+        found,
+    } in rules
+    {
         let enabled: Vec<_> = notify::CHANNELS
             .into_iter()
-            .filter(|&k| cfg[k]["enabled"] == true && plan.mailer.permits(&f.name, k))
-            .map(|k| (k, format!("digest/{k}"), format!("channel/{k}/{}", f.name)))
+            .filter(|&k| cfg[k]["enabled"] == true && channels.iter().any(|c| c == k))
+            .map(|k| (k, format!("digest/{k}"), format!("channel/{k}/{}", f.key())))
             .collect();
-        if enabled.is_empty() {
+        if enabled.is_empty() && !all {
             f.check_attributes()?;
             f.models()?;
             continue;
@@ -386,7 +399,7 @@ fn queue(
         for (k, digest, channel) in enabled {
             let check: bool = c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sent WHERE filter IN (?,?,?))",
-                params![digest, channel, f.name],
+                params![digest, channel, f.key()],
                 |r| r.get(0),
             )?;
             routes_with_receipts.push((k, digest, channel, check));
@@ -396,24 +409,29 @@ fn queue(
             items.reserve(matches.len());
         }
         for d in matches {
+            if found.as_ref().is_some_and(|ids| !ids.contains(&d.id)) {
+                continue;
+            }
             let expires = d.scraped + materialized::window(&f) + 1;
             let mut routes = vec![];
             for (k, digest, channel, check) in &routes_with_receipts {
                 if !check
-                    || !sent
-                        .query_row(params![digest, channel, f.name, d.id, d.alert.price], |r| {
-                            r.get::<_, bool>(0)
-                        })?
+                    || !sent.query_row(
+                        params![digest, channel, f.key(), d.id, d.alert.price],
+                        |r| r.get::<_, bool>(0),
+                    )?
                 {
                     routes.push(*k)
                 }
             }
-            if routes.is_empty() {
+            let sent = routes.len() < routes_with_receipts.len();
+            if routes.is_empty() && !all {
                 continue;
             }
             if multiple && let Some(&index) = positions.get(&d.id) {
                 let item = &mut items[index];
                 item.expires = item.expires.min(expires);
+                item.sent |= sent;
                 item.rules.push(f.name.clone());
                 for k in routes {
                     if !item.channels.contains(&k) {
@@ -432,6 +450,7 @@ fn queue(
                 deal: d,
                 rules: vec![f.name.clone()],
                 channels: routes,
+                sent,
                 overrides: vec![],
             });
         }
@@ -512,6 +531,14 @@ fn deliver(
     );
     Ok(format!("{count} digests sent · {} vehicles", items.len()))
 }
+#[cfg(test)]
+fn routed(filter: Filter, channels: &[&str]) -> watch::Rule {
+    watch::Rule {
+        filter,
+        channels: channels.iter().map(|k| (*k).to_owned()).collect(),
+        found: None,
+    }
+}
 #[test]
 fn no_routes_still_validates_rules() -> Result<()> {
     let c = Connection::open_in_memory()?;
@@ -520,7 +547,7 @@ fn no_routes_still_validates_rules() -> Result<()> {
         model: json!(4),
         ..Default::default()
     };
-    assert!(queue(&c, vec![bad], &[], &Default::default(), &V::Null).is_err());
+    assert!(queue(&c, vec![routed(bad, &[])], &[], &V::Null, false).is_err());
     Ok(())
 }
 
@@ -542,13 +569,20 @@ fn review_and_delivery_keep_their_rule_evidence() -> Result<()> {
         {"name":"same year","year_window":0,"max_price":50},
         {"name":"wide","year_window":2,"max_price":50}
     ]))?;
-    let plan = serde_json::from_value(json!({"mailer":{"rows":[
-        {"name":"same year","interval":0,"hour":0,"minute":0,"channels":["email"]},
-        {"name":"wide","interval":0,"hour":0,"minute":0,"channels":["discord"]}
-    ]}}))?;
+    let [narrow, wide] = [
+        routed(rules[0].clone(), &["email"]),
+        routed(rules[1].clone(), &["discord"]),
+    ];
     let cfg = json!({"email":{"enabled":true},"discord":{"enabled":true}});
-    let single = queue(&c, vec![rules[0].clone()], &[], &plan, &cfg)?;
-    let both = queue(&c, rules, &[], &plan, &cfg)?;
+    let single = queue(&c, vec![narrow.clone()], &[], &cfg, false)?;
+    let both = queue(&c, vec![narrow.clone(), wide], &[], &cfg, false)?;
+    // A watch reports only the vehicles its own search returned.
+    let elsewhere = watch::Rule {
+        found: Some(["10".to_owned()].into()),
+        ..narrow
+    };
+    let own = queue(&c, vec![elsewhere], &[], &cfg, false)?;
+    assert_eq!(own.iter().map(Item::id).collect::<Vec<_>>(), ["10"]);
     for items in [&single, &both] {
         assert_eq!(items.iter().map(Item::id).collect::<Vec<_>>(), ["10", "2"]);
         let review = serde_json::to_value(items[0].review())?;
@@ -634,10 +668,10 @@ fn retry_skips_accepted_batch() -> Result<()> {
     let build = || {
         queue(
             &c,
-            vec![Filter::default()],
+            vec![routed(Filter::default(), &["email"])],
             &[],
-            &schedule::Plan::default(),
             &json!({"email":{"enabled":true}}),
+            false,
         )
     };
     let mut calls = vec![];
@@ -752,21 +786,12 @@ pub fn preview(c: &Connection) -> Result<Vec<Item>> {
     Ok(pending(c, None)?.0)
 }
 fn pending(c: &Connection, selected: Option<&[String]>) -> Result<(Vec<Item>, V)> {
-    let (mut rules, searches, plan, cfg) = {
+    let (watches, cfg) = {
         let _guard = CONFIG.read().unwrap();
-        let alerts = config(settings::file("alerts")?)?;
-        let rules: Vec<Filter> = if alerts.is_null() {
-            Vec::new()
-        } else {
-            serde_json::from_value(alerts)?
-        };
-        (
-            rules,
-            filters::searches()?,
-            schedule::load()?,
-            notify::load()?,
-        )
+        (watch::book()?.watches, notify::load()?)
     };
+    let searches: Vec<_> = watches.iter().map(|w| w.search()).collect();
+    let mut rules: Vec<_> = watches.iter().filter_map(|w| w.rule()).collect();
     // Retire only derived results for deleted rules, never receipts. Check
     // against the full configuration before applying a scheduled subset.
     let mut existing = c.prepare_cached("SELECT rule FROM alert_results")?;
@@ -774,15 +799,24 @@ fn pending(c: &Connection, selected: Option<&[String]>) -> Result<(Vec<Item>, V)
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for name in stale {
-        if !rules.iter().any(|rule| rule.name == name) {
+        if !rules.iter().any(|rule| rule.filter.key() == name) {
             c.execute("DELETE FROM alert_results WHERE rule=?", [name])?;
         }
     }
-    if let Some(names) = selected {
-        rules.retain(|r| names.is_empty() || names.contains(&r.name));
-        ensure!(!rules.is_empty(), "No matching filters configured");
+    if let Some(ids) = selected {
+        rules.retain(|r| ids.is_empty() || ids.iter().any(|id| id == r.filter.key()));
+        ensure!(!rules.is_empty(), "No watch sends alerts");
     }
-    Ok((queue(c, rules, &searches, &plan, &cfg)?, cfg))
+    for rule in &mut rules {
+        if let Some(s) = searches.iter().find(|s| s.key() == rule.filter.key()) {
+            rule.found = scrape::found(c, s)?;
+        }
+        // A motorcycle's model is a search phrase. Trade Me decided what fits.
+        if rule.filter.motorcycle() && rule.found.is_some() {
+            rule.filter.model = V::Null;
+        }
+    }
+    Ok((queue(c, rules, &searches, &cfg, selected.is_none())?, cfg))
 }
 #[test]
 fn transmission_is_required_for_candidates_and_every_comparison() -> Result<()> {
@@ -847,27 +881,31 @@ fn retries_only_failed_channel() -> Result<()> {
     let build = || {
         queue(
             &c,
-            vec![Filter::default(), Filter::default()],
+            vec![
+                routed(Filter::default(), &["email", "discord"]),
+                routed(Filter::default(), &["email", "discord"]),
+            ],
             &[],
-            &schedule::Plan::default(),
             &cfg,
+            false,
         )
     };
-    let searches: Vec<Filter> =
-        serde_json::from_value(json!([{"name":"wide"},{"name":"cheap","max_price":59}]))?;
-    let mut plan: schedule::Plan = serde_json::from_value(json!({"scraper":{"rows":[
- {"name":"wide","interval":1440,"hour":6,"minute":0,"channels":["email"]},
- {"name":"cheap","interval":15,"hour":0,"minute":0,"channels":["discord"]}]}}))?;
-    let routed = queue(&c, vec![Filter::default()], &searches, &plan, &cfg)?;
-    assert_eq!(routed.len(), 12);
-    assert_eq!(routed[0].channels, ["email", "discord"]);
-    plan.mailer = serde_json::from_value(
-        json!({"rows":[{"name":"","interval":0,"hour":0,"minute":0,"channels":["discord"]}]}),
-    )?;
-    assert_eq!(
-        queue(&c, vec![Filter::default()], &searches, &plan, &cfg)?[0].channels,
-        ["discord"]
-    );
+    let only = |channels: &[&str], all| {
+        queue(
+            &c,
+            vec![routed(Filter::default(), channels)],
+            &[],
+            &cfg,
+            all,
+        )
+    };
+    let both = only(&["email", "discord"], false)?;
+    assert_eq!(both.len(), 12);
+    assert_eq!(both[0].channels, ["email", "discord"]);
+    assert_eq!(only(&["discord"], false)?[0].channels, ["discord"]);
+    // Without a channel nothing is sent, but the dashboard still lists them.
+    assert!(only(&[], false)?.is_empty());
+    assert_eq!(only(&[], true)?.len(), 12);
     let mut calls = vec![];
     assert!(
         deliver(&c, &build()?, |k, a| {
@@ -884,6 +922,9 @@ fn retries_only_failed_channel() -> Result<()> {
         Ok(())
     })?;
     assert!(build()?.is_empty());
+    let history = only(&["email"], true)?;
+    assert_eq!(history.len(), 12);
+    assert!(history.iter().all(|i| i.sent && i.channels.is_empty()));
     Ok(())
 }
 

@@ -199,9 +199,9 @@ impl Browser {
         }
         anyhow::bail!("No recognizable cards at {url}. Check the search or page layout.")
     }
-    // Wait for the page to show results or say that it does not exist. The
-    // status code is no help, since Trade Me can send 200 for both.
-    fn missing(&self, url: &str) -> Result<bool> {
+    // How many results a page has, or None when it does not exist. The status
+    // code is no help, since Trade Me can send 200 for both.
+    fn results(&self, url: &str) -> Result<Option<u64>> {
         self.post(&format!("{}/url", self.session), json!({"url":url}))?;
         for _ in 0..24 {
             thread::sleep(Duration::from_millis(250));
@@ -210,10 +210,10 @@ impl Browser {
                 json!({"script":include_str!("cards.js"),"args":[url.starts_with(BIKE_ROOT)]}),
             )?;
             if v["missing"] == true {
-                return Ok(true);
+                return Ok(None);
             }
-            if v["total"].is_number() || v["cards"].as_array().is_some_and(|c| !c.is_empty()) {
-                return Ok(false);
+            if let Some(total) = v["total"].as_u64() {
+                return Ok(Some(total));
             }
         }
         anyhow::bail!("Trade Me did not finish loading {url}")
@@ -226,7 +226,7 @@ struct UnknownVehicle;
 impl std::fmt::Display for UnknownVehicle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "Trade Me has no page for this make and model. Edit the search to fix the spelling",
+            "Trade Me has no page for this make and model. Edit the watch to fix the spelling",
         )
     }
 }
@@ -268,58 +268,65 @@ fn suggests_a_hyphen_between_letters_and_digits() {
     assert_eq!(hyphenated("corolla"), None);
 }
 
-// Ask Trade Me whether each make and model page exists. Other filters cannot
-// make a page missing, so they are left out.
-pub fn unknown_vehicles(f: &Filter) -> Result<Vec<String>> {
+#[derive(Serialize)]
+pub struct Tried {
+    problems: Vec<String>,
+    // Unknown when Trade Me was too slow to say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    found: Option<u64>,
+}
+
+// Open the first page of a search to count its vehicles, and explain a make
+// or model that Trade Me does not know.
+pub fn try_search(f: &Filter) -> Result<Tried> {
     let make = f.make.as_deref().unwrap_or("").trim();
-    let page = Filter {
-        vehicle_type: f.vehicle_type,
-        category: f.category.clone(),
-        make: f.make.clone(),
-        ..Filter::default()
-    };
-    if make.is_empty() || (f.motorcycle() && f.category.as_deref().is_none_or(str::is_empty)) {
-        return Ok(vec![]);
-    }
-    // A motorcycle's model is a keyword and has no page of its own.
-    let models = if f.motorcycle() {
-        vec![""]
-    } else {
-        f.models()?
-    };
-    // Check the address before starting a browser.
+    let models = f.models()?;
+    // Check the addresses before starting a browser.
     for model in &models {
-        search(&page, model, 1)?;
+        search(f, model, 1)?;
     }
     let browser = Browser::open()?;
-    // An unclear answer never blocks a save. The next run reports real problems.
-    let missing = |model: &str| -> Result<bool> {
-        Ok(browser.missing(&search(&page, model, 1)?).unwrap_or(false))
+    let exists = |model: &str| -> Result<Option<bool>> {
+        let page = Filter {
+            vehicle_type: f.vehicle_type,
+            category: f.category.clone(),
+            make: f.make.clone(),
+            ..Filter::default()
+        };
+        // An unclear answer never blocks a save.
+        Ok(browser
+            .results(&search(&page, model, 1)?)
+            .ok()
+            .map(|n| n.is_some()))
     };
     let started = std::time::Instant::now();
-    let mut unknown = Vec::new();
+    let mut problems = Vec::new();
+    let mut found = Some(0);
     for model in models {
         if started.elapsed() > Duration::from_secs(10) {
+            found = None;
             break;
         }
-        if !missing(model)? {
-            continue;
-        }
-        if model.is_empty() || missing("")? {
-            unknown.push(format!("Trade Me has no make called “{make}”."));
-            break;
-        }
-        let better = match hyphenated(model) {
-            Some(name) if matches!(browser.missing(&search(&page, &name, 1)?), Ok(false)) => {
-                format!(" Try “{name}”.")
+        match browser.results(&search(f, model, 1)?) {
+            Ok(Some(n)) => found = found.map(|total| total + n),
+            Err(_) => found = None,
+            Ok(None) => {
+                found = None;
+                if f.motorcycle() || model.is_empty() || exists("")? == Some(false) {
+                    problems.push(format!("Trade Me has no make called “{make}”."));
+                    break;
+                }
+                let better = match hyphenated(model) {
+                    Some(name) if exists(&name)? == Some(true) => format!(" Try “{name}”."),
+                    _ => String::new(),
+                };
+                problems.push(format!(
+                    "Trade Me has no {make} model called “{model}”.{better}"
+                ));
             }
-            _ => String::new(),
-        };
-        unknown.push(format!(
-            "Trade Me has no {make} model called “{model}”.{better}"
-        ));
+        }
     }
-    Ok(unknown)
+    Ok(Tried { problems, found })
 }
 
 // Decides when a search page has stopped changing. Times are in milliseconds
@@ -1095,6 +1102,9 @@ fn enrich(
 struct Found {
     cards: HashMap<String, V>,
     pages: u64,
+    total: Option<u64>,
+    // The page limit ended the search before its last page.
+    cut_short: bool,
     // Every result was read, so listings missing from it have disappeared.
     verified: bool,
 }
@@ -1117,6 +1127,7 @@ fn read_search(
         let mut v = browser.page(&search(f, model, page)?, &found.cards)?;
         if page == 1 {
             total = v["total"].as_u64();
+            found.total = total;
         }
         consistent &= total == v["total"].as_u64();
         let before = found.cards.len();
@@ -1137,6 +1148,7 @@ fn read_search(
             break;
         }
     }
+    found.cut_short = !terminal && total.is_none_or(|n| n > found.cards.len() as u64);
     if terminal && consistent && total == Some(found.cards.len() as u64) {
         // Independently confirm an empty search before using it to expire history.
         found.verified = if found.cards.is_empty() {
@@ -1204,9 +1216,17 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     // A failed search cannot tell whether a new listing replaced an old one.
     let mut matched = std::collections::HashSet::new();
     let mut consecutive = 0;
+    let mut checks = Checked::default();
     for (i, (f, model)) in plan.iter().enumerate() {
         if consecutive == MAX_CONSECUTIVE_FAILURES {
             failures.push(format!("{} more not tried", plan.len() - i));
+            for (f, _) in &plan[i..] {
+                checks.add(
+                    f,
+                    0,
+                    Some("Not checked, because Trade Me stopped answering".into()),
+                );
+            }
             break;
         }
         let label = format!("{} {model}", f.name);
@@ -1224,13 +1244,20 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
                 plan.len(),
             )
         });
-        activity::searched(
-            &f.name,
-            model,
-            found.pages,
-            found.cards.len(),
-            started.elapsed(),
-        );
+        let problem = match &outcome {
+            Err(e) => Some(format!("{e:#}")),
+            Ok(()) if found.cut_short => Some(format!(
+                "Read {} of {} vehicles. Narrow this watch or read more pages",
+                found.cards.len(),
+                found.total.map_or("more".into(), |n| n.to_string())
+            )),
+            Ok(()) => None,
+        };
+        activity::searched(json!({
+            "watch":f.key(),"name":f.name,"model":model,"pages":found.pages,
+            "vehicles":found.cards.len(),"ms":started.elapsed().as_millis() as u64,"problem":problem
+        }));
+        checks.add(f, found.cards.len(), problem);
         if outcome.is_ok() {
             matched.extend(found.cards.keys().cloned());
         }
@@ -1260,6 +1287,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
             }
         }
     }
+    checks.save(c, &now)?;
     ensure!(
         failures.is_empty() || !cars.is_empty() || !scopes.is_empty(),
         "{}",
@@ -1301,6 +1329,64 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     } else {
         format!("Incomplete: {summary} · Failed: {}", failures.join(" · "))
     })
+}
+
+// The result of each watch in a run. One watch can search for several models.
+#[derive(Default)]
+struct Checked(Vec<(String, usize, Vec<String>)>);
+impl Checked {
+    fn add(&mut self, f: &Filter, vehicles: usize, problem: Option<String>) {
+        let i = self.0.iter().position(|(id, ..)| id == f.key());
+        let i = i.unwrap_or_else(|| {
+            self.0.push((f.key().to_owned(), 0, vec![]));
+            self.0.len() - 1
+        });
+        self.0[i].1 += vehicles;
+        let problems = &mut self.0[i].2;
+        problems.extend(problem.filter(|p| !problems.contains(p)));
+    }
+    fn save(self, c: &Connection, now: &str) -> Result<()> {
+        for (id, vehicles, problems) in self.0 {
+            c.execute(
+                "INSERT OR REPLACE INTO watch_checks VALUES(?,?,?,?)",
+                params![
+                    id,
+                    now,
+                    vehicles as i64,
+                    (!problems.is_empty()).then(|| problems.join(". "))
+                ],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+// The vehicles a watch's own search returned, when it uses something only
+// Trade Me can judge, such as keywords. None when its filters can be applied here.
+pub fn found(c: &Connection, f: &Filter) -> Result<Option<std::collections::HashSet<String>>> {
+    let style = f.category.as_deref().is_some_and(|s| !s.is_empty());
+    let phrase = f.motorcycle() && f.models()?.iter().any(|m| !m.is_empty());
+    let only_there = f.options != SearchOptions::default()
+        || f.district_id.is_some()
+        || f.lams_approved == Some(true)
+        || (f.motorcycle() && style)
+        || phrase;
+    if !only_there {
+        return Ok(None);
+    }
+    let mut ids = std::collections::HashSet::new();
+    if c.table_exists(None, "search_memberships")? {
+        let mut st = c.prepare_cached(
+            "SELECT m.listing_id FROM search_definitions d
+             JOIN search_memberships m ON m.search_id=d.id WHERE d.url=?",
+        )?;
+        for model in f.models()? {
+            for id in st.query_map([search(f, model, 1)?], |r| r.get(0))? {
+                ids.insert(id?);
+            }
+        }
+    }
+    Ok(Some(ids))
 }
 
 fn matched_count(

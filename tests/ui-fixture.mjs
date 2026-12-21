@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import {pathToFileURL} from 'node:url'
 
 const bindings={
- 'app.js':'refresh checkSoon poll render run rules settings update edit',
+ 'app.js':'refresh receive render run activity',
  'ui/state.js':'scope saved preference',
  'ui/api.js':'api',
  'ui/view.js':'$ numericOrder dateOptions money date content dialog error comparison persist',
@@ -12,7 +12,9 @@ const bindings={
  'ui/listings.js':'list results listingFilters',
  'ui/dialogs.js':'vehicle',
  'ui/jobs.js':'progress dismissToast',
- 'ui/markets.js':'marketPeek'
+ 'ui/markets.js':'marketPeek',
+ 'ui/navigation.js':'settled',
+ 'ui/watches.js':'readLink nextCheck'
 }
 
 export function instrument(name,source){

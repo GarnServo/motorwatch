@@ -404,8 +404,6 @@ impl Default for PriceDistribution {
 
 #[derive(Default, Serialize)]
 struct MarketStatistics {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ceiling: Option<i64>,
     median: Option<f64>,
     min: Option<i64>,
     max: Option<i64>,
@@ -521,11 +519,24 @@ struct ReviewBadges<'a> {
 }
 
 #[derive(Serialize)]
+struct ReviewRow<'a> {
+    #[serde(flatten)]
+    item: deals::ReviewItem<'a>,
+    photo: Option<String>,
+    kilometres: Option<i64>,
+    location: Option<String>,
+    date_scraped: Option<String>,
+}
+
+#[derive(Serialize)]
 struct ReviewPage<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     expires: Option<i64>,
     start: usize,
-    items: Vec<deals::ReviewItem<'a>>,
+    items: Vec<ReviewRow<'a>>,
+    // Matches that have not been sent yet.
+    waiting: usize,
+    watches: std::collections::BTreeMap<&'a str, usize>,
     channels: &'a BTreeSet<&'static str>,
     revision: &'a str,
     total: usize,
@@ -553,7 +564,7 @@ impl Preview {
             .collect();
         let mut hash = DefaultHasher::new();
         for item in &items {
-            item.id().hash(&mut hash);
+            (item.id(), item.channels()).hash(&mut hash);
         }
         Ok(Self {
             created: deals::materialized::now(),
@@ -564,7 +575,7 @@ impl Preview {
             revision: hash.finish().to_string(),
         })
     }
-    fn page(&self, args: ReviewQuery, inventory: i64) -> Result<String> {
+    fn page(&self, c: &Connection, args: ReviewQuery, inventory: i64) -> Result<String> {
         if let Some(id) = args.listing_id {
             let item = self.positions.get(&id).map(|&i| self.items[i].review());
             return Ok(serde_json::to_string(&ReviewDetail {
@@ -591,12 +602,35 @@ impl Preview {
             .iter()
             .skip(start)
             .take(if args.summary { 0 } else { 50 })
-            .map(deals::Item::review)
-            .collect::<Vec<_>>();
+            .map(|i| {
+                let mut st = c.prepare_cached(
+                    "SELECT photo,kilometres,location,date_scraped FROM listings WHERE listing_id=?",
+                )?;
+                Ok(st.query_row([i.id()], |r| {
+                    Ok(ReviewRow {
+                        item: i.review(),
+                        photo: r.get(0)?,
+                        kilometres: r.get(1)?,
+                        location: r.get(2)?,
+                        date_scraped: r.get(3)?,
+                    })
+                })?)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut watches = std::collections::BTreeMap::new();
+        for rule in self.items.iter().flat_map(deals::Item::rules) {
+            *watches.entry(rule.as_str()).or_default() += 1;
+        }
         Ok(serde_json::to_string(&ReviewPage {
             expires,
             start,
             items,
+            waiting: self
+                .items
+                .iter()
+                .filter(|i| !i.channels().is_empty())
+                .count(),
+            watches,
             channels: &self.channels,
             revision: &self.revision,
             total: self.items.len(),
@@ -663,7 +697,7 @@ impl Cache {
                     }
                 }
             }
-            return self.preview.as_ref().unwrap().page(query, listings);
+            return self.preview.as_ref().unwrap().page(c, query, listings);
         }
         if self.index.is_none() {
             self.index = Some(Index::load(c, None)?)
@@ -774,7 +808,6 @@ struct Market {
     model: String,
     key: String,
     vehicle_type: VehicleType,
-    ceiling: Option<i64>,
     count: usize,
     by_price: Vec<usize>,
     median: Option<f64>,
@@ -921,7 +954,6 @@ impl Index {
                     model: s(3).to_owned(),
                     key: key.to_owned(),
                     vehicle_type,
-                    ceiling: filters::ceiling(&searches, bike, make, model),
                     ..Market::default()
                 });
                 id
@@ -1431,7 +1463,6 @@ impl Index {
                 PriceDistribution::Bins { bins }
             };
             m.statistics = MarketStatistics {
-                ceiling: m.ceiling,
                 median: m.median,
                 min,
                 max,
