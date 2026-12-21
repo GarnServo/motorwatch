@@ -836,7 +836,7 @@ impl Index {
             // Date order can jump between distant pages on every row.
             "NOT INDEXED"
         };
-        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,canonical_make,canonical_model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,vehicle_type,style,lams,engine_hours,make,model FROM listings {restrict}"))?;
+        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,make,model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,vehicle_type,style,lams,engine_hours FROM listings {restrict}"))?;
         let mut rows = if let Some(ids) = ids {
             st.query([serde_json::to_string(ids)?])?
         } else {
@@ -849,9 +849,12 @@ impl Index {
                     .and_then(|v| v.as_str().ok())
                     .unwrap_or("")
             };
-            let (id, make, place) = (s(0), s(2), s(4));
+            let (id, place) = (s(0), s(4));
             let bike = s(15) == "motorcycle";
-            let model = s(3);
+            let brand = vehicle::compact(s(2));
+            let make = brand.as_ref();
+            let code = vehicle::canonical(bike, make, s(3));
+            let model = code.as_ref();
             name.clear();
             name.push_str(make);
             name.push(' ');
@@ -877,13 +880,17 @@ impl Index {
                 index.models.push(Market {
                     // Keep the comparison key stable across spelling variants.
                     // Use the original wording when compacting removed separators.
-                    label: if bike && !model.contains([' ', '-']) && model != s(20) {
-                        Some(format!("{} {} · Motorcycle", make, s(20)).to_uppercase())
+                    label: if (!bike && (make != s(2) || model != s(3)))
+                        || (bike && !model.contains([' ', '-']) && model != s(3))
+                    {
+                        let suffix = if bike { " · Motorcycle" } else { "" };
+                        let display_make = if bike { make } else { s(2) };
+                        Some(format!("{} {}{suffix}", display_make, s(3)).to_uppercase())
                     } else {
                         None
                     },
-                    make: s(19).to_ascii_lowercase(),
-                    model: s(20).to_owned(),
+                    make: s(2).to_ascii_lowercase(),
+                    model: s(3).to_owned(),
                     key: key.to_owned(),
                     vehicle_type,
                     ..Market::default()
@@ -1282,9 +1289,9 @@ impl Index {
                     let market = &self.models[v.model];
                     if market.vehicle_type == VehicleType::Motorcycle {
                         motorcycle_models.push(market.key.clone());
-                        if let Some(label) = &market.label {
-                            market_labels.insert(market.key.clone(), label.clone());
-                        }
+                    }
+                    if let Some(label) = &market.label {
+                        market_labels.insert(market.key.clone(), label.clone());
                     }
                     if !market.make.is_empty() && !market.model.is_empty() {
                         makes
@@ -1435,6 +1442,23 @@ impl Index {
         } = &args;
         let (mut active, mut expired, mut marked) = (0, 0, 0);
         let finder = memchr::memmem::Finder::new(q.as_bytes());
+        // A compact model query can match even when the seller's title uses
+        // different separators. Keep normal free text and its offset cache intact.
+        let compact_query = vehicle::compact(q);
+        let aliases: Vec<bool> = if compact_query.is_empty() || compact_query == q.as_str() {
+            Vec::new()
+        } else {
+            self.models
+                .iter()
+                .map(|m| {
+                    let make = vehicle::compact(&m.make);
+                    let model = vehicle::compact(&m.model);
+                    compact_query.eq_ignore_ascii_case(&model)
+                        || compact_query.eq_ignore_ascii_case(&make)
+                        || compact_query.eq_ignore_ascii_case(&format!("{make}{model}"))
+                })
+                .collect()
+        };
         let previous = self.query.as_ref().map_or("", |query| query.q.as_str());
         let extending = !previous.is_empty() && q.starts_with(previous);
         if q.is_empty() {
@@ -1449,10 +1473,7 @@ impl Index {
             if !q.is_empty() {
                 let offset = &mut self.text_offsets[i];
                 let text = &self.strings.as_bytes()[v.text..v.end];
-                if extending {
-                    if *offset == usize::MAX {
-                        continue;
-                    }
+                if extending && *offset != usize::MAX {
                     // A later occurrence may still match when the first one fails.
                     if !text[*offset..].starts_with(q.as_bytes()) {
                         let start = *offset + 1;
@@ -1460,10 +1481,10 @@ impl Index {
                             .find(&text[start..])
                             .map_or(usize::MAX, |n| start + n);
                     }
-                } else {
+                } else if !extending {
                     *offset = finder.find(text).unwrap_or(usize::MAX);
                 }
-                if *offset == usize::MAX {
+                if *offset == usize::MAX && !aliases.get(v.model).copied().unwrap_or(false) {
                     continue;
                 }
             }
@@ -1813,10 +1834,7 @@ pub(super) fn vehicle_record(c: &Connection, id: &str) -> Result<V> {
     let (listing, related) = stored_vehicle(&tx, id)?;
     // Match the outside=true dashboard market using only this make/model.
     let inventory: i64 = tx.query_row("SELECT listings FROM read_revisions", [], |r| r.get(0))?;
-    let make = listing
-        .make
-        .as_deref()
-        .map(|m| vehicle::market_make(listing.vehicle_type == VehicleType::Motorcycle, m));
+    let make = listing.make.as_deref().map(vehicle::compact);
     let kind = listing.vehicle_type.as_str();
     let market = " FROM listings WHERE canonical_make IS ?1 COLLATE NOCASE AND canonical_model IS ?2 COLLATE NOCASE AND vehicle_type=?3 AND expired_at IS NULL AND relisted_as IS NULL AND price>0 AND coalesce(listed_as,'')<>'auctions'";
     let values = params![make, listing.canonical_model, kind];
@@ -2509,5 +2527,50 @@ fn motorcycle_markets_keep_trims_separate() -> Result<()> {
     assert_eq!(data["rows"][0]["median"], 150.);
     assert_eq!(data["rows"][2]["median"], 400.);
     assert!(data["rows"][5]["median"].is_null());
+    Ok(())
+}
+
+#[test]
+fn car_markets_match_variants_and_keep_original_details() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    super::init(&c)?;
+    for (i, (brand, model)) in [
+        ("Auto Works", "MX-5"),
+        ("Auto-Works", "MX 5"),
+        ("autoworks", "mx5"),
+        ("Auto Works", "MX-5 RF"),
+        ("Other", "MX5"),
+        ("Auto Works", "MX5"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let url = if i == 5 {
+            format!("{BIKE_ROOT}sports/example/listing/5")
+        } else {
+            "car".to_owned()
+        };
+        c.execute(
+            "INSERT INTO listings(listing_id,make,model,price,url) VALUES(?,?,?,?,?)",
+            params![i, brand, model, 100 * (i + 1), url],
+        )?;
+    }
+    let mut cache = Cache::default();
+    let mut get = |q: &str| -> Result<V> {
+        Ok(serde_json::from_str(&cache.read(
+            &c,
+            "/api/browse",
+            json!({"scope":{"vehicle_type":"car"},"q":q,"tab":"All","size":20,"sort":"price"}),
+        )?)?)
+    };
+    let all = get("")?;
+    assert_eq!(all["markets"].as_array().unwrap().len(), 3);
+    assert_eq!(all["rows"][0]["median"], 200.);
+    assert_eq!(get("mx")?["total"], 5);
+    assert_eq!(get("mx-5")?["total"], 4);
+    assert_eq!(get("mx-5 rf")?["total"], 1);
+    let detail = vehicle_record(&c, "0")?;
+    assert_eq!(detail["model"], "MX-5");
+    assert_eq!(detail["median"], 200.);
     Ok(())
 }

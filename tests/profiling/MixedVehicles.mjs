@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 
 const images=process.argv.slice(2)
-assert.equal(images.length,2,'Pass the baseline and candidate image tags')
+assert.ok(images.length===1||images.length===2,'Pass one current image or the legacy and current tags')
 const dir=mkdtempSync(join(tmpdir(),'motorwatch-bench-'))
 const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8'}).trim()
 const median=values=>values.toSorted((a,b)=>a-b)[Math.floor(values.length/2)]
@@ -127,6 +127,6 @@ async function benchmark(image,cacheTypes){
 }
 try{
  seed()
- await benchmark(images[0],false)
- await benchmark(images[1],true)
+ if(images.length===2)await benchmark(images[0],false)
+ await benchmark(images.at(-1),true)
 }finally{rmSync(dir,{recursive:true,force:true})}
