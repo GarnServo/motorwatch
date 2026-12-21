@@ -310,6 +310,15 @@ async function verify(dark,measure,reduced,fallback){
  $('#notice button').click()
  await refresh()
  check(!$('#notice').textContent&&$('tbody'),'retry')
+ window.fetch=async(url,options)=>url==='/api/health'?Response.json({busy:false,last:runs[0]?.id||0,inventory}):fetchDashboard(url,options)
+ for(const [message,cleared] of [['Request timed out',true],['Failed to fetch',true],['Request timed out. It may have completed.',false],['Invalid search',false]]){
+  error(Error(message))
+  await poll()
+  clearTimeout(timer)
+  check(!$('#notice').textContent===cleared,'recovery notice: '+message)
+ }
+ $('#notice').textContent=''
+ window.fetch=fetchDashboard
  // Successful and failed requests must release their deadline immediately.
  const schedule=window.setTimeout,cancel=window.clearTimeout,deadlines=new Set()
  window.setTimeout=(fn,ms,...args)=>{
@@ -583,6 +592,29 @@ async function verify(dark,measure,reduced,fallback){
  await settle()
  check(peek.querySelector('strong').textContent==='Car 119','market previous listing')
  check(dock()===keyboardDock,'fixed keyboard navigation controls')
+ const marketList=$('#summary'),filler=document.createElement('div')
+ filler.style.height='900px'
+ marketList.append(filler)
+ const scrollList=async top=>{
+  marketList.scrollTop=top
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+ }
+ track.focus()
+ const gap=()=>Math.round(track.getBoundingClientRect().top-peek.getBoundingClientRect().top)
+ const attached=gap()
+ await scrollList(8)
+ check(!peek.hidden&&gap()===attached,'preview follows a focused chart')
+ await scrollList(400)
+ check(peek.hidden,'preview closes when its chart scrolls away')
+ await scrollList(0)
+ track.blur()
+ keyPoint('End')
+ await settle()
+ check(!peek.hidden,'preview reopens')
+ await scrollList(8)
+ check(peek.hidden,'preview closes when an unfocused chart moves')
+ await scrollList(0)
+ filler.remove()
  keyPoint('Escape')
  check(peek.hidden,'market escape')
  const bounds=track.getBoundingClientRect()

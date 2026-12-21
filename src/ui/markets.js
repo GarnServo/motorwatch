@@ -218,6 +218,15 @@ const marketPeek=(()=>{
  document.addEventListener('focusin',outside)
  document.addEventListener('keydown',e=>{if(active&&e.key==='Escape')hide()})
  window.addEventListener('scroll',hide,{passive:true})
+ // The market list scrolls on its own. Follow a focused chart, because moving
+ // to one with the keyboard can scroll the list.
+ document.addEventListener('scroll',e=>{
+  if(!active||e.target.id!=='summary')return
+  const list=e.target.getBoundingClientRect(),next=active.getBoundingClientRect()
+  if(document.activeElement!==active||next.bottom>list.bottom||next.top<list.top)return hide()
+  rect=next
+  if(!pop.hidden)dock()
+ },{passive:true,capture:true})
  window.addEventListener('resize',hide)
  return {bind,hide,reset,visible:()=>!pop.hidden}
 })()

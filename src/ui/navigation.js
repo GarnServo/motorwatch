@@ -26,7 +26,8 @@ export function installNavigation(render){
   closeMenu()
   dialog.close()
   if(document.startViewTransition&&matchMedia('(prefers-reduced-motion:no-preference)').matches){
-   document.startViewTransition(renderRoute)
+   // A hidden page skips the animation but still renders.
+   document.startViewTransition(renderRoute)?.ready.catch(()=>{})
   }else renderRoute()
  }
 }

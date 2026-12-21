@@ -89,7 +89,12 @@ async function poll(){
  const state=await api('health')
  if(state.busy!==appState.busy||state.last!==(appState.runs[0]?.id||0))await refreshJobs()
  else if(appState.busy)await progress(state)
- else {if($('#health').className==='off')status();if($('#notice').textContent.includes('Cannot reach'))$('#notice').textContent=''}
+ else {
+  if($('#health').className==='off')status()
+  // A read that failed while the server was unreachable may have left old data.
+  // A write that timed out keeps its warning, because it may have completed.
+  if(/Cannot reach|Request timed out(?!\.)/.test($('#notice').textContent))await refresh()
+ }
  await showSaved(state.inventory)
  }else if(!appState.config)await refresh()
  }catch(e){$('#health').className='off';$('#health').textContent='Disconnected';error(e)}
