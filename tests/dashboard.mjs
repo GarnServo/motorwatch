@@ -116,11 +116,15 @@ async function galleryProbe(check){
   const frame=root.querySelector('.frame')
   await waitFor(()=>frame.firstChild?.naturalWidth,'initial decode')
   await tick()
+  const counter=root.querySelector('[aria-live="polite"]')
+  const counterWidth=counter.offsetWidth
+  check(parseFloat(getComputedStyle(counter).paddingInlineStart)>0,'photo count has horizontal padding')
   frame.click()
   const viewer=sheet.querySelector('.viewer')
   const key=key=>viewer.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}))
   const current=n=>frame.firstChild?.src.endsWith('/'+n+'.jpg')
   const label=viewer.querySelector('[data-photo=reset]')
+  check(getComputedStyle(counter).fontWeight===getComputedStyle(label).fontWeight,'photo count matches zoom label')
   const pointer=(type,x,y,id=1,target=frame.firstChild)=>target.dispatchEvent(new PointerEvent('pointer'+type,{
    pointerType:'touch',pointerId:id,isPrimary:id===1,clientX:x,clientY:y,bubbles:true
   }))
@@ -183,6 +187,7 @@ async function galleryProbe(check){
   key('End')
   check(current(101)&&frame.firstChild.naturalWidth,'keep last decoded photo during burst')
   await waitFor(()=>current(117),'latest navigation wins')
+  check(counter.offsetWidth===counterWidth,'photo count stays stable across digit changes')
   check(images.length-beforeBurst===1,'one new image for a rapid navigation burst')
   const retained=()=>images.filter(img=>img.hasAttribute('src')).length
   check(retained()<=3,'bounded gallery pool')
