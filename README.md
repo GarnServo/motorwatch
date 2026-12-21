@@ -153,6 +153,12 @@ In **New search**, switch to **Motorcycle** above **Name**. For a Yamaha R3 sear
 
 Choose **Motorcycle** on the alert rule too. Searches use keywords while alert rules match a model. Motorwatch groups known spelling and cosmetic variants, including Yamaha YZF R3 and YZF R3 Matte Black, under YZF-R3. It retains the advertised model in the details and keeps distinct trims such as ABS separate. Existing searches and rules default to **Car**.
 
+### How vehicle matching works
+
+Markets, local filters, alerts and MCP queries compare make and model separately within each vehicle type. For example, Mazda MX-5, MX 5 and MX5 share a market. MX-5 RF stays separate. The comparison ignores case, spacing and common hyphens while retaining trim letters, decimal points and other punctuation. Ambiguous numeric ranges stay separate. Original listing names and Trade Me search paths are preserved.
+
+A complete car search can expire listings only within its Trade Me make and model scope. When a car's make or model spelling changes, linking its previous listing requires a matching registration or photo. Similar mileage and price alone are insufficient.
+
 ### Browse mixed inventories
 
 In **Listings**, switch between **All vehicles**, **Cars** and **Motorcycles**. The browser remembers your choice. Switching clears the model and specification filters and returns to the first page. Select **Motorcycles → Filters** to narrow results by style, engine capacity, engine hours, fuel or LAMS status. **Unknown** means the scraped details do not confirm approval or non-approval. Zero engine hours is a measured value, distinct from missing hours.

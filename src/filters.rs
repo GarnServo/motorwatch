@@ -111,24 +111,24 @@ impl Filter {
     pub fn matches_model(&self, make: &str, model: &str, requested: &str) -> bool {
         requested.is_empty()
             || model.eq_ignore_ascii_case(requested)
-            || (self.motorcycle()
-                && model.eq_ignore_ascii_case(&vehicle::canonical(make, requested)))
+            || model.eq_ignore_ascii_case(&vehicle::canonical(self.motorcycle(), make, requested))
     }
     fn covers(&self, make: &str, model: &str) -> bool {
-        self.make.as_deref().is_none_or(|m| {
-            m.is_empty() || vehicle::market_make(self.motorcycle(), m).eq_ignore_ascii_case(make)
-        }) && {
-            let matches = |m: &str| self.matches_model(make, model, m);
-            match &self.model {
-                V::Null => true,
-                V::String(m) => matches(m),
-                V::Array(ms) => {
-                    ms.iter().all(V::is_string)
-                        && ms.iter().any(|m| m.as_str().is_some_and(matches))
+        self.make
+            .as_deref()
+            .is_none_or(|m| m.is_empty() || vehicle::compact(m).eq_ignore_ascii_case(make))
+            && {
+                let matches = |m: &str| self.matches_model(make, model, m);
+                match &self.model {
+                    V::Null => true,
+                    V::String(m) => matches(m),
+                    V::Array(ms) => {
+                        ms.iter().all(V::is_string)
+                            && ms.iter().any(|m| m.as_str().is_some_and(matches))
+                    }
+                    _ => false,
                 }
-                _ => false,
             }
-        }
     }
 }
 
@@ -155,9 +155,9 @@ pub fn tracked(
     for f in searches.iter().filter(|f| {
         f.motorcycle() == bike
             && (if bike {
-                f.make.as_deref().is_none_or(|m| {
-                    m.is_empty() || vehicle::market_make(true, m).eq_ignore_ascii_case(make)
-                })
+                f.make
+                    .as_deref()
+                    .is_none_or(|m| m.is_empty() || vehicle::compact(m).eq_ignore_ascii_case(make))
             } else {
                 f.covers(make, model)
             })

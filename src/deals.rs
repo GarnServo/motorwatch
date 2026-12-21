@@ -188,7 +188,7 @@ fn calculate(
         .make
         .as_deref()
         .filter(|m| !m.is_empty())
-        .map(|m| vehicle::market_make(f.motorcycle(), m));
+        .map(vehicle::compact);
     let kind = f.kind();
     let mut args: Vec<&dyn rusqlite::ToSql> = vec![
         &cutoff,
@@ -880,5 +880,24 @@ fn retries_only_failed_channel() -> Result<()> {
         Ok(())
     })?;
     assert!(build()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn car_alerts_compare_equivalent_codes_only() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    init(&c)?;
+    for (id, make, model, price) in [
+        ("1", "Auto Works", "MX5", 3000),
+        ("2", "Auto-Works", "MX-5", 4900),
+        ("3", "autoworks", "MX 5", 5100),
+        ("4", "Auto Works", "MX5 RF", 20000),
+    ] {
+        c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped) VALUES(?,'Car',?,?,2020,?,'car',?)",params![id,make,model,price,Local::now().naive_local().to_string()])?;
+    }
+    let rule: Filter = serde_json::from_value(json!({"make":"auto-works","model":"mx 5"}))?;
+    let found = matches(&c, &rule, &[])?;
+    assert_eq!(found[0].alert.comparisons, 2);
+    assert_eq!(found[0].alert.median, 5000.);
     Ok(())
 }

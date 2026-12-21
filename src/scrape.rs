@@ -221,6 +221,10 @@ fn append_query(url: &mut String, key: &str, value: &str) {
     }
 }
 
+fn path_slug(value: &str) -> String {
+    value.to_lowercase().replace(' ', "-")
+}
+
 pub(super) fn search(f: &Filter, model: &str, page: u64) -> Result<String> {
     let make = f.make.as_deref().unwrap_or("");
     let opts = &f.options;
@@ -262,7 +266,7 @@ pub(super) fn search(f: &Filter, model: &str, page: u64) -> Result<String> {
         );
         if !slug.is_empty() {
             url.push('/');
-            url.push_str(&slug.to_lowercase().replace(' ', "-"))
+            url.push_str(&path_slug(slug))
         }
     }
     url += &format!("/search?auto_category_jump=false&page={page}");
@@ -390,8 +394,9 @@ fn reconcile(
     )?;
     let mut inherit =
         tx.prepare("INSERT OR IGNORE INTO sent SELECT filter,?1,price FROM sent WHERE id=?2")?;
-    let columns = "SELECT listing_id,year,kilometres,price,location,photo,canonical_make,canonical_model,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.\"Number plate\"') END,vehicle_type FROM listings WHERE expired_at IS NULL";
-    let mut broad=tx.prepare(&format!("{columns} AND vehicle_type=?1 AND (?2='' OR canonical_make=?2 COLLATE NOCASE) AND (?3='' OR model=?3 COLLATE NOCASE)"))?;
+    let columns = "SELECT listing_id,year,kilometres,price,location,photo,canonical_make,canonical_model,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.\"Number plate\"') END,vehicle_type,make,model FROM listings WHERE expired_at IS NULL";
+    // A complete Trade Me search covers only the requested raw slugs.
+    let mut broad=tx.prepare(&format!("{columns} AND vehicle_type=?1 AND (?2='' OR make=?2 COLLATE NOCASE) AND (?3='' OR model=?3 COLLATE NOCASE)"))?;
     let mut single = tx.prepare(&format!("{columns} AND listing_id=?1 AND last_seen IS ?2"))?;
     enum Coverage<'a> {
         Market(&'a str, &'a str, &'a str),
@@ -413,11 +418,10 @@ fn reconcile(
         .filter_map(|(id, (stamp, closed))| closed.then_some(Coverage::Confirmed(id, stamp)));
     for batch in markets.chain(confirmed) {
         let mut rows = match batch {
-            Coverage::Market(kind, make, model) => broad.query(params![
-                kind,
-                vehicle::market_make(kind == "motorcycle", make),
-                model
-            ])?,
+            Coverage::Market("car", make, model) => {
+                broad.query(params!["car", path_slug(make), path_slug(model)])?
+            }
+            Coverage::Market(kind, make, model) => broad.query(params![kind, make, model])?,
             Coverage::Confirmed(id, stamp) => single.query(params![id, stamp])?,
         };
         while let Some(r) = rows.next()? {
@@ -434,6 +438,8 @@ fn reconcile(
             let model: String = r.get::<_, Option<String>>(7)?.unwrap_or_default();
             let plate: Option<String> = r.get(8)?;
             let bike = r.get::<_, String>(9)? == "motorcycle";
+            let raw_make = r.get_ref(10)?.as_str().unwrap_or("");
+            let raw_model = r.get_ref(11)?.as_str().unwrap_or("");
             // Every match must share a plate, photo, or odometer within five km.
             // Deduplicate IDs before the ambiguity check when several keys agree.
             let mut candidates = std::collections::HashSet::new();
@@ -457,20 +463,18 @@ fn reconcile(
                 .filter(|(_, v)| {
                     if bike != v["url"].as_str().is_some_and(|u| u.starts_with(BIKE_ROOT))
                         || year != v["year"].as_i64()
-                        || !make.eq_ignore_ascii_case(&vehicle::market_make(
-                            bike,
+                        || !make.eq_ignore_ascii_case(&vehicle::compact(
                             v["make"].as_str().unwrap_or(""),
                         ))
                     {
                         return false;
                     }
                     let candidate = v["model"].as_str().unwrap_or("");
-                    let comparable = if bike {
-                        crate::vehicle::canonical(&make, candidate)
-                    } else {
-                        candidate.into()
-                    };
-                    if !model.eq_ignore_ascii_case(&comparable) {
+                    let comparable = vehicle::canonical(bike, &make, candidate);
+                    if make.is_empty()
+                        || model.is_empty()
+                        || !model.eq_ignore_ascii_case(&comparable)
+                    {
                         return false;
                     }
                     if let Some((a, b)) = plate.as_deref().zip(v["specs"]["Number plate"].as_str())
@@ -491,6 +495,14 @@ fn reconcile(
                         return false;
                     }
                     let same_photo = photo.is_some() && photo.as_deref() == v["photo"].as_str();
+                    // A spelling change alone cannot transfer a car's alert history.
+                    // Require a matching plate (above) or photo across different slugs.
+                    if !bike
+                        && (!raw_make.eq_ignore_ascii_case(v["make"].as_str().unwrap_or(""))
+                            || !raw_model.eq_ignore_ascii_case(candidate))
+                    {
+                        return same_photo && photo.as_deref().is_some_and(|p| !p.is_empty());
+                    }
                     let mileage = km
                         .zip(v["km"].as_i64())
                         .is_some_and(|(a, b)| a > 1000 && a % 100 != 0 && (a - b).abs() <= 5);
@@ -1256,6 +1268,7 @@ fn cache_and_registration_matching() -> Result<()> {
     )?;
     let mut replacement = car("abc123");
     replacement["price"] = json!(8500);
+    replacement["model"] = json!("MX5");
     save(
         &mut c,
         HashMap::from([("three".into(), replacement)]),
@@ -1277,5 +1290,38 @@ fn cache_and_registration_matching() -> Result<()> {
         )?,
         1
     );
+    Ok(())
+}
+
+#[test]
+fn car_market_variants_do_not_expand_search_coverage_or_prove_relisting() -> Result<()> {
+    let mut c = Connection::open_in_memory()?;
+    init(&c)?;
+    let car = |make: &str, model: &str| json!({"make":make,"model":model,"year":2020,"price":5000,"km":15001,"url":"car","title":"Test"});
+    save(
+        &mut c,
+        HashMap::from([
+            ("old".into(), car("auto-works", "mx-5")),
+            ("other".into(), car("autoworks", "mx-5")),
+            ("variant".into(), car("auto-works", "mx5")),
+        ]),
+        &[],
+    )?;
+    let search_filter: Filter = serde_json::from_value(json!({"make":"auto-works"}))?;
+    assert!(search(&search_filter, "mx-5", 1)?.contains("/cars/auto-works/mx-5/"));
+    save(
+        &mut c,
+        HashMap::from([("new".into(), car("autoworks", "mx5"))]),
+        &[(search_filter, "mx-5".into())],
+    )?;
+    assert_eq!(
+        c.query_row(
+            "SELECT count(*) FROM listings WHERE expired_at IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    assert!(c.query_row("SELECT expired_at IS NOT NULL AND relisted_as IS NULL FROM listings WHERE listing_id='old'",[],|r|r.get::<_,bool>(0))?);
     Ok(())
 }

@@ -8,10 +8,7 @@ pub fn read(c: &Connection, args: &V, summary: bool) -> Result<V> {
         FROM listings WHERE listing_id > ? AND vehicle_type=?");
     let after = args["after"].as_str().unwrap_or("");
     let kind_name = f.vehicle_type.as_str();
-    let make = f
-        .make
-        .as_deref()
-        .map(|m| vehicle::market_make(f.motorcycle(), m));
+    let make = f.make.as_deref().map(vehicle::compact);
     let kind = f.kind();
     let mut values: Vec<&dyn rusqlite::ToSql> = vec![&after, &kind_name];
     if args["include_expired"] != true {
@@ -24,13 +21,7 @@ pub fn read(c: &Connection, args: &V, summary: bool) -> Result<V> {
     let models: Vec<_> = f
         .models()?
         .into_iter()
-        .map(|m| {
-            if f.motorcycle() {
-                vehicle::canonical(make.as_deref().unwrap_or(""), m)
-            } else {
-                m.into()
-            }
-        })
+        .map(|m| vehicle::canonical(f.motorcycle(), make.as_deref().unwrap_or(""), m))
         .collect();
     if !models.iter().any(|m| m.is_empty()) {
         sql.push_str(" AND canonical_model COLLATE NOCASE IN (");
@@ -142,4 +133,18 @@ pub fn read(c: &Connection, args: &V, summary: bool) -> Result<V> {
         );
     }
     Ok(json!({"items":items,"next":next}))
+}
+
+#[test]
+fn canonical_car_query_preserves_advertised_values() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    crate::init(&c)?;
+    c.execute_batch("INSERT INTO listings(listing_id,make,model) VALUES('1','Auto Works','GT-R'),('2','Auto-Works','GT R'),('3','AutoWorks','GTR+'),('4','Other','GT-R');")?;
+    let args = json!({"make":"autoworks","model":"gtr"});
+    let matches = read(&c, &args, false)?;
+    assert_eq!(matches["items"].as_array().unwrap().len(), 2);
+    assert_eq!(matches["items"][0]["make"], "Auto Works");
+    assert_eq!(matches["items"][0]["model"], "GT-R");
+    assert_eq!(read(&c, &args, true)?["count"], 2);
+    Ok(())
 }

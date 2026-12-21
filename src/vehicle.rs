@@ -6,17 +6,32 @@ use std::borrow::Cow;
 // and Rust uses eq_ignore_ascii_case for the same ASCII case semantics.
 const SEPARATORS: &[char] = &[' ', '-', '\t', '\n', '\r', '\u{a0}', '‐', '‑', '–'];
 
-pub fn market_make(bike: bool, make: &str) -> Cow<'_, str> {
-    if bike {
-        compact(make)
-    } else {
-        Cow::Borrowed(make)
-    }
-}
-
-fn compact(value: &str) -> Cow<'_, str> {
+pub fn compact(value: &str) -> Cow<'_, str> {
+    // Keep numeric ranges and multi-part displacement codes distinct from
+    // a single number. Only collapse separators when a digit pair is safe.
     if value.contains(SEPARATORS) {
-        Cow::Owned(value.replace(SEPARATORS, ""))
+        let mut after_digit = false;
+        let mut gap = false;
+        for ch in value.chars() {
+            if SEPARATORS.contains(&ch) {
+                if gap {
+                    return Cow::Borrowed(value);
+                }
+                gap = after_digit;
+            } else {
+                if gap && ch.is_ascii_digit() {
+                    return Cow::Borrowed(value);
+                }
+                after_digit = ch.is_ascii_digit();
+                gap = false;
+            }
+        }
+        let stripped = value.replace(SEPARATORS, "");
+        if stripped.is_empty() {
+            Cow::Borrowed(value)
+        } else {
+            Cow::Owned(stripped)
+        }
     } else {
         Cow::Borrowed(value)
     }
@@ -31,8 +46,11 @@ const LABELS: &[(&str, &[&str], &str)] = &[
     ("honda", &["cbr500r"], "CBR500R"),
 ];
 
-pub fn canonical<'a>(make: &str, model: &'a str) -> Cow<'a, str> {
+pub fn canonical<'a>(bike: bool, make: &str, model: &'a str) -> Cow<'a, str> {
     let key = compact(model);
+    if !bike {
+        return key;
+    }
     for (brand, names, label) in LABELS {
         if make.eq_ignore_ascii_case(brand) && names.iter().any(|n| key.eq_ignore_ascii_case(n)) {
             return Cow::Borrowed(label);
@@ -42,17 +60,24 @@ pub fn canonical<'a>(make: &str, model: &'a str) -> Cow<'a, str> {
 }
 
 fn compact_sql(column: &str) -> String {
-    SEPARATORS.iter().fold(column.to_owned(), |expr, ch| {
+    let chars: String = SEPARATORS.iter().filter(|&&ch| ch != '-').collect();
+    let separators = format!("[{chars}-]");
+    let stripped = SEPARATORS.iter().fold(column.to_owned(), |expr, ch| {
         format!("replace({expr},char({}),'')", *ch as u32)
-    })
+    });
+    // As in compact(), keep a digit followed by a separator then another
+    // digit or separator unchanged. Put '-' last in each SQLite GLOB set.
+    format!(
+        "CASE WHEN {column} NOT GLOB '*{separators}*' OR {column} GLOB '*[0-9]{separators}[0-9{chars}-]*' THEN {column} ELSE coalesce(nullif({stripped},''),{column}) END"
+    )
 }
 
 fn canonical_sql() -> String {
-    let mut sql = "CASE WHEN vehicle_type='car' THEN model ".to_owned();
+    let mut sql = "CASE ".to_owned();
     let key = compact_sql("model");
     for (brand, names, label) in LABELS {
         sql += &format!(
-            "WHEN canonical_make='{brand}' COLLATE NOCASE AND lower({key}) IN ('{}') THEN '{label}' ",
+            "WHEN vehicle_type='motorcycle' AND canonical_make='{brand}' COLLATE NOCASE AND lower({key}) IN ('{}') THEN '{label}' ",
             names.join("','")
         );
     }
@@ -82,10 +107,7 @@ pub fn init(c: &Connection) -> Result<()> {
             |r| r.get::<_, bool>(0),
         )
     };
-    let make_expr = format!(
-        "CASE WHEN vehicle_type='motorcycle' THEN {} ELSE make END",
-        compact_sql("make")
-    );
+    let make_expr = compact_sql("make");
     let model_expr = canonical_sql();
     let schema: String = c.query_row(
         "SELECT sql FROM sqlite_schema WHERE name='listings'",
@@ -182,10 +204,10 @@ fn upgrade_existing_motorcycle_aliases() -> Result<()> {
     init(&c)?;
     init(&c)?;
     assert!(c.query_row("SELECT canonical_make='CFMOTO' AND canonical_model='450SRS' AND model='450 SR-S' AND NOT EXISTS(SELECT 1 FROM alert_results) FROM listings WHERE vehicle_type='motorcycle'",[],|r|r.get::<_,bool>(0))?);
-    assert!(c.query_row("SELECT canonical_make=make AND canonical_model=model FROM listings WHERE vehicle_type='car'",[],|r|r.get::<_,bool>(0))?);
+    assert!(c.query_row("SELECT canonical_make='CFMOTO' AND canonical_model='450SRS' FROM listings WHERE vehicle_type='car'",[],|r|r.get::<_,bool>(0))?);
     for (make, names, expected) in LABELS {
         for name in *names {
-            assert_eq!(canonical(make, name), *expected);
+            assert_eq!(canonical(true, make, name), *expected);
             let sql: String = c.query_row(
                 &format!(
                     "SELECT {} FROM (SELECT 'motorcycle' vehicle_type,?1 canonical_make,?2 model)",
@@ -221,11 +243,41 @@ fn arbitrary_motorcycle_codes_keep_significant_characters() -> Result<()> {
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        assert_eq!(brand, market_make(true, make));
-        assert_eq!(model, canonical(&brand, raw));
+        assert_eq!(brand, compact(make));
+        assert_eq!(model, canonical(true, &brand, raw));
         assert_eq!(model == "7XR9", id < 4);
     }
     let count:i64=c.query_row("SELECT count(*) FROM listings WHERE canonical_make='testworks' COLLATE NOCASE AND canonical_model='7xr9' COLLATE NOCASE",[],|r|r.get(0))?;
     assert_eq!(count, 4);
+    Ok(())
+}
+
+#[test]
+fn shared_market_keys_agree_with_sql() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    super::init(&c)?;
+    for (raw, key) in [
+        ("MX-5", "MX5"),
+        ("MX 5 RF", "MX5RF"),
+        ("2.0 T", "2.0T"),
+        ("20 T", "20T"),
+        ("1-2", "1-2"),
+        ("-", "-"),
+        ("1 - 2", "1 - 2"),
+        ("GT-R+", "GTR+"),
+        ("X/4", "X/4"),
+        ("YZF R3 Matte Black", "YZFR3MatteBlack"),
+    ] {
+        c.execute(
+            "INSERT OR REPLACE INTO listings(listing_id,make,model) VALUES('test','Yamaha',?)",
+            [raw],
+        )?;
+        assert_eq!(canonical(false, "yamaha", raw), key);
+        assert_eq!(
+            c.query_row("SELECT canonical_model FROM listings", [], |r| r
+                .get::<_, String>(0))?,
+            key
+        );
+    }
     Ok(())
 }
