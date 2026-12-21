@@ -5,21 +5,32 @@ pub fn read(c: &Connection, args: &V, summary: bool) -> Result<V> {
     let f: Filter = serde_json::from_value(args.clone())?;
     f.check_attributes()?;
     let mut sql=String::from("SELECT listing_id,title,make,model,year,price,kilometres,location,url,specs,fuel,engine,expired_at,date_scraped
-        FROM listings WHERE listing_id > ? AND (coalesce(url,'') LIKE 'https://www.trademe.co.nz/a/motors/motorbikes/%')=?");
+        FROM listings WHERE listing_id > ? AND vehicle_type=?");
     let after = args["after"].as_str().unwrap_or("");
-    let bike = f.motorcycle();
+    let kind_name = f.vehicle_type.as_str();
+    let make = f
+        .make
+        .as_deref()
+        .map(|m| vehicle::market_make(f.motorcycle(), m));
     let kind = f.kind();
-    let mut values: Vec<&dyn rusqlite::ToSql> = vec![&after, &bike];
+    let mut values: Vec<&dyn rusqlite::ToSql> = vec![&after, &kind_name];
     if args["include_expired"] != true {
         sql.push_str(" AND expired_at IS NULL");
     }
-    if let Some(make) = f.make.as_ref().filter(|s| !s.is_empty()) {
-        sql.push_str(" AND make=? COLLATE NOCASE");
-        values.push(make);
+    if make.is_some_and(|m| !m.is_empty()) {
+        sql.push_str(" AND canonical_make=? COLLATE NOCASE");
+        values.push(&make);
     }
-    let models = f.models()?;
+    let mut models = f.models()?;
+    if f.motorcycle()
+        && let Some(brand) = make
+    {
+        for model in &mut models {
+            *model = vehicle::canonical(brand, model);
+        }
+    }
     if !models.contains(&"") {
-        sql.push_str(" AND model COLLATE NOCASE IN (");
+        sql.push_str(" AND canonical_model COLLATE NOCASE IN (");
         for (i, model) in models.iter().enumerate() {
             if i > 0 {
                 sql.push(',');

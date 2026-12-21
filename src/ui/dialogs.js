@@ -50,14 +50,17 @@ function openSheet(title,body,actions='',submit){
 
 function vehicleDetails(c){
  const specs=c.specs||{}
+ const bike=c.vehicle_type==='motorcycle'||(!c.vehicle_type&&c.url?.startsWith('https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/'))
  const fields=new Map([
   ['Kilometres',c.kilometres==null?null:num(c.kilometres)+' km'],
-  ['Transmission',null],['Body style',null],['Seats',null],
+  ...(bike?[['Style',c.style],['LAMS approved',({yes:'Yes',no:'No'})[c.lams]||'Unknown'],['Engine hours',c.engine_hours==null?null:num(c.engine_hours)]]
+   :[['Transmission',null],['Body style',null],['Seats',null],['Doors',null]]),
   ['Fuel type',c.fuel],['Engine size',c.engine],['Number plate',null],['Year',c.year],
-  ['Exterior colour',null],['Doors',null],['Cylinders',null],['Import history',null],
+  ['Exterior colour',null],['Cylinders',null],['Import history',null],
   ['Registration expires',null],['WoF expires',null]
  ])
  for(const [key,value] of Object.entries(specs))fields.set(key,value)
+ if(bike&&c.canonical_model&&c.canonical_model!==c.model)fields.set('Model used for comparisons',c.canonical_model)
  const cells=items=>[...items].map(([label,value,isTime])=>`<div><dt>${esc(label)}</dt><dd>${isTime?timestamp(value,true):value?esc(value):'<span>Not listed</span>'}</dd></div>`).join('')
  const listing=[['Location',c.location],['Type',c.listed_as==='auctions'?'Auction':c.listed_as==='classifieds'?'Classified':null],['Status',c.expired_at?'Expired':'Active'],['First seen',c.date_scraped,true],['Last seen',c.last_seen||c.date_scraped,true]]
  return `<h3>Vehicle details</h3><dl class="specifications">${cells(fields)}</dl>

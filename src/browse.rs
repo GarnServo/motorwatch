@@ -55,6 +55,8 @@ pub fn init_changes(c: &Connection) -> Result<()> {
 
 #[derive(Serialize)]
 struct ListingSummary<'a> {
+    #[serde(flatten)]
+    bike: Option<&'a BikeDetails>,
     listing_id: &'a str,
     title: Option<String>,
     photo: Option<String>,
@@ -79,6 +81,12 @@ struct ListingSummary<'a> {
 #[derive(Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 struct MarketScope {
+    style: Option<String>,
+    lams: Option<String>,
+    engine_size_min: Option<u32>,
+    engine_size_max: Option<u32>,
+    engine_hours_min: Option<u32>,
+    engine_hours_max: Option<u32>,
     vehicle_type: Option<VehicleType>,
     outside: bool,
     specs: filters::Attributes,
@@ -221,7 +229,7 @@ struct VehicleQuery {
 }
 
 enum ListingQuery {
-    Browse(BrowseQuery),
+    Browse(Box<BrowseQuery>),
     Point(PointQuery),
     Vehicle { id: String },
 }
@@ -251,8 +259,11 @@ impl ReadQuery {
                 return Ok(Self(ReadRequest::Review(query)));
             }
             "/api/browse" => {
-                let query: BrowseQuery = decode_request(body)?;
-                (query.scope.clone(), ListingQuery::Browse(query))
+                let mut query: BrowseQuery = decode_request(body)?;
+                (
+                    std::mem::take(&mut query.scope),
+                    ListingQuery::Browse(Box::new(query)),
+                )
             }
             "/api/point" => {
                 let (scope, query) = decode_request::<PointInput>(body)?.into_query()?;
@@ -271,6 +282,19 @@ impl ReadQuery {
                 .all(|key| filters::FIELDS.contains(&key.as_str())),
             "Invalid vehicle specification in scope"
         );
+        ensure!(
+            matches!(scope.lams.as_deref(), None | Some("yes" | "no" | "unknown")),
+            "Invalid LAMS status"
+        );
+        for (min, max) in [
+            (scope.engine_size_min, scope.engine_size_max),
+            (scope.engine_hours_min, scope.engine_hours_max),
+        ] {
+            ensure!(
+                !matches!((min,max),(Some(a),Some(b)) if a>b),
+                "Minimum engine limit exceeds maximum"
+            );
+        }
         Ok(Self(ReadRequest::Listing { scope, query }))
     }
 
@@ -337,6 +361,7 @@ struct BrowsePage<'a> {
     total: usize,
     rows: Vec<ListingSummary<'a>>,
     groups: &'a GroupCounts,
+    vehicle_counts: &'a VehicleCounts,
     revision: &'a str,
     empty: bool,
     #[serde(flatten)]
@@ -345,6 +370,8 @@ struct BrowsePage<'a> {
 
 #[derive(Serialize)]
 struct ListingOptions {
+    makes: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    styles: BTreeSet<String>,
     models: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     motorcycle_models: Vec<String>,
@@ -417,6 +444,8 @@ struct RelatedListing {
 
 #[derive(Serialize)]
 struct ListingRecord<'a> {
+    vehicle_type: VehicleType,
+    canonical_model: Option<String>,
     listing_id: &'a str,
     title: Option<String>,
     price: Option<i64>,
@@ -618,13 +647,20 @@ impl Cache {
         let index = self.index.as_mut().unwrap();
         match query {
             ReadRequest::Options => Ok(serde_json::to_string(index.options())?),
-            ReadRequest::Listing { scope, query } => {
+            ReadRequest::Listing { mut scope, query } => {
+                // Car and motorcycle markets are disjoint. Switching type only
+                // changes row visibility, never a market's median or sort keys.
+                let kind = scope.vehicle_type.take();
+                if index.selected_type != kind {
+                    index.selected_type = kind;
+                    index.query = None;
+                }
                 if index.scope.as_ref() != Some(&scope) {
                     index.reprice(scope, None);
                 }
                 match query {
                     ListingQuery::Browse(query) => {
-                        Ok(serde_json::to_string(&index.page(c, query)?)?)
+                        Ok(serde_json::to_string(&index.page(c, *query)?)?)
                     }
                     ListingQuery::Point(query) => {
                         Ok(serde_json::to_string(&index.points(c, query)?)?)
@@ -639,7 +675,58 @@ impl Cache {
         }
     }
 }
+#[derive(Default, Serialize)]
+struct VehicleCounts {
+    car: usize,
+    motorcycle: usize,
+}
+
+#[derive(Serialize, Hash)]
+struct BikeDetails {
+    vehicle_type: &'static str,
+    style: Option<String>,
+    lams: &'static str,
+    engine_cc: Option<u32>,
+    engine_hours: Option<u32>,
+}
+
+#[derive(Default)]
+struct SpecSnapshot {
+    raw: String,
+    fuel: String,
+    engine: String,
+    fields: String,
+    slot: Option<usize>,
+}
+
+impl MarketScope {
+    fn matches_bike(&self, bike: Option<&BikeDetails>) -> bool {
+        let range = |value: Option<u32>, min: Option<u32>, max: Option<u32>| {
+            min.is_none_or(|x| value.is_some_and(|v| v >= x))
+                && max.is_none_or(|x| value.is_some_and(|v| v <= x))
+        };
+        self.style
+            .as_deref()
+            .is_none_or(|v| bike.and_then(|b| b.style.as_deref()) == Some(v))
+            && self
+                .lams
+                .as_deref()
+                .is_none_or(|v| bike.is_some_and(|b| b.lams == v))
+            && range(
+                bike.and_then(|b| b.engine_cc),
+                self.engine_size_min,
+                self.engine_size_max,
+            )
+            && range(
+                bike.and_then(|b| b.engine_hours),
+                self.engine_hours_min,
+                self.engine_hours_max,
+            )
+    }
+}
+
 struct Car {
+    bike: Option<Box<BikeDetails>>,
     // Offsets into a single buffer avoid two heap allocations per listing.
     start: usize,
     text: usize,
@@ -660,6 +747,8 @@ struct Car {
 }
 #[derive(Default)]
 struct Market {
+    make: String,
+    model: String,
     key: String,
     vehicle_type: VehicleType,
     count: usize,
@@ -681,6 +770,9 @@ impl Market {
 }
 #[derive(Default)]
 struct Index {
+    selected_type: Option<VehicleType>,
+    vehicle_counts: VehicleCounts,
+    sorted_by: Option<(Sort, bool)>,
     rows: Vec<Car>,
     by_id: Vec<usize>,
     strings: String,
@@ -723,15 +815,8 @@ impl Index {
         // Bound the short-term cache even when every car has different attributes.
         let mut recent =
             std::collections::VecDeque::<([Option<String>; filters::FIELDS.len()], usize)>::new();
-        // Adjacent listings often share the entire specification payload.
-        // Keep one exact key so unique plates cannot grow a second index.
-        let (mut last_raw, mut last_fuel, mut last_engine, mut attrs, mut fields) = (
-            String::new(),
-            String::new(),
-            String::new(),
-            0,
-            String::new(),
-        );
+        // Interleaved cars and bikes should not evict each other's parsed specs.
+        let mut previous = [SpecSnapshot::default(), SpecSnapshot::default()];
         let count: usize = if let Some(ids) = ids {
             ids.len()
         } else {
@@ -745,7 +830,7 @@ impl Index {
             // Date order can jump between distant pages on every row.
             "NOT INDEXED"
         };
-        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,make,model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,url FROM listings {restrict}"))?;
+        let mut st=c.prepare_cached(&format!("SELECT listing_id,title,canonical_make,canonical_model,location,price,year,kilometres,specs,fuel,engine,expired_at,relisted_as,listed_as,date_scraped,vehicle_type,style,lams,engine_hours FROM listings {restrict}"))?;
         let mut rows = if let Some(ids) = ids {
             st.query([serde_json::to_string(ids)?])?
         } else {
@@ -758,12 +843,18 @@ impl Index {
                     .and_then(|v| v.as_str().ok())
                     .unwrap_or("")
             };
-            let (id, make, model, place) = (s(0), s(2), s(3), s(4));
+            let (id, make, place) = (s(0), s(2), s(4));
+            let bike = s(15) == "motorcycle";
+            let model = s(3);
             name.clear();
-            name.push_str(make);
+            name.push_str(if bike && make == "cf-moto" {
+                "CFMOTO"
+            } else {
+                make
+            });
             name.push(' ');
             name.push_str(model);
-            let vehicle_type = if s(15).starts_with(BIKE_ROOT) {
+            let vehicle_type = if bike {
                 name.push_str(" · Motorcycle");
                 VehicleType::Motorcycle
             } else {
@@ -782,6 +873,8 @@ impl Index {
                 let id = index.models.len();
                 models.insert(key.to_owned(), id);
                 index.models.push(Market {
+                    make: make.to_ascii_lowercase(),
+                    model: model.to_owned(),
                     key: key.to_owned(),
                     vehicle_type,
                     ..Market::default()
@@ -800,11 +893,14 @@ impl Index {
                 });
             last_place = Some(loc);
             let (raw, fuel, engine) = (s(8), s(9), s(10));
-            if index.specs.is_empty()
-                || raw != last_raw
-                || fuel != last_fuel
-                || engine != last_engine
+            let last = &mut previous[usize::from(bike)];
+            let attrs = if let Some(slot) = last.slot
+                && raw == last.raw
+                && fuel == last.fuel
+                && engine == last.engine
             {
+                slot
+            } else {
                 // Ordinary flat string maps borrow directly from SQLite. Escaped
                 // JSON or mixed field types use the same value semantics as alerts.
                 let borrowed = serde_json::from_str::<std::collections::BTreeMap<&str, &str>>(raw);
@@ -818,7 +914,7 @@ impl Index {
                     Err(_) => owned[key].as_str(),
                 };
                 let values = filters::raw_attributes(get, Some(fuel), Some(engine));
-                attrs = if let Some((_, slot)) = recent
+                let slot = if let Some((_, slot)) = recent
                     .iter()
                     .find(|(key, _)| key.each_ref().map(Option::as_deref) == values)
                 {
@@ -835,21 +931,28 @@ impl Index {
                     recent.push_front((values.map(|v| v.map(str::to_owned)), slot));
                     slot
                 };
+                last.slot = Some(slot);
+                let fields = &mut last.fields;
                 fields.clear();
                 fields.push_str(get("Transmission").unwrap_or(""));
                 fields.push(' ');
                 fields.push_str(get("Number plate").unwrap_or(""));
                 fields.push(' ');
                 fields.push_str(get("Body style").unwrap_or(""));
+                if bike {
+                    fields.push(' ');
+                    fields.push_str(get("Style").unwrap_or(""));
+                }
                 for (buffer, value) in [
-                    (&mut last_raw, raw),
-                    (&mut last_fuel, fuel),
-                    (&mut last_engine, engine),
+                    (&mut last.raw, raw),
+                    (&mut last.fuel, fuel),
+                    (&mut last.engine, engine),
                 ] {
                     buffer.clear();
                     buffer.push_str(value);
                 }
-            }
+                slot
+            };
             let tracked = filters::tracked(
                 &searches,
                 vehicle_type == VehicleType::Motorcycle,
@@ -877,7 +980,7 @@ impl Index {
             let start = index.strings.len();
             index.strings.push_str(id);
             let search_start = index.strings.len();
-            for (i, part) in [s(1), place, id, make, model, fields.as_str()]
+            for (i, part) in [s(1), place, id, make, model, last.fields.as_str()]
                 .iter()
                 .enumerate()
             {
@@ -894,7 +997,25 @@ impl Index {
                 index.strings.truncate(search_start);
                 index.strings.push_str(&lower);
             }
+            let bike = if vehicle_type == VehicleType::Motorcycle {
+                Some(Box::new(BikeDetails {
+                    vehicle_type: "motorcycle",
+                    style: r.get(16)?,
+                    lams: match s(17) {
+                        "yes" => "yes",
+                        "no" => "no",
+                        _ => "unknown",
+                    },
+                    engine_hours: r.get(18)?,
+                    engine_cc: index.specs[attrs]
+                        .get("Engine size")
+                        .and_then(|s| s.parse().ok()),
+                }))
+            } else {
+                None
+            };
             index.rows.push(Car {
+                bike,
                 start,
                 text: search_start,
                 end: index.strings.len(),
@@ -1133,17 +1254,32 @@ impl Index {
             let mut attributes = BTreeMap::<&str, BTreeSet<&str>>::new();
             let mut models = Vec::new();
             let mut motorcycle_models = Vec::new();
+            let mut makes = BTreeMap::<String, BTreeMap<String, BTreeSet<String>>>::new();
+            let mut styles = BTreeSet::new();
             let mut locations = Vec::new();
             let mut used_models = vec![false; self.models.len()];
             let mut used_places = vec![false; self.places.len()];
             let mut used_specs = vec![false; self.specs.len()];
             let mut top = 10000;
             for v in &self.rows {
+                if let Some(style) = v.bike.as_ref().and_then(|b| b.style.as_ref())
+                    && !styles.contains(style)
+                {
+                    styles.insert(style.clone());
+                }
                 top = top.max(v.price.unwrap_or_default());
                 if !std::mem::replace(&mut used_models[v.model], true) {
                     let market = &self.models[v.model];
                     if market.vehicle_type == VehicleType::Motorcycle {
                         motorcycle_models.push(market.key.clone());
+                    }
+                    if !market.make.is_empty() && !market.model.is_empty() {
+                        makes
+                            .entry(market.vehicle_type.as_str().into())
+                            .or_default()
+                            .entry(market.make.clone())
+                            .or_default()
+                            .insert(market.model.clone());
                     }
                     models.push(market.key.clone());
                 }
@@ -1159,6 +1295,8 @@ impl Index {
                 }
             }
             ListingOptions {
+                makes,
+                styles,
                 models,
                 motorcycle_models,
                 locations,
@@ -1201,9 +1339,7 @@ impl Index {
             }
             v.included = (scope.outside || v.tracked)
                 && valid[v.attrs]
-                && scope
-                    .vehicle_type
-                    .is_none_or(|kind| self.models[v.model].vehicle_type == kind);
+                && scope.matches_bike(v.bike.as_deref());
             if !v.included || v.expired || v.relisted {
                 continue;
             }
@@ -1266,6 +1402,7 @@ impl Index {
                 .and_then(|p| self.models[v.model].median.map(|m| p as f64 - m))
         }
         self.scope = Some(scope);
+        self.sorted_by = None;
         self.order.clear();
         self.query = None;
     }
@@ -1292,6 +1429,7 @@ impl Index {
             self.text_offsets.resize(self.rows.len(), usize::MAX);
         }
         let mut mask = vec![false; self.rows.len()];
+        let mut counts = VehicleCounts::default();
         self.matches.clear();
         for (i, v) in self.rows.iter().enumerate() {
             if !q.is_empty() {
@@ -1324,31 +1462,38 @@ impl Index {
             {
                 continue;
             }
-            let state = if v.expired {
+            let is_saved = !saved.is_empty() && saved.contains(&self.strings[v.start..v.text]);
+            let visible = *tab == Tab::All
+                || (*tab == Tab::Saved && is_saved)
+                || (*tab == Tab::Active && !v.expired)
+                || (*tab == Tab::Expired && v.expired);
+            let kind = self.models[v.model].vehicle_type;
+            if visible {
+                match kind {
+                    VehicleType::Car => counts.car += 1,
+                    VehicleType::Motorcycle => counts.motorcycle += 1,
+                }
+            }
+            if self.selected_type.is_some_and(|t| t != kind) {
+                continue;
+            }
+            if v.expired {
                 expired += 1;
-                Tab::Expired
             } else {
                 active += 1;
-                Tab::Active
-            };
-            let is_saved = !saved.is_empty() && saved.contains(&self.strings[v.start..v.text]);
-            marked += usize::from(is_saved);
-            if *tab == state || *tab == Tab::All || (*tab == Tab::Saved && is_saved) {
-                mask[i] = true
             }
+            marked += usize::from(is_saved);
+            mask[i] = visible;
         }
+        self.vehicle_counts = counts;
         self.groups = GroupCounts {
             active,
             expired,
             saved: marked,
             all: active + expired,
         };
-        if self.order.is_empty()
-            || self
-                .query
-                .as_ref()
-                .is_none_or(|query| query.sort != *sort || query.descending != *descending)
-        {
+        if self.sorted_by != Some((*sort, *descending)) {
+            self.sorted_by = Some((*sort, *descending));
             self.order.clear();
             self.order.extend(0..self.rows.len());
             let key = |i: usize| {
@@ -1426,6 +1571,7 @@ impl Index {
             total,
             rows,
             groups: &self.groups,
+            vehicle_counts: &self.vehicle_counts,
             revision: &self.revision,
             empty: self.rows.is_empty(),
             markets,
@@ -1436,7 +1582,7 @@ impl Index {
         let market = self
             .models
             .iter()
-            .find(|m| m.key == query.key)
+            .find(|m| m.key == query.key && self.selected_type.is_none_or(|t| t == m.vehicle_type))
             .context("Market unavailable")?;
         let ids = &market.by_price;
         let total = ids.len();
@@ -1506,7 +1652,7 @@ impl Index {
         }
     }
 
-    fn summary<'a>(&'a self, c: &Connection, car: &Car) -> Result<ListingSummary<'a>> {
+    fn summary<'a>(&'a self, c: &Connection, car: &'a Car) -> Result<ListingSummary<'a>> {
         let id = &self.strings[car.start..car.text];
         let mut stmt = c.prepare_cached(
             "SELECT title,photo,location,date_scraped,fuel,engine,
@@ -1515,6 +1661,7 @@ impl Index {
         )?;
         let mut row = stmt.query_row([id], |r| {
             Ok(ListingSummary {
+                bike: car.bike.as_deref(),
                 listing_id: id,
                 title: r.get(0)?,
                 photo: r.get(1)?,
@@ -1536,6 +1683,7 @@ impl Index {
             })
         })?;
         row.revision = fingerprint((
+            row.bike,
             (
                 &row.title,
                 &row.photo,
@@ -1566,7 +1714,10 @@ impl Index {
         Ok(VehicleDetail {
             listing,
             delta: car.delta,
-            in_scope: car.included,
+            in_scope: car.included
+                && self
+                    .selected_type
+                    .is_none_or(|t| self.models[car.model].vehicle_type == t),
             median: self.models[car.model].median,
             priced: self.models[car.model].by_price.len(),
             inventory: inventory.to_string(),
@@ -1581,11 +1732,17 @@ fn stored_vehicle<'a>(
 ) -> Result<(ListingRecord<'a>, Vec<RelatedListing>)> {
     let mut stmt = c.prepare_cached(
             "SELECT title,price,kilometres,year,make,model,url,date_scraped,is_new,listed_as,
-                region_id,expired_at,last_seen,photo,location,fuel,engine,specs,details_at,relisted_as,photos
+                region_id,expired_at,last_seen,photo,location,fuel,engine,specs,details_at,relisted_as,photos,canonical_model,vehicle_type
              FROM listings WHERE listing_id=?",
         )?;
     let listing = stmt.query_row([id], |r| {
         Ok(ListingRecord {
+            vehicle_type: if r.get_ref(22)?.as_str().ok() == Some("motorcycle") {
+                VehicleType::Motorcycle
+            } else {
+                VehicleType::Car
+            },
+            canonical_model: r.get(21)?,
             listing_id: id,
             title: r.get(0)?,
             price: r.get(1)?,
@@ -1642,27 +1799,25 @@ pub(super) fn vehicle_record(c: &Connection, id: &str) -> Result<V> {
     let (listing, related) = stored_vehicle(&tx, id)?;
     // Match the outside=true dashboard market using only this make/model.
     let inventory: i64 = tx.query_row("SELECT listings FROM read_revisions", [], |r| r.get(0))?;
-    let bike = listing
-        .url
+    let make = listing
+        .make
         .as_deref()
-        .is_some_and(|v| v.starts_with(BIKE_ROOT));
-    let market = " FROM listings WHERE make IS ?1 COLLATE NOCASE AND model IS ?2 COLLATE NOCASE
-        AND expired_at IS NULL AND relisted_as IS NULL AND price>0 AND coalesce(listed_as,'')<>'auctions'
-        AND (instr(coalesce(url,''),?3)=1)=?4";
-    let values = params![listing.make, listing.model, BIKE_ROOT, bike];
+        .map(|m| vehicle::market_make(listing.vehicle_type == VehicleType::Motorcycle, m));
+    let kind = listing.vehicle_type.as_str();
+    let market = " FROM listings WHERE canonical_make IS ?1 COLLATE NOCASE AND canonical_model IS ?2 COLLATE NOCASE AND vehicle_type=?3 AND expired_at IS NULL AND relisted_as IS NULL AND price>0 AND coalesce(listed_as,'')<>'auctions'";
+    let values = params![make, listing.canonical_model, kind];
     let priced: usize = tx
         .prepare_cached(&format!("SELECT count(*){market}"))?
         .query_row(values, |r| r.get(0))?;
     let median = if priced >= 2 {
         let mut stmt = tx.prepare_cached(&format!(
-            "SELECT avg(price) FROM (SELECT price{market} ORDER BY price LIMIT ?5 OFFSET ?6)"
+            "SELECT avg(price) FROM (SELECT price{market} ORDER BY price LIMIT ?4 OFFSET ?5)"
         ))?;
         stmt.query_row(
             params![
-                listing.make,
-                listing.model,
-                BIKE_ROOT,
-                bike,
+                make,
+                listing.canonical_model,
+                kind,
                 2 - priced % 2,
                 (priced - 1) / 2
             ],
@@ -1861,7 +2016,7 @@ fn listing_contract_preserves_market_revisions_and_wire_fields() -> Result<()> {
     assert_eq!(
         options,
         json!({
-            "models":["BMW I8"],"locations":["Town"],
+            "makes":{"car":{"bmw":["i8"]}},"styles":[],"models":["BMW I8"],"locations":["Town"],
             "attributes":{"Transmission":["automatic"]},"top":10000
         })
     );
@@ -1893,6 +2048,54 @@ fn listing_contract_preserves_market_revisions_and_wire_fields() -> Result<()> {
     let bad_specs = read("/api/point", json!({"scope":{},"key":"BMW I8","rank":1}))?;
     assert_eq!(bad_specs["listing_id"], "b");
     assert!(bad_specs["transmission"].is_null());
+    Ok(())
+}
+
+#[test]
+fn motorcycle_scope_and_aliases_survive_repricing() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    super::init(&c)?;
+    for (id, model, specs) in [
+        (
+            "1",
+            "YZF R3",
+            json!({"Style":"Sports","Engine size":"321cc","Engine hours":"0 hr","LAMS approved":"Yes","Fuel type":"Petrol"}),
+        ),
+        (
+            "2",
+            "YZF R3 Matte Black",
+            json!({"Style":"Sports","Engine size":"321 cc"}),
+        ),
+        ("3", "YZF-R3 ABS", json!({"LAMS approved":"No"})),
+    ] {
+        c.execute("INSERT INTO listings(listing_id,make,model,price,url,specs) VALUES(?1,'Yamaha',?2,?1*100,?3,?4)",
+          params![id,model,format!("{BIKE_ROOT}sports/yamaha/listing/{id}"),specs.to_string()])?;
+    }
+    let mut cache = Cache::default();
+    let mut query = |scope: V| -> Result<V> {
+        Ok(serde_json::from_str(&cache.read(
+            &c,
+            "/api/browse",
+            json!({"scope":scope,"tab":"All","sort":"price","size":5}),
+        )?)?)
+    };
+    let all = query(json!({}))?;
+    assert_eq!(all["rows"][0]["median"], 150.);
+    assert_eq!(all["vehicle_counts"], json!({"car":0,"motorcycle":3}));
+    assert_eq!(all["markets"].as_array().unwrap().len(), 2);
+    let filtered = query(
+        json!({"vehicle_type":"motorcycle","style":"Sports","lams":"yes","engine_size_min":321,"engine_size_max":321,"engine_hours_max":0,"specs":{"Fuel type":"petrol"}}),
+    )?;
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["rows"][0]["engine_hours"], 0);
+    assert_eq!(filtered["rows"][0]["engine_cc"], 321);
+    assert!(filtered["rows"][0]["median"].is_null());
+    assert_eq!(
+        query(json!({"lams":"unknown"}))?["rows"][0]["listing_id"],
+        "2"
+    );
+    assert_eq!(query(json!({"lams":"no"}))?["rows"][0]["listing_id"], "3");
+    assert_eq!(query(json!({}))?["revision"], all["revision"]);
     Ok(())
 }
 
@@ -2247,5 +2450,45 @@ fn direct_vehicle_matches_dashboard() -> Result<()> {
         let raw = cache.read(&c, "/api/vehicle", json!({"scope":{"outside":true},"id":i}))?;
         assert_eq!(vehicle_record(&c, i)?, serde_json::from_str::<V>(&raw)?);
     }
+    Ok(())
+}
+
+#[test]
+fn cfmoto_markets_keep_trims_separate() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    super::init(&c)?;
+    for (id, (make, model)) in [
+        ("CF MOTO", "450 SR"),
+        ("CFMOTO", "450SR"),
+        ("cf-moto", "450SR-S"),
+        ("CF MOTO", "450 SR-S"),
+        ("cfmoto", "450SRS"),
+        ("cf-moto", "450SR-S Limited Edition"),
+        ("Other", "450 SR"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        c.execute(
+            "INSERT INTO listings(listing_id,make,model,price,url) VALUES(?1,?2,?3,?4,?5)",
+            params![
+                id,
+                make,
+                model,
+                (id + 1) * 100,
+                format!("{BIKE_ROOT}sports/cf-moto/listing/{id}")
+            ],
+        )?;
+    }
+    let data: V = serde_json::from_str(&Cache::default().read(
+        &c,
+        "/api/browse",
+        json!({"scope":{"vehicle_type":"motorcycle"},"tab":"All","sort":"price","size":10}),
+    )?)?;
+    assert_eq!(vehicle_record(&c, "0")?["median"], 150.);
+    assert_eq!(data["markets"].as_array().unwrap().len(), 4);
+    assert_eq!(data["rows"][0]["median"], 150.);
+    assert_eq!(data["rows"][2]["median"], 400.);
+    assert!(data["rows"][5]["median"].is_null());
     Ok(())
 }

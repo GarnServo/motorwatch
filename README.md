@@ -143,13 +143,19 @@ Leave the search price ceiling blank if you want to compare cheap cars against t
 
 Both vehicle types support price, year, engine size, odometer, region, district and special offers. Examples starting with **e.g.** disappear as you type. Leaving a field blank applies no limit.
 
+Choose a make to see model suggestions from the corresponding vehicle type in your inventory. You can also type your own values. Select a region to see its districts. Open **Preview Trade Me search** to check the first page URL for each model before saving. The preview generates links locally and does not run a scrape.
+
 For cars, **Search keywords** applies to each selected model. Open **More car filters** for condition, availability, body style, fuel, transmission, 4WD, seats, doors, colour, import history, safety rating and background checks. Select **Brand new** to enable availability. Trade Me applies these filters before Motorwatch downloads listings. **Vehicle specifications** applies exact matches to the downloaded details.
 
 ### Search for motorcycles
 
 In **New search**, switch to **Motorcycle** above **Name**. For a Yamaha R3 search, select **Sports** under **Motorcycle style**, enter `yamaha` for **Make**, and enter `R3` for **Search keywords**. Choose **Any style** to search across styles. You can also filter by engine hours, fuel type and LAMS approval.
 
-Choose **Motorcycle** on the alert rule too. Alerts use the exact model shown in the listing and compare motorcycles separately from cars. Existing searches and rules default to **Car**.
+Choose **Motorcycle** on the alert rule too. Searches use keywords while alert rules match a model. Motorwatch groups known spelling and cosmetic variants, including Yamaha YZF R3 and YZF R3 Matte Black, under YZF-R3. It retains the advertised model in the details and keeps distinct trims such as ABS separate. Existing searches and rules default to **Car**.
+
+### Browse mixed inventories
+
+In **Listings**, switch between **All vehicles**, **Cars** and **Motorcycles**. The browser remembers your choice. Switching clears the model and specification filters and returns to the first page. Select **Motorcycles → Filters** to narrow results by style, engine capacity, engine hours, fuel or LAMS status. **Unknown** means the scraped details do not confirm approval or non-approval. Zero engine hours is a measured value, distinct from missing hours.
 
 ## Set up deal alerts
 
@@ -191,7 +197,9 @@ Each channel receives a listing once at a given price, even when several rules m
 
 For example, a $10,000 listing alongside $12,000 and $16,000 listings has an active model median of $12,000. If both other cars qualify for the rule, the alert median is $14,000. When several rules match, the review names the rule supplying the displayed comparison. A channel can receive a different comparison if its first eligible rule differs. Sending rechecks eligibility and previous deliveries.
 
-Motorwatch can reuse vehicle details for seven days when price, mileage and cover photo stay unchanged. A changed cover triggers a refresh. If a detail page supplies specifications without photos, Motorwatch retries on the next scrape after 24 hours and keeps any known gallery for the same cover. Only a verified search can close missing listings within its coverage. A closed listing may have sold or moved outside the search. Motorwatch estimates relistings from plate, photo, price, and mileage matches.
+Motorwatch can reuse vehicle details for seven days when price, mileage and cover photo stay unchanged. A changed cover triggers a refresh. If a detail page supplies specifications without photos, Motorwatch retries on the next scrape after 24 hours and keeps any known gallery for the same cover.
+
+A verified, unrestricted market search can close listings that have disappeared. For narrower searches, a price or specification change can also make a listing disappear. Motorwatch checks up to eight missing listings per run and requires two consistent closed or sold status readings before marking one closed. Inconclusive checks wait at least 24 hours before retry. Motorwatch estimates relistings from plate, photo, price, and mileage matches within a vehicle type, make and model.
 
 ## Local data and backups
 

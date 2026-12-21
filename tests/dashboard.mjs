@@ -14,6 +14,7 @@ function setup(){
   inScope:true,median:10059.5,priced:120,delta:i===120?null:i-59.5
  }))
  const fixtures={listings,settings:{attribute_fields:[],alerts:[{name:'Test alert'},{name:'Daily'}],schedule:{mailer:{rows:[{name:'Daily',interval:1440,channels:[]}]}},searches:{filter_sets:[]}},channels:{},deals:{total:0,items:[],channels:[]},options:{models:['BMW I8','YAMAHA R3'],motorcycle_models:['YAMAHA R3'],locations:[],attributes:{},top:20000},runs:[]}
+ fixtures.options.makes={car:{bmw:['i8'],subaru:['legacy']},motorcycle:{yamaha:['YZF-R3'],bmw:['S 1000 RR']}}
  const reply=value=>({ok:true,json:async()=>structuredClone(value)})
  window.fetch=async (url,options)=>{
   const args=JSON.parse(options?.body||'{}')
@@ -261,6 +262,11 @@ async function verify(dark,measure,reduced,fallback){
  motors.append(strip)
  check(extract()._photos.join()==='70.jpg,71.jpg,72.jpg,73.jpg','Motors thumbnail order precedes wrapped slides')
  check(specs?.['LAMS approved']==='Yes','standalone LAMS badge')
+ const approval=details.querySelector('.tm-motors-vehicle-attributes__tag--content')
+ approval.textContent='Not LAMS approved'
+ check(extract()['LAMS approved']==='No','explicit negative LAMS badge')
+ approval.innerHTML='<span class="tm-motors-vehicle-attributes__attribute-name">Style:</span>Sports'
+ check(extract()['LAMS approved']===null,'missing LAMS badge clears stale approval')
  const fetchDashboard=window.fetch
  await refresh()
  clearTimeout(timer)
@@ -645,6 +651,9 @@ async function verify(dark,measure,reduced,fallback){
    model.value='BMW I8'
    change('dialog select[name=vehicle_type]','motorcycle')
    check(!model.value&&model.options[1].disabled&&!model.options[2].disabled,'motorcycle models only')
+   check(!$('dialog .bike-specs').disabled&&$('dialog .car-specs').disabled,'bike filters only')
+   $('dialog [name=lams]').value='unknown'
+   $('dialog [name=engine_hours_min]').value='0'
    const slider=$('#floor')
    const initial=slider.value
    slider.value=slider.step
@@ -657,6 +666,31 @@ async function verify(dark,measure,reduced,fallback){
   await close()
   check(document.activeElement===filter,'filter return focus')
  }
+ const initialTree=$('#summary'),preSwitchFetch=window.fetch
+ let sentScope
+ window.fetch=async(url,opts)=>{
+  if(url!=='/api/browse')return preSwitchFetch(url,opts)
+  sentScope=JSON.parse(opts.body).scope
+  const body=await (await preSwitchFetch(url,opts)).json()
+  body.vehicle_counts={car:120,motorcycle:1}
+  if(sentScope.vehicle_type==='motorcycle')Object.assign(body.rows[0],{vehicle_type:'motorcycle',style:'Sports',lams:'yes',engine_cc:321,engine_hours:0,revision:'bike'})
+  return Response.json(body)
+ }
+ $('.vehicle-types [data-type=motorcycle]').click()
+ await settle()
+ check(sentScope.vehicle_type==='motorcycle'&&$('#summary')!==initialTree,'bike market switch')
+ check($('tbody .name').textContent.includes('321 cc · Sports · LAMS approved · 0 h'),'bike information')
+ check($('.vehicle-types [data-type=motorcycle] span').textContent==='1','vehicle count')
+ await listingFilters()
+ $('dialog [name=lams]').value='unknown'
+ $('dialog [name=engine_hours_min]').value='0'
+ $('dialog form').requestSubmit()
+ await settle()
+ check(sentScope.lams==='unknown'&&sentScope.engine_hours_min===0,'LAMS unknown and zero engine hours')
+ $('.vehicle-types [data-type=""]').click()
+ await settle()
+ check(!sentScope.lams&&$('#summary')===initialTree,'return to cached all vehicles chart')
+ window.fetch=preSwitchFetch
  settings()
  check($('fieldset.routes legend').textContent.includes('Test alert'),'channel grouping')
  for(const width of [390,1280]){
@@ -711,8 +745,14 @@ async function verify(dark,measure,reduced,fallback){
  location.hash='searches'
  await searchesReady
  const oldSearches=config.searches
+ let previewed
+ const sampleLink='https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/sports/yamaha/search?search_string=R3'
  let updated
  window.fetch=async(url,options)=>{
+  if(url==='/api/search-preview'){
+   previewed=JSON.parse(options.body)
+   return Response.json({urls:[sampleLink]})
+  }
   if(url.startsWith('/api/dashboard'))return Response.json({runs:[],settings:updated,channels:{},revision:'2'})
   if(url!=='/api/settings')return fetchDashboard(url,options)
   if(options?.body){
@@ -736,6 +776,24 @@ async function verify(dark,measure,reduced,fallback){
  $('dialog [name=category]').value='sports'
  $('dialog [name=model]:enabled').value='R3'
  $('dialog [name=lams_approved]').value='true'
+ const bikeMake=$('dialog [name=make]:enabled')
+ check([...bikeMake.list.options].some(o=>o.value==='yamaha'),'motorcycle make suggestions')
+ check(![...bikeMake.list.options].some(o=>o.value==='subaru'),'excludes car makes')
+ bikeMake.value='bmw'
+ bikeMake.dispatchEvent(new Event('input'))
+ check([...$('dialog [name=model]:enabled').list.options].map(o=>o.value).join()==='S 1000 RR','same make, bike models only')
+ bikeMake.value='yamaha'
+ bikeMake.dispatchEvent(new Event('input'))
+ check([...$('dialog [name=model]:enabled').list.options].some(o=>o.value==='YZF R3'),'model suggestions')
+ change('dialog [name=region_id]','2')
+ change('dialog [name=district_id]','13')
+ check($('dialog [name=district_id]').selectedOptions[0].text==='Auckland City','Trade Me Motors districts')
+ $('#search-preview').open=true
+ for(let i=0;i<80&&!$('#search-preview a');i++)await settle()
+ check(previewed?.district_id===13&&previewed.model==='R3'&&$('#search-preview a')?.href===sampleLink,'preview uses draft')
+ $('#search-preview').open=false
+ change('dialog [name=region_id]','3')
+ check(!$('dialog [name=district_id]').value,'region clears district')
  const bikeForm=new FormData($('dialog form'))
  check(!bikeForm.has('opt-body_style')&&!bikeForm.has('opt-keywords')&&bikeForm.get('category')==='sports','bike excludes car filters')
  check(bikeForm.get('model')==='R3'&&bikeForm.get('lams_approved')==='true'&&bikeForm.get('name')==='Hybrid','motorcycle fields')

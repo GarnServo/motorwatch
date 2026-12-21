@@ -5,6 +5,111 @@ import { describe, loadOptions, readAttributes, vehicleFields } from './filters.
 import { api } from './api.js'
 import { openSheet } from './dialogs.js'
 
+// Trade Me Motors region/district directory from https://api.trademe.co.nz/v1/tmareas.json.
+// Property localities use different IDs. Preserve older IDs when editing a rule.
+const regions=[
+ [70,"New Zealand",[]],
+ [50,"North Island",[]],
+ [1,"Northland",[[4,"Dargaville"],[2,"Kaikohe"],[1,"Kaitaia"],[3,"Kawakawa"],[120,"Kerikeri"],[173,"Mangawhai"],[6,"Maungaturoto"],[121,"Paihia"],[5,"Whangarei"]]],
+ [2,"Auckland",[[160,"Albany"],[13,"Auckland City"],[161,"Botany Downs"],[162,"Clevedon"],[18,"Franklin"],[8,"Great Barrier Island"],[9,"Helensville"],[163,"Henderson"],[10,"Hibiscus Coast"],[164,"Kumeu"],[165,"Mangere"],[15,"Manukau"],[166,"New Lynn"],[12,"North Shore"],[167,"Onehunga"],[17,"Papakura"],[168,"Pukekohe"],[169,"Remuera"],[14,"Waiheke Island"],[11,"Waitakere"],[170,"Waiuku"],[7,"Warkworth"],[142,"Wellsford"]]],
+ [3,"Waikato",[[130,"Cambridge"],[19,"Coromandel"],[25,"Hamilton"],[23,"Huntly"],[26,"Matamata"],[24,"Morrinsville"],[172,"Ngaruawahia"],[176,"Ngatea"],[28,"Otorohanga"],[21,"Paeroa"],[140,"Raglan"],[31,"Taumarunui"],[38,"Taupo"],[27,"Te Awamutu"],[30,"Te Kuiti"],[20,"Thames"],[29,"Tokoroa/Putaruru"],[39,"Turangi"],[22,"Waihi"],[125,"Whangamata"],[155,"Whitianga"]]],
+ [4,"Bay of Plenty",[[32,"Katikati"],[174,"Kawerau"],[139,"Mt. Maunganui"],[36,"Opotiki"],[171,"Papamoa"],[37,"Rotorua"],[33,"Tauranga"],[34,"Te Puke"],[141,"Waihi Beach"],[35,"Whakatane"]]],
+ [5,"Gisborne",[[40,"Gisborne"],[41,"Ruatoria"]]],
+ [6,"Hawke's Bay",[[44,"Hastings"],[43,"Napier"],[132,"Waipukurau"],[42,"Wairoa"]]],
+ [7,"Taranaki",[[50,"Hawera"],[46,"Mokau"],[47,"New Plymouth"],[48,"Opunake"],[49,"Stratford"]]],
+ [8,"Whanganui",[[51,"Ohakune"],[54,"Taihape"],[52,"Waiouru"],[53,"Whanganui"]]],
+ [9,"Manawatu",[[56,"Bulls"],[45,"Dannevirke"],[138,"Feilding"],[58,"Levin"],[129,"Manawatu"],[55,"Marton"],[59,"Pahiatua"],[57,"Palmerston North"],[128,"Woodville"]]],
+ [11,"Wairarapa",[[131,"Carterton"],[61,"Featherston"],[126,"Greytown"],[62,"Martinborough"],[60,"Masterton"]]],
+ [12,"Wellington",[[63,"Kapiti"],[65,"Lower Hutt City"],[64,"Porirua"],[66,"Upper Hutt City"],[67,"Wellington City"]]],
+ [60,"South Island",[]],
+ [13,"Nelson Bays",[[70,"Golden Bay"],[71,"Motueka"],[73,"Murchison"],[72,"Nelson"]]],
+ [14,"Marlborough",[[75,"Blenheim"],[76,"Marlborough Sounds"],[74,"Picton"]]],
+ [15,"West Coast",[[78,"Greymouth"],[79,"Hokitika"],[77,"Westport"]]],
+ [16,"Canterbury",[[87,"Akaroa"],[83,"Amberley"],[88,"Ashburton"],[178,"Belfast"],[81,"Cheviot"],[86,"Christchurch City"],[85,"Darfield"],[90,"Fairlie"],[179,"Ferrymead"],[89,"Geraldine"],[180,"Halswell"],[82,"Hanmer Springs"],[143,"Kaiapoi"],[80,"Kaikoura"],[181,"Lyttelton"],[91,"Mt Cook"],[84,"Rangiora"],[177,"Rolleston"],[182,"Selwyn"]]],
+ [17,"Timaru - Oamaru",[[95,"Kurow"],[96,"Oamaru"],[93,"Timaru"],[92,"Twizel"],[94,"Waimate"]]],
+ [18,"Otago",[[100,"Alexandra"],[106,"Balclutha"],[98,"Cromwell"],[104,"Dunedin"],[105,"Lawrence"],[107,"Milton"],[102,"Palmerston"],[99,"Queenstown"],[101,"Ranfurly"],[103,"Roxburgh"],[175,"Tapanui"],[97,"Wanaka"]]],
+ [19,"Southland",[[127,"Bluff"],[115,"Edendale"],[111,"Gore"],[113,"Invercargill"],[110,"Lumsden"],[109,"Otautau"],[114,"Riverton"],[117,"Stewart Island"],[108,"Te Anau"],[116,"Tokanui"],[112,"Winton"]]],
+ [21,"International",[[148,"Canada"],[146,"China"],[152,"France"],[153,"Germany"],[145,"Hong Kong"],[151,"India"],[156,"Ireland"],[158,"Israel"],[147,"Japan"],[157,"Lithuania"],[123,"Overseas -- Other"],[159,"Poland"],[154,"Singapore"],[183,"Spain"],[150,"Taiwan"],[144,"United Kingdom"],[124,"United States"],[149,"Vietnam"]]]
+]
+function locationSelect(label,key,current,choices,any){
+ const known=choices.some(([id])=>id===Number(current))
+ const entries=current&&!known?[...choices,[current,'Saved ID '+current]]:choices
+ return `<label>${label}<select name="${key}" ${entries.length?'':'disabled'}>
+  <option value="">${any}</option>${entries.map(([id,name])=>`<option value="${esc(id)}" ${id===Number(current)?'selected':''}>${esc(name)}</option>`).join('')}
+ </select></label>`
+}
+function districtSelect(region,district){
+ const choices=regions.find(([id])=>id===Number(region))?.[2]||[]
+ return locationSelect('District','district_id',district,choices,region?'All districts':'Choose a region first')
+}
+
+const examples={
+ car:{mazda:['mx-5','axela'],toyota:['corolla','prius'],honda:['civic','fit'],bmw:['i8'],ford:['ranger']},
+ motorcycle:{yamaha:['YZF R3','MT-07'],honda:['CBR500R'],kawasaki:['Ninja 400'],suzuki:['SV650'],triumph:['Street Triple']}
+}
+function suggestVehicles(form){
+ for(const make of form.querySelectorAll('input[name=make]')){
+  const group=make.closest('fieldset'),kind=group.dataset.vehicle,defaults=examples[kind]
+  const inventory=listingState.filterChoices.makes?.[kind]||{}
+  const model=group.querySelector('[name=model]')
+  for(const input of [make,model]){
+   const list=document.createElement('datalist')
+   list.id=kind+'-'+input.name+'-choices'
+   input.setAttribute('list',list.id)
+   input.after(list)
+  }
+  const names=new Set([...Object.keys(defaults),...Object.keys(inventory)])
+  make.list.replaceChildren(...[...names].sort().map(v=>new Option(v,v)))
+  let previousBrand,previousPrefix
+  function refresh(){
+   const brand=make.value.trim().toLowerCase()
+   const prefix=kind==='car'?model.value.slice(0,model.value.lastIndexOf(',')+1):''
+   if(brand===previousBrand&&prefix===previousPrefix)return
+   previousBrand=brand
+   previousPrefix=prefix
+   const models=new Set([...(Object.hasOwn(inventory,brand)?inventory[brand]:[]),...(Object.hasOwn(defaults,brand)?defaults[brand]:[])])
+   model.list.replaceChildren(...[...models].sort().map(name=>{
+    const value=prefix?prefix+' '+name:name
+    return new Option(value,value)
+   }))
+  }
+  make.addEventListener('input',refresh)
+  if(kind==='car')model.addEventListener('input',refresh)
+  refresh()
+ }
+}
+function previewSearch(form,draft){
+ const panel=form.querySelector('#search-preview'),out=panel.querySelector('div')
+ let timer,request
+ function update(){
+  clearTimeout(timer)
+  request?.abort()
+  if(!panel.open)return
+  out.textContent='Preparing search links…'
+  const controller=request=new AbortController()
+  timer=setTimeout(async()=>{
+   try{
+    const {urls}=await api('search-preview',draft(new FormData(form)),controller.signal)
+    if(controller.signal.aborted)return
+    out.replaceChildren(...urls.map(url=>{
+     const link=document.createElement('a')
+     link.href=url
+     link.textContent=url
+     link.target='_blank'
+     link.rel='noopener noreferrer'
+     return link
+    }))
+   }catch(e){
+    if(!controller.signal.aborted)out.textContent=e.message
+   }
+  },250)
+ }
+ panel.ontoggle=update
+ form.addEventListener('input',update)
+ form.addEventListener('change',update)
+}
+
+
 const styles={
  'classic-vintage':'Classic & vintage',cruiser:'Cruiser','dirt-bikes':'Dirt bikes',
  'dual-purpose':'Dual purpose','pocket-pit-bikes':'Pocket & pit bikes','quads-atvs':'Quads & ATVs',
@@ -109,8 +214,8 @@ export function createSettings({refresh,render}){
   ${example('Minimum engine size (cc)','engine_size_min',f.engine_size_min,bike?50:1500)}
   ${example('Maximum engine size (cc)','engine_size_max',f.engine_size_max,bike?750:2500)}
   ${alerts?'':example('Minimum km','opt-odometer_min',o.odometer_min,1000)}${example('Maximum km','max_kms',f.max_kms,80000)}
-  ${example('Trade Me region ID','region_id',f.region_id,2)}
-  ${alerts?'':example('Trade Me district ID','district_id',f.district_id,13)+`
+  ${locationSelect('Region','region_id',f.region_id,regions,'All regions')}
+  ${alerts?'':districtSelect(f.region_id,f.district_id)+`
   <label class="search-check wide"><input type="checkbox" name="opt-special_offer" value="true" ${o.special_offer?'checked':''}>Special offers only</label>
   <fieldset class="vehicle-fields" data-vehicle="motorcycle" ${bike?'':'disabled'}>${tradeMeOptions('motorcycle',bike?o:{})}</fieldset>
   <fieldset class="vehicle-fields" data-vehicle="car" ${bike?'disabled':''}>${tradeMeOptions('car',bike?{}:o)}</fieldset>`}
@@ -121,9 +226,16 @@ export function createSettings({refresh,render}){
   <p>${alerts?'Only vehicles meeting these specifications qualify, both as deals and as price comparisons.':'Apply after fetching details. Unmatched vehicles stay in history and outside the default market.'} Each selected field must match. Use exact values and enter engine size in cc.</p>
   <div class="grid spec-form">${vehicleFields(f.attributes)}</div></details>
   </fieldset>
-  <small class="wide">Use Trade Me URL names for makes and car models. Leave optional fields blank for any value.${linked?' To rename or delete, first save this row as Manual only with all available channels selected in Schedule.':''}</small></div>`,
+  ${alerts?'':'<details class="wide preferences" id="search-preview"><summary>Preview Trade Me search</summary><p>Open the first page for each model. Vehicle specifications apply after scraping.</p><div aria-live="polite"></div></details>'}
+  <small class="wide">Choose a suggestion or enter a custom value. Use Trade Me URL names for makes and car models. Leave optional fields blank for any value.${linked?' To rename or delete, first save this row as Manual only with all available channels selected in Schedule.':''}</small></div>`,
   (adding||linked?'':btn('delete','Delete','','danger'))+btn('close','Cancel')+submit('Save changes'),async fd=>{
+  const draft=readDraft(fd)
+  if(alerts&&!draft.all_matches&&draft.min_comps<2)throw Error('Choose at least two comparisons.')
+  await save(adding?[...items,draft]:items.with(index,draft))
+  })
+  function readDraft(fd){
   const draft={...f,attributes:readAttributes(fd),vehicle_type:fd.get('vehicle_type')}
+  if(!fd.has('district_id'))delete draft.district_id
   if(!alerts)draft.options=readOptions(fd)
   if(draft.vehicle_type==='car')for(const key of ['category','lams_approved'])delete draft[key]
   for(const [k,v] of fd){
@@ -138,9 +250,16 @@ export function createSettings({refresh,render}){
   else draft[k]=v===''?null:+v
   }
   if(alerts)draft.all_matches=fd.has('all_matches')
-  if(alerts&&!draft.all_matches&&draft.min_comps<2)throw Error('Choose at least two comparisons.')
-  await save(adding?[...items,draft]:items.with(index,draft))
-  })
+  return draft
+  }
+  const form=$('dialog form')
+  suggestVehicles(form)
+  if(!alerts){
+   form.elements.region_id.onchange=e=>{
+    form.elements.district_id.closest('label').outerHTML=districtSelect(e.target.value)
+   }
+   previewSearch(form,readDraft)
+  }
   if(alerts)dialog.querySelector('[name=all_matches]').onchange=e=>$('#comparisons').disabled=e.target.checked
   $('.vehicle-switch').onchange=e=>{
    for(const group of dialog.querySelectorAll('[data-vehicle]'))group.disabled=group.dataset.vehicle!==e.target.value

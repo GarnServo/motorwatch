@@ -9,7 +9,7 @@ pub(super) mod watch;
 
 fn search_index(enabled: bool) -> Result<()> {
     db()?.execute_batch(if enabled {
-        "CREATE INDEX IF NOT EXISTS mcp_active_model ON listings(make COLLATE NOCASE,model COLLATE NOCASE,listing_id) WHERE expired_at IS NULL"
+        "CREATE INDEX IF NOT EXISTS mcp_active_model ON listings(canonical_make COLLATE NOCASE,canonical_model COLLATE NOCASE,vehicle_type,listing_id) WHERE expired_at IS NULL"
     } else {
         "DROP INDEX IF EXISTS mcp_active_model"
     })?;
@@ -196,6 +196,40 @@ fn validate_filters(filters: &[Filter]) -> Result<()> {
             scrape::search(f, model, 1)?;
         }
     }
+    Ok(())
+}
+
+// Preview only builds the first-page URLs. Never navigate to Trade Me or write settings.
+pub fn preview(req: &mut tiny_http::Request) -> Result<String> {
+    ensure!(local_run(req.headers()), "Missing local header");
+    let buf = bounded_body(req.as_reader(), 65536, "Search too large")?;
+    let urls = preview_urls(serde_json::from_slice(&buf)?)?;
+    Ok(json!({"urls":urls}).to_string())
+}
+
+fn preview_urls(mut f: Filter) -> Result<Vec<String>> {
+    f.name = "Preview".into();
+    let models = f.models()?;
+    ensure!(models.len() <= 100, "Preview supports up to 100 models");
+    validate_filters(std::slice::from_ref(&f))?;
+    models
+        .into_iter()
+        .map(|model| scrape::search(&f, model, 1))
+        .collect()
+}
+
+#[test]
+fn preview_uses_the_scraper_routes_without_requiring_a_saved_name() -> Result<()> {
+    let preview = |value| preview_urls(serde_json::from_value(value)?);
+    let urls = preview(json!({"vehicle_type":"motorcycle","make":"yamaha"}))?;
+    assert_eq!(urls.len(), 1);
+    assert!(urls[0].contains("/motorbikes/motorbikes/search?"));
+    assert!(urls[0].contains("&make=yamaha"));
+    let urls = preview(json!({"make":"mazda","model":["mx-5","axela"]}))?;
+    assert_eq!(urls.len(), 2);
+    assert!(urls[0].contains("/cars/mazda/mx-5/search?"));
+    assert!(urls[1].contains("/cars/mazda/axela/search?"));
+    assert!(preview(json!({"year_min":2020,"year_max":2015})).is_err());
     Ok(())
 }
 

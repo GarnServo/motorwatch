@@ -7,14 +7,18 @@ const storedIds=preference('motorwatch.saved')
 const saved=new Set(Array.isArray(storedIds)?storedIds.filter(id=>typeof id==='string'):[])
 const pageSizes=[10,20,50,100]
 const storedSize=preference('rowCount')
+const storedType=preference('motorwatch.vehicleType')
 
 // Store the last requested controls independently of the last successful response.
 export function changeQuery(patch){
+ if('vehicleType' in patch&&patch.vehicleType!==listingState.vehicleType){
+  try{localStorage.setItem('motorwatch.vehicleType',JSON.stringify(patch.vehicleType))}catch{}
+ }
  Object.assign(listingState,{page:0},patch)
 }
 export function clearFilters(showAll=false){
  changeQuery({
-  specFilter:{},includeOutside:showAll,vehicleType:'',selectedLocation:'',selectedModel:'',low:'',high:'',
+  specFilter:{},bikeFilters:{},includeOutside:showAll,vehicleType:'',selectedLocation:'',selectedModel:'',low:'',high:'',
   ...(showAll?{q:'',tab:'All'}:{})
  })
 }
@@ -27,7 +31,7 @@ export function browseQuery(known){
  return {known,scope:scope(),saved:[...saved],q:q.trim().toLowerCase(),
   location:selectedLocation,model:selectedModel,low:+low,high:+high,tab,sort,dir,page,size}
 }
-const scope=()=>({specs:listingState.specFilter,outside:listingState.includeOutside,vehicle_type:listingState.vehicleType||undefined})
+const scope=()=>({specs:listingState.specFilter,outside:listingState.includeOutside,vehicle_type:listingState.vehicleType||undefined,...listingState.bikeFilters})
 
 const appState={
  channels: undefined,
@@ -56,7 +60,8 @@ const listingState={
  low: '',
  high: '',
  specFilter: {},
- vehicleType: '',
+ vehicleType: ['car','motorcycle'].includes(storedType)?storedType:'',
+ bikeFilters: {},
  includeOutside: false,
  selectedLocation: '',
  selectedModel: '',
