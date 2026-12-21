@@ -1,3 +1,4 @@
+mod history;
 use super::*;
 use std::collections::HashMap;
 use std::process::{Child, Command};
@@ -221,7 +222,7 @@ fn append_query(url: &mut String, key: &str, value: &str) {
 }
 
 pub(super) fn search(f: &Filter, model: &str, page: u64) -> Result<String> {
-    let make = f.make.as_deref().unwrap_or("");
+    let make = vehicle::market_make(f.motorcycle(), f.make.as_deref().unwrap_or(""));
     let opts = &f.options;
     for (min, max, label) in [
         (f.engine_size_min, f.engine_size_max, "engine size"),
@@ -360,6 +361,7 @@ fn reconcile(
     cars: &HashMap<String, V>,
     scopes: &[(Filter, String)],
     now: &str,
+    checks: &history::Checks,
 ) -> Result<usize> {
     if scopes.is_empty() {
         return Ok(0);
@@ -388,47 +390,32 @@ fn reconcile(
     )?;
     let mut inherit =
         tx.prepare("INSERT OR IGNORE INTO sent SELECT filter,?1,price FROM sent WHERE id=?2")?;
-    let mut q=tx.prepare("SELECT listing_id,year,kilometres,price,location,photo,make,model,json_extract(specs,'$.\"Number plate\"') FROM listings
- WHERE expired_at IS NULL AND coalesce(url,'') NOT LIKE 'https://www.trademe.co.nz/a/motors/motorbikes/%' AND (?1='' OR make=?1 COLLATE NOCASE) AND (?2='' OR model=?2 COLLATE NOCASE)
- AND (?3 IS NULL OR year>=?3) AND (?4 IS NULL OR price>=?4) AND (?5 IS NULL OR price<=?5)
- AND (?6 IS NULL OR kilometres<=?6) AND (?7 IS NULL OR region_id=?7) AND (?8 IS NULL OR listed_as=?8)")?;
-    for (f, model) in scopes {
-        // Filters absent from listing columns require exact URL membership.
-        // Keep the original table name for existing motorcycle histories.
-        if f.needs_search_history() {
-            let mut prior = tx.prepare("SELECT listing_id FROM bike_results WHERE search=?")?;
-            for id in prior.query_map([search(f, model, 1)?], |r| r.get::<_, String>(0))? {
-                let id = id?;
-                if !cars.contains_key(&id) {
-                    closed += expire.execute(params![now, Option::<String>::None, id])?;
-                }
-            }
-            continue;
+    let columns = "SELECT listing_id,year,kilometres,price,location,photo,canonical_make,canonical_model,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.\"Number plate\"') END,vehicle_type FROM listings WHERE expired_at IS NULL";
+    let mut broad=tx.prepare(&format!("{columns} AND vehicle_type=?1 AND (?2='' OR canonical_make=?2 COLLATE NOCASE) AND (?3='' OR model=?3 COLLATE NOCASE)"))?;
+    let mut single = tx.prepare(&format!("{columns} AND listing_id=?1 AND last_seen IS ?2"))?;
+    enum Coverage<'a> {
+        Market(&'a str, &'a str, &'a str),
+        Confirmed(&'a str, &'a Option<String>),
+    }
+    let markets = scopes.iter().filter_map(|(f, model)| {
+        if history::filtered(f, model) {
+            return None;
         }
-        let make = f.make.as_deref().unwrap_or("");
-        // Completed searches can differ in name or attributes but cover the same SQL scope.
-        if !seen.insert((
-            make,
-            model,
-            f.year_min,
-            f.min_price,
-            f.max_price,
-            f.max_kms,
-            f.region_id,
-            f.kind(),
-        )) {
-            continue;
-        }
-        let mut rows = q.query(params![
-            make,
-            model,
-            f.year_min,
-            f.min_price,
-            f.max_price,
-            f.max_kms,
-            f.region_id,
-            f.kind()
-        ])?;
+        let kind = f.vehicle_type.as_str();
+        let make = vehicle::market_make(f.motorcycle(), f.make.as_deref().unwrap_or(""));
+        seen.insert((kind, make, model))
+            .then_some(Coverage::Market(kind, make, model))
+    });
+    // Only feed confirmed closures into the same relisting matcher used for
+    // complete, unrestricted markets.
+    let confirmed = checks
+        .iter()
+        .filter_map(|(id, (stamp, closed))| closed.then_some(Coverage::Confirmed(id, stamp)));
+    for batch in markets.chain(confirmed) {
+        let mut rows = match batch {
+            Coverage::Market(kind, make, model) => broad.query(params![kind, make, model])?,
+            Coverage::Confirmed(id, stamp) => single.query(params![id, stamp])?,
+        };
         while let Some(r) = rows.next()? {
             let id: String = r.get(0)?;
             if cars.contains_key(&id) {
@@ -442,6 +429,7 @@ fn reconcile(
             let make: String = r.get::<_, Option<String>>(6)?.unwrap_or_default();
             let model: String = r.get::<_, Option<String>>(7)?.unwrap_or_default();
             let plate: Option<String> = r.get(8)?;
+            let bike = r.get::<_, String>(9)? == "motorcycle";
             // Every match must share a plate, photo, or odometer within five km.
             // Deduplicate IDs before the ambiguity check when several keys agree.
             let mut candidates = std::collections::HashSet::new();
@@ -463,11 +451,22 @@ fn reconcile(
                 .into_iter()
                 .map(|id| (id, &cars[id]))
                 .filter(|(_, v)| {
-                    if v["url"].as_str().is_some_and(|u| u.starts_with(BIKE_ROOT))
+                    if bike != v["url"].as_str().is_some_and(|u| u.starts_with(BIKE_ROOT))
                         || year != v["year"].as_i64()
-                        || !make.eq_ignore_ascii_case(v["make"].as_str().unwrap_or(""))
-                        || !model.eq_ignore_ascii_case(v["model"].as_str().unwrap_or(""))
+                        || !make.eq_ignore_ascii_case(vehicle::market_make(
+                            bike,
+                            v["make"].as_str().unwrap_or(""),
+                        ))
                     {
+                        return false;
+                    }
+                    let candidate = v["model"].as_str().unwrap_or("");
+                    let comparable = if bike {
+                        crate::vehicle::canonical(&make, candidate)
+                    } else {
+                        candidate
+                    };
+                    if !model.eq_ignore_ascii_case(comparable) {
                         return false;
                     }
                     if let Some((a, b)) = plate.as_deref().zip(v["specs"]["Number plate"].as_str())
@@ -517,6 +516,16 @@ fn save(
     c: &mut Connection,
     cars: HashMap<String, V>,
     scopes: &[(Filter, String)],
+) -> Result<String> {
+    history::init(c)?;
+    save_checked(c, cars, scopes, &[], &history::Checks::new())
+}
+fn save_checked(
+    c: &mut Connection,
+    cars: HashMap<String, V>,
+    scopes: &[(Filter, String)],
+    sources: &[(Filter, std::collections::HashSet<String>, String)],
+    checks: &history::Checks,
 ) -> Result<String> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let now = Local::now()
@@ -599,21 +608,14 @@ fn save(
             }
         }
     }
-    if scopes.iter().any(|(f, _)| f.needs_search_history())
-        || cars.values().any(|v| v["searches"].is_array())
-    {
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS bike_results(
-            search TEXT, listing_id TEXT, PRIMARY KEY(search,listing_id)) WITHOUT ROWID",
+    history::record(&tx, sources)?;
+    for id in checks.keys() {
+        tx.execute(
+            "INSERT OR REPLACE INTO closure_checks VALUES(?,unixepoch())",
+            [id],
         )?;
-        let mut add = tx.prepare("INSERT OR IGNORE INTO bike_results VALUES(?,?)")?;
-        for (id, card) in &cars {
-            for query in card["searches"].as_array().into_iter().flatten() {
-                add.execute(params![query.as_str(), id])?;
-            }
-        }
     }
-    let closed = reconcile(&tx, &cars, scopes, &now)?;
+    let closed = reconcile(&tx, &cars, scopes, &now, checks)?;
     if paused {
         tx.execute("DELETE FROM projection_paused", [])?;
     }
@@ -742,6 +744,7 @@ fn enrich(
 }
 pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<String> {
     let started = std::time::Instant::now();
+    history::init(c)?;
     let browser = Browser::open()?;
     let opened = std::time::Instant::now();
     let mut cars = HashMap::new();
@@ -805,21 +808,18 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     }
     let pages_done = std::time::Instant::now();
     let (fresh, missing) = enrich(&browser, c, &mut cars)?;
-    for (f, ids, model) in &source_filters {
-        if f.needs_search_history() {
-            let query = search(f, model, 1)?;
-            for id in ids {
-                let card = cars.get_mut(id).unwrap();
-                if card["searches"].is_null() {
-                    card["searches"] = json!([]);
-                }
-                card["searches"].as_array_mut().unwrap().push(json!(query));
-                if f.motorcycle() && card["specs"]["Model"].is_string() {
-                    card["model"] = card["specs"]["Model"].clone();
-                }
-            }
+    for card in cars.values_mut() {
+        if card["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with(BIKE_ROOT))
+            && card["specs"]["Model"].is_string()
+        {
+            card["model"] = card["specs"]["Model"].clone();
         }
     }
+    let checks = history::check_missing(c, &cars, &scopes, |id, url| {
+        browser.confirmed_closed(id, url)
+    })?;
     let enriched = std::time::Instant::now();
     drop(browser);
     let matched = cars
@@ -837,7 +837,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
         .count();
     let cached = cars.len() - fresh - missing;
     let saving = std::time::Instant::now();
-    let result = save(c, cars, &scopes)?;
+    let result = save_checked(c, cars, &scopes, &source_filters, &checks)?;
     if env::var_os("MOTORWATCH_TIMINGS").is_some() {
         eprintln!(
             "scraper startup={:?} pages={:?} details={:?} cleanup_and_match={:?} save={:?} cached={cached} fresh={fresh} missing={missing}",
@@ -887,14 +887,19 @@ mod tests {
         );
         let mut c = Connection::open_in_memory()?;
         init(&c)?;
+        history::init(&mut c)?;
         let mut matched = car("1", "i8");
-        matched["searches"] = json!([url]);
-        save(
+        matched["url"] = json!("https://www.trademe.co.nz/a/motors/cars/bmw/i8/listing/1");
+        save_checked(
             &mut c,
             HashMap::from([("1".into(), matched), ("2".into(), car("2", "i8"))]),
             &[],
+            &[(f.clone(), ["1".to_owned()].into(), "i8".into())],
+            &history::Checks::new(),
         )?;
-        save(&mut c, HashMap::new(), &[(f.clone(), "i8".into())])?;
+        let scopes = [(f.clone(), "i8".into())];
+        let checks = history::check_missing(&c, &HashMap::new(), &scopes, |_, _| Ok(true))?;
+        save_checked(&mut c, HashMap::new(), &scopes, &[], &checks)?;
         assert_eq!(
             c.query_row(
                 "SELECT listing_id FROM listings WHERE expired_at IS NULL",
@@ -942,7 +947,13 @@ mod tests {
         init(&c)?;
         let bike = json!({"id":"1","make":"yamaha","model":"R3","title":"Yamaha R3 2018",
             "year":2018,"price":4900,"engine":"321cc","url":format!("{BIKE_ROOT}sports/yamaha/listing/1"),
-            "searches":[search(&f,"R3",1)?]});
+            "photo":"7.jpg"});
+        c.execute_batch("CREATE TABLE bike_results(search TEXT, listing_id TEXT, PRIMARY KEY(search, listing_id)) WITHOUT ROWID;")?;
+        c.execute(
+            "INSERT INTO bike_results VALUES(?,'1')",
+            [search(&f, "R3", 1)?],
+        )?;
+        c.execute("INSERT INTO sent VALUES('bike','1',4900)", [])?;
         save(&mut c, HashMap::from([("1".to_owned(), bike)]), &[])?;
         let active = |db: &Connection| {
             db.query_row(
@@ -957,8 +968,43 @@ mod tests {
             &[(Filter::default(), String::new()), (f.clone(), "MT".into())],
         )?;
         assert!(active(&c)?);
-        save(&mut c, HashMap::new(), &[(f, "R3".into())])?;
+        let scopes = [(f, "R3".into())];
+        let checks = history::check_missing(&c, &HashMap::new(), &scopes, |_, _| {
+            anyhow::bail!("timeout")
+        })?;
+        assert_eq!(checks.len(), 1);
+        save_checked(&mut c, HashMap::new(), &scopes, &[], &checks)?;
+        assert!(active(&c)?);
+        assert!(history::check_missing(&c, &HashMap::new(), &scopes, |_, _| Ok(true))?.is_empty());
+        c.execute("DELETE FROM closure_checks", [])?;
+        let checks = history::check_missing(&c, &HashMap::new(), &scopes, |_, _| Ok(true))?;
+        let next = json!({"id":"2","make":"yamaha","model":"R3","title":"Yamaha R3 2018",
+            "year":2018,"price":4900,"engine":"321cc","url":format!("{BIKE_ROOT}sports/yamaha/listing/2"),
+            "photo":"7.jpg"});
+        save_checked(
+            &mut c,
+            HashMap::from([("2".to_owned(), next)]),
+            &scopes,
+            &[],
+            &checks,
+        )?;
         assert!(!active(&c)?);
+        assert_eq!(
+            c.query_row(
+                "SELECT relisted_as FROM listings WHERE listing_id='1'",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            "2"
+        );
+        assert_eq!(
+            c.query_row(
+                "SELECT price FROM sent WHERE filter='bike' AND id='2'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            4900
+        );
         Ok(())
     }
 

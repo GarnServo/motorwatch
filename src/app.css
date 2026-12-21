@@ -457,6 +457,16 @@ th[aria-sort] button span{color:var(--burnt)}
 .peek-actions .peek-open{margin-left:auto;width:100px;background:var(--ink);color:var(--paper);font-size:13px;padding-inline:8px}
 @media(max-width:360px){.peek-actions{gap:4px}.peek-actions .peek-open{padding-inline:7px}.peek-actions small{width:76px;font-size:10px}}
 
+.vehicle-types{display:grid;grid-template-columns:repeat(3,1fr);padding:4px;border-radius:14px;background:var(--wash);margin-bottom:16px}
+.vehicle-types button{border:0;background:none;min-width:0;min-height:44px;padding:6px;gap:8px;border-radius:10px}
+.vehicle-types button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+.vehicle-types span{font-variant-numeric:tabular-nums;font-size:12px}
+.bike-specs,.car-specs{min-width:0;border:0;padding:0;margin-inline:0}
+.bike-specs legend{padding:0;margin-bottom:12px;font-weight:600}
+.bike-specs[hidden],.car-specs[hidden]{display:none}
+@media(max-width:520px){
+ .vehicle-types button{display:grid;justify-items:center;gap:2px;font-size:12px;min-height:52px;padding-inline:0}
+}
 .vehicle-switch{position:relative;display:grid;grid-template-columns:1fr 1fr;background:var(--wash);padding:4px;border-radius:14px}
 .vehicle-switch::before{content:"";position:absolute;inset:4px auto 4px 4px;width:calc(50% - 4px);border-radius:11px;background:var(--ink)}
 .vehicle-switch:has([value="motorcycle"]:checked)::before{transform:translateX(100%)}
@@ -474,3 +484,4 @@ th[aria-sort] button span{color:var(--burnt)}
 #sheet label.search-check{display:flex;align-items:center;gap:8px;min-height:36px;cursor:pointer}
 #sheet .search-check input{width:18px;flex:none}
 .search-check:has(:disabled){opacity:.55}
+#search-preview div{display:grid;gap:10px;overflow-wrap:anywhere;font-size:13px}

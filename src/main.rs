@@ -14,6 +14,7 @@ static PROGRESS: Mutex<String> = Mutex::new(String::new());
 mod schedule;
 mod scrape;
 mod settings;
+mod vehicle;
 
 fn path(name: &str) -> PathBuf {
     PathBuf::from(env::var("DATA_DIR").unwrap_or("data".into())).join(name)
@@ -34,6 +35,15 @@ enum VehicleType {
 }
 
 const BIKE_ROOT: &str = "https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/";
+
+impl VehicleType {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Car => "car",
+            Self::Motorcycle => "motorcycle",
+        }
+    }
+}
 
 fn vehicle_link(url: &str) -> bool {
     url.starts_with("https://www.trademe.co.nz/a/motors/cars/") || url.starts_with(BIKE_ROOT)
@@ -91,15 +101,6 @@ struct Filter {
     min_comps: Option<usize>,
 }
 impl Filter {
-    fn needs_search_history(&self) -> bool {
-        self.motorcycle()
-            || self.options != SearchOptions::default()
-            || self.year_max.is_some()
-            || self.district_id.is_some()
-            || self.engine_size_min.is_some()
-            || self.engine_size_max.is_some()
-    }
-
     fn motorcycle(&self) -> bool {
         self.vehicle_type == VehicleType::Motorcycle
     }
@@ -210,6 +211,7 @@ fn init(c: &Connection) -> Result<()> {
     );
     INSERT OR IGNORE INTO cache_revisions VALUES(1,0,0);",
     )?;
+    vehicle::init(c)?;
     deals::materialized::init(c)?;
     browse::init_changes(c)?;
     for action in ["INSERT", "UPDATE", "DELETE"] {
@@ -495,6 +497,9 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
         let value = notify::change(req)?;
         browse::EPOCH.fetch_add(1, Ordering::Release);
         return Ok(serde_json::to_string(&value)?);
+    }
+    if req.url() == "/api/search-preview" && req.method().as_str() == "POST" {
+        return settings::preview(req);
     }
     if req.url() == "/api/settings" {
         let value = match req.method().as_str() {
