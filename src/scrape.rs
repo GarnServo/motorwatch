@@ -175,35 +175,101 @@ impl Browser {
             .map(|v| v.unwrap_or_else(|| Err(anyhow::anyhow!("No stable detail fields found"))))
             .collect()
     }
-    fn page(&self, url: &str) -> Result<V> {
+    fn page(&self, url: &str, found: &HashMap<String, V>) -> Result<V> {
         self.post(&format!("{}/url", self.session), json!({"url":url}))?;
-        // Require two identical early samples. Keep the original fallback for slow pages.
-        let mut previous = V::Null;
-        for (attempt, ms) in [250, 350, 600, 800, 2000, 2000, 2000, 2000, 2000]
-            .into_iter()
-            .enumerate()
-        {
+        let mut view = PageView::default();
+        let mut elapsed = 0;
+        // The first samples keep the quickest pages at their existing pace.
+        for ms in [250, 350, 600].into_iter().chain(std::iter::repeat(400)) {
             thread::sleep(Duration::from_millis(ms));
+            elapsed += ms;
             let v = self.post(
                 &format!("{}/execute/sync", self.session),
                 json!({"script":include_str!("cards.js"),"args":[url.starts_with(BIKE_ROOT)]}),
             )?;
-            let ready = v["cards"][0].is_object();
-            let complete = v["next"] == true
-                || v["total"]
-                    .as_u64()
-                    .is_some_and(|n| v["cards"].as_array().is_some_and(|a| a.len() as u64 == n));
-            // A zero counter is also rendered during hydration. Only accept a
-            // stable, settled empty view at the end of the polling window.
-            let settled = v["loading"] != true && previous == v;
-            let empty = attempt == 8 && v["total"] == 0 && !ready && v["next"] != true;
-            if settled && (empty || (ready && (complete || attempt >= 3))) {
+            if view.settled(&v, elapsed, found) {
                 return Ok(v);
             }
-            previous = v;
+            if elapsed >= PageView::LIMIT {
+                break;
+            }
         }
         anyhow::bail!("No recognizable cards at {url}. Check the search or page layout.")
     }
+}
+
+// Decides when a search page has stopped changing. Times are in milliseconds
+// after navigation.
+#[derive(Default)]
+struct PageView {
+    last: V,
+    since: u64,
+}
+impl PageView {
+    const LIMIT: u64 = 12_000;
+    const UNCERTAIN: u64 = 2_000;
+    fn settled(&mut self, v: &V, elapsed: u64, found: &HashMap<String, V>) -> bool {
+        if self.last != *v {
+            self.last = v.clone();
+            self.since = elapsed;
+            return false;
+        }
+        if v["loading"] == true {
+            return false;
+        }
+        let ids: std::collections::HashSet<_> = v["cards"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|card| card["id"].as_str())
+            .collect();
+        let new = ids.iter().filter(|id| !found.contains_key(**id)).count();
+        let more = v["next"] == true;
+        // The last page completes the search total together with earlier pages.
+        if !ids.is_empty() && (more || v["total"] == (found.len() + new) as u64) {
+            return true;
+        }
+        if elapsed - self.since < Self::UNCERTAIN {
+            return false;
+        }
+        // A zero counter also appears while a page loads. Accept an empty
+        // search only at the end of the window.
+        !ids.is_empty() || (v["total"] == 0 && !more && elapsed >= Self::LIMIT)
+    }
+}
+#[test]
+fn search_pages_settle_only_when_complete_or_long_unchanged() {
+    let view = |ids: &[&str], total: V, next: bool, loading: bool| {
+        let cards: Vec<_> = ids.iter().map(|id| json!({"id":id})).collect();
+        json!({"cards":cards,"total":total,"next":next,"loading":loading})
+    };
+    // Return when a page that shows `v` from the first sample is accepted.
+    let accepted = |v: &V, found: &[&str]| {
+        let found = found.iter().map(|id| ((*id).to_owned(), V::Null)).collect();
+        let mut page = PageView::default();
+        (1..=30)
+            .map(|n| n * 400)
+            .find(|elapsed| page.settled(v, *elapsed, &found))
+    };
+    let first = view(&["a", "b"], json!(3), true, false);
+    assert_eq!(accepted(&first, &[]), Some(800));
+    let last = view(&["c"], json!(3), false, false);
+    assert_eq!(accepted(&last, &["a", "b"]), Some(800));
+    // Neither a missing vehicle nor a repeated one completes the total.
+    assert_eq!(accepted(&last, &["a"]), Some(2400));
+    let repeated = view(&["b", "b"], json!(4), false, false);
+    assert_eq!(accepted(&repeated, &["a", "b"]), Some(2400));
+    let empty = view(&[], json!(0), false, false);
+    assert_eq!(accepted(&empty, &[]), Some(PageView::LIMIT));
+    assert_eq!(accepted(&view(&[], V::Null, false, false), &[]), None);
+    assert_eq!(accepted(&view(&["a"], json!(1), false, true), &[]), None);
+    // A change restarts the wait.
+    let mut page = PageView::default();
+    let none = HashMap::new();
+    let short = view(&["a"], json!(2), false, false);
+    assert!(!page.settled(&short, 400, &none));
+    assert!(!page.settled(&view(&["a", "b"], json!(2), false, false), 800, &none));
+    assert!(page.settled(&view(&["a", "b"], json!(2), false, false), 1200, &none));
 }
 fn append_query(url: &mut String, key: &str, value: &str) {
     if value.is_empty() {
@@ -924,7 +990,7 @@ fn read_search(
     for page in 1..=limit {
         found.pages = page;
         report(page, found.cards.len());
-        let mut v = browser.page(&search(f, model, page)?)?;
+        let mut v = browser.page(&search(f, model, page)?, &found.cards)?;
         if page == 1 {
             total = v["total"].as_u64();
         }
@@ -950,7 +1016,7 @@ fn read_search(
     if terminal && consistent && total == Some(found.cards.len() as u64) {
         // Independently confirm an empty search before using it to expire history.
         found.verified = if found.cards.is_empty() {
-            let check = browser.page(&search(f, model, 1)?)?;
+            let check = browser.page(&search(f, model, 1)?, &found.cards)?;
             check["total"] == 0
                 && check["next"] != true
                 && check["cards"].as_array().is_some_and(Vec::is_empty)
@@ -1137,7 +1203,7 @@ fn matched_count(
 }
 pub fn smoke() -> Result<()> {
     let b = Browser::open()?;
-    let page=b.page("data:text/html,<tm-search-header-result-count>1 result</tm-search-header-result-count><a href='https://www.trademe.co.nz/a/motors/cars/bmw/i8/listing/123'>2017 BMW i8<br>41,000 km<br>Asking price $62,000</a>")?;
+    let page=b.page("data:text/html,<tm-search-header-result-count>1 result</tm-search-header-result-count><a href='https://www.trademe.co.nz/a/motors/cars/bmw/i8/listing/123'>2017 BMW i8<br>41,000 km<br>Asking price $62,000</a>", &HashMap::new())?;
     let mut c = Connection::open_in_memory()?;
     init(&c)?;
     let cars = HashMap::from([("123".into(), page["cards"][0].clone())]);
