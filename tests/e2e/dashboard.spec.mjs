@@ -719,6 +719,79 @@ suite('dashboard',{concurrency:2},()=>{
   assert.equal(await dialog.locator('.dropped').count(),0)
  })
 
+ test('L-21 the focus ring on the vehicle arrows stays clear of the text between them',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app),dialog=page.getByRole('dialog')
+  await page.locator('#results .title').first().click()
+  await see(dialog,'1 of 4')
+  for(const [key,name,position] of [['ArrowRight','Next vehicle','2 of 4'],['ArrowRight','Next vehicle','3 of 4'],['ArrowLeft','Previous vehicle','2 of 4']]){
+   await page.keyboard.press(key)
+   await see(dialog,position)
+   const gap=await button(dialog,name).evaluate(arrow=>{
+    const style=getComputedStyle(arrow),ring=arrow.getBoundingClientRect(),text=arrow.parentElement.querySelector('span').getBoundingClientRect()
+    if(document.activeElement!==arrow||style.outlineStyle==='none')return 'no ring'
+    const reach=parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset)
+    return Math.max(ring.left-reach-text.right,text.left-ring.right-reach)
+   })
+   assert.ok(gap>=2,`${name}: ${gap}`)
+  }
+ })
+
+ test('L-22 the first photos of the vehicles on both sides load before they are opened',async t=>{
+  const cars=Array.from({length:12},(_,i)=>car(101+i,{price:15000+i*500,km:60000+i}))
+  const {app}=await collected(t,{cars}),page=await openPage(t,app,'/?sort=price.up'),dialog=page.getByRole('dialog'),large=[]
+  page.on('request',request=>{
+   const [,file]=request.url().match(/photoserver\/1024sq\/(\d+)\.jpg/)||[]
+   if(file)large.push(file)
+  })
+  const loaded=files=>app.until('photos '+files,10,async()=>files.every(file=>large.includes(file)))
+  await page.getByRole('link',{name:/listing 105$/}).click()
+  await loaded(['1051','1041','1061'])
+  assert.equal(large[0],'1051')
+  await page.keyboard.press('ArrowRight')
+  await see(dialog,'6 of 12')
+  await loaded(['1071'])
+  // The step used the photo that was already there.
+  assert.equal(large.filter(file=>file==='1061').length,1)
+  // The list shows ten to a page. The neighbour comes from the next page.
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({state:'hidden'})
+  await page.getByRole('link',{name:/listing 110$/}).click()
+  await loaded(['1101','1091','1111'])
+  await page.keyboard.press('ArrowRight')
+  await see(dialog,'11 of 12')
+ })
+
+ test('P-15 a dialog opened right after closing a vehicle stays open',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app),dialog=page.getByRole('dialog')
+  // Going back in the history can take a while on a busy computer.
+  await page.evaluate(()=>{
+   const go=navigation.traverseTo.bind(navigation)
+   navigation.traverseTo=key=>({finished:new Promise(done=>setTimeout(done,500)).then(()=>go(key).finished).finally(()=>{window.returned=true})})
+  })
+  await page.locator('#results .title').first().click()
+  await see(dialog,'1 of 4')
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({state:'hidden'})
+  await page.keyboard.press('?')
+  await see(dialog,'Keyboard shortcuts')
+  await page.waitForFunction(()=>window.returned)
+  assert.equal(new URL(page.url()).searchParams.get('vehicle'),null)
+  assert.ok(await dialog.isVisible())
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({state:'hidden'})
+  // The next key can arrive before the browser reports the closing.
+  await page.locator('#results .title').first().click()
+  await see(dialog,'1 of 4')
+  await page.evaluate(()=>{
+   window.returned=false
+   document.querySelector('dialog[open]').close()
+   document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'?',bubbles:true}))
+  })
+  await page.waitForFunction(()=>window.returned)
+  assert.equal(new URL(page.url()).searchParams.get('vehicle'),null)
+  await see(dialog,'Keyboard shortcuts')
+ })
+
  test('P-12 vehicles are searched, walked, saved and opened from the keyboard',async t=>{
   const {app}=await collected(t),page=await openPage(t,app),dialog=page.getByRole('dialog'),{keyboard}=page
   await page.locator('#results tbody tr').first().waitFor()

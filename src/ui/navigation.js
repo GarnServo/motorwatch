@@ -32,7 +32,7 @@ export function replaceVehicle(id){
 }
 export const settled=()=>returning
 function leaveVehicle(){
- if(dialog.open||!openVehicleId())return
+ if((dialog.open&&dialog.classList.contains('wide-view'))||!openVehicleId())return
  const base=navigation.currentEntry?.getState()?.base
  if(base&&navigation.entries().some(entry=>entry.key===base)){
   const clear=()=>{returning=null}
@@ -61,7 +61,8 @@ export function installNavigation({render,openVehicle,unsaved}){
   e.intercept({focusReset:'manual',scroll:'manual',async handler(){
    closeMenu()
    const id=openVehicleId()
-   if(!id&&dialog.open)dialog.close()
+   // Another dialog may have opened since the vehicle closed. It stays.
+   if(!id&&dialog.open&&(!samePage||dialog.classList.contains('wide-view')))dialog.close()
    if(!samePage){
     if(to.pathname==='/')readAddress(to.search)
     const show=()=>arrive(to.pathname===from.pathname,visit)

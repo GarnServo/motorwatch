@@ -635,6 +635,8 @@ dialog.wide-view{width:min(1080px,95vw);height:min(920px,90dvh)}
 .wide-view form>.block{flex:1;border:0;padding-block-start:4px}
 .wide-view #dialog-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .steps{display:flex;align-items:center;gap:2px;flex:none;font-size:13px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+/* The arrows sit close to the text between them. */
+.steps .icon:focus-visible{outline-width:2px;outline-offset:-4px}
 .gallery:not(.viewer){background-image:var(--thumb,none);background-size:contain;background-position:center;background-repeat:no-repeat}
 .gallery:not(.viewer) .frame{background:none}
 .description{margin-block:20px}

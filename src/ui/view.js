@@ -102,6 +102,14 @@ function photo(c,large=false,first=false){
  return /^\d+\.jpg$/.test(c.photo)?`<img class="${large?'hero':'thumb'}" alt="${large?esc(c.title):''}" loading="${large||first?'eager':'lazy'}" decoding="async" ${large?'':'width="352" height="264"'} referrerpolicy="no-referrer" src="${photoURL(c.photo,large)}">`:''
 }
 
+// How long to wait before loading a photo that may be next. Null means never.
+export function preloadDelay(){
+ const network=navigator.connection
+ if(network?.saveData||network?.effectiveType?.endsWith('2g')||navigator.deviceMemory===1)return null
+ // A slower connection gets more time to settle before low-priority work.
+ return network?.effectiveType==='3g'?350:120
+}
+
 function difference(c){return c.delta}
 function comparison(c){
  const delta=difference(c)

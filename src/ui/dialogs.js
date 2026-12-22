@@ -1,5 +1,5 @@
 import { marketPeek } from './markets.js'
-import { $, btn, comparison, dialog, drop, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, photoURL, timestamp } from './view.js'
+import { $, btn, comparison, dialog, drop, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, photoURL, preloadDelay, timestamp } from './view.js'
 import { alertState, appState, browseQuery, listingState, scope } from './state.js'
 import { prose } from './description.js'
 import { openVehicleId, replaceVehicle } from './navigation.js'
@@ -101,20 +101,50 @@ function currentList(){
  return {rows,start:page*size,total:listingTotal,query:browseQuery()}
 }
 const position=id=>around.start+around.rows.findIndex(r=>r.listing_id===id)
+// The vehicle at this place in the list, from the server when no page holds it.
+async function reach(list,target){
+ const here=()=>list.rows[target-list.start]
+ if(here()||!list.query)return here()
+ const {size}=list.query,page=Math.floor(target/size),pages=list.pages??=new Map()
+ if(!pages.has(page))pages.set(page,api('browse',{...list.query,page}).finally(()=>pages.delete(page)))
+ const {rows,total}=await pages.get(page)
+ if(!here()){
+  const start=page*size
+  if(start===list.start+list.rows.length)list.rows=[...list.rows,...rows]
+  else if(start+rows.length===list.start)Object.assign(list,{rows:[...rows,...list.rows],start})
+  else Object.assign(list,{rows,start})
+  list.total=total
+ }
+ return here()
+}
+// The first photos of the vehicles on both sides. Holding the images keeps
+// them in memory, so a step shows its photo at once.
+let ahead=[]
+async function loadAhead(id,active){
+ const list=around,delay=preloadDelay()
+ if(delay==null||!list.rows.some(r=>r.listing_id===id))return
+ await new Promise(done=>setTimeout(done,delay))
+ if(!active()||document.hidden)return
+ const at=position(id)
+ const rows=await Promise.all([at+1,at-1].filter(n=>n>=0&&n<list.total).map(n=>reach(list,n)))
+ if(!active())return
+ ahead=rows.filter(row=>/^\d+\.jpg$/.test(row?.photo)).map(row=>{
+  const img=new Image()
+  img.referrerPolicy='no-referrer'
+  img.decoding='async'
+  img.fetchPriority='low'
+  img.src=photoURL(row.photo,true)
+  return img
+ })
+}
 export async function stepVehicle(delta){
  const id=openVehicleId(),list=around
  if(!dialog.classList.contains('wide-view')||!list?.rows.some(r=>r.listing_id===id))return
  const target=position(id)+delta
  if(target<0||target>=list.total)return
- if(!list.rows[target-list.start]){
-  const {size}=list.query,page=Math.floor(target/size)
-  const data=await api('browse',{...list.query,page})
-  // Another step or a closed dialog makes this answer useless.
-  if(around!==list||openVehicleId()!==id)return
-  around={...list,rows:data.rows,start:page*size,total:data.total}
- }
- const next=around.rows[target-around.start]
- if(!next)return
+ const next=await reach(list,target)
+ // Another step or a closed dialog makes this answer useless.
+ if(!next||around!==list||openVehicleId()!==id)return
  replaceVehicle(next.listing_id)
  return vehicle(next.listing_id,reviewing(),delta)
 }
@@ -216,9 +246,15 @@ async function vehicle(id,withAlert=false,stepped=0){
  sheet.querySelector('form .bar').innerHTML=`<a class="btn primary" target="_blank" rel="noopener noreferrer" href="${esc(link)}">View on Trade Me ${icon('open')}</a>`
  const root=sheet.querySelector('.gallery')
  // The small photo from the list stays until the large one has arrived.
- root.addEventListener('load',()=>root.style.removeProperty('--thumb'),{capture:true,once:true})
+ root.addEventListener('load',()=>{
+  root.style.removeProperty('--thumb')
+  loadAhead(id,active).catch(()=>{})
+ },{capture:true,once:true})
  import('./gallery.js').then(({mountGallery})=>{
-  if(active())disposeGallery=mountGallery(root,c)
+  if(!active())return
+  disposeGallery=mountGallery(root,c)
+  // Without photos nothing loads first.
+  if(!root.isConnected)loadAhead(id,active).catch(()=>{})
  }).catch(()=>{if(active())root.textContent='Photos unavailable'})
  if(preview)preview.then(result=>{
   if(!active())return

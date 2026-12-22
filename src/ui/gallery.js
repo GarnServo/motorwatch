@@ -1,4 +1,4 @@
-import { icon, photoURL } from './view.js'
+import { icon, photoURL, preloadDelay } from './view.js'
 
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 const control=(action,label)=>`<button type="button" data-photo="${action}" aria-label="${label}" title="${label}">${icon(action)}</button>`
@@ -117,9 +117,8 @@ export function mountGallery(root,car){
    }
    zoom?.fit()
    pool.trim(img)
-   const network=navigator.connection
-   // A slower connection gets more time to settle before low-priority work.
-   if(count>1&&!network?.saveData&&!network?.effectiveType?.endsWith('2g')&&navigator.deviceMemory!==1){
+   const delay=preloadDelay()
+   if(count>1&&delay!=null){
     preload=setTimeout(()=>{
      if(document.hidden)return
      const next=wrap(index+direction)
@@ -127,7 +126,7 @@ export function mountGallery(root,car){
      pool.get(next,frame.firstChild,true).decoded.then(()=>{
       if(!signal.aborted)pool.trim(frame.firstChild,requested)
      })
-    },network?.effectiveType==='3g'?350:120)
+    },delay)
    }
   }
   if(entry.ready)finish(true)
