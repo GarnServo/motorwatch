@@ -29,3 +29,9 @@ codegen-units = 1
 # Optimise application hot loops for speed while keeping dependencies compact.
 [profile.release.package.motors]
 opt-level = 3
+
+# The released version can leave a new connection unanswered while others stay open.
+# This commit has the fix from https://github.com/tiny-http/tiny-http/pull/291.
+# Return to a normal release once one includes it.
+[patch.crates-io]
+tiny_http = { git = "https://github.com/tiny-http/tiny-http", rev = "cb5b83100f7c3ba4a73b9a64d9072cdc3b41d88a" }

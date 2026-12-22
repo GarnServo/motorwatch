@@ -179,9 +179,9 @@ suite('server',{concurrency:2},()=>{
   await reading
  })
 
- // Known bug in tiny_http 0.12. Its thread pool can give two new connections to one
- // thread, and the second waits until another connection closes. Remove `todo` once fixed.
- test('V-11 a new server answers every connection of a page load',{todo:'tiny_http can leave a connection unanswered'},async t=>{
+ // The released tiny_http can give two new connections to one thread, and the second
+ // then waits until another connection closes. Cargo.toml pins a commit with the fix.
+ test('V-11 a new server answers every connection of a page load',async t=>{
   let unanswered=0
   for(let round=0;round<5;round++)await Promise.all(Array.from({length:6},async()=>{
    const app=await startApp(t),answered=new Set()
