@@ -14,7 +14,7 @@ const title=car=>car.title?escape(car.title):`${car.year} ${car.make} ${car.mode
 const card=car=>`<li class="o-card"><a href="${path(car)}/listing/${car.id}"><div>${title(car)}</div></a>
  <span class="tm-search-card-attributes__attribute-text">${car.location}</span>
  <img src="https://trademe.tmcdn.co.nz/photoserver/tq/${car.photo??car.id+'1'}.jpg">
- <div>${number(car.km)} km</div><div>Asking price $${number(car.price)}</div></li>`
+ <div>${number(car.km)} km</div><div>${car.price==null?"Price by negotiation":"Asking price $"+number(car.price)}</div></li>`
 const detail=car=>`<h1>${title(car)}</h1>
  ${Object.entries(car.specs).map(([k,v])=>`<tm-vehicle-basic-detail><svg aria-label="${k}"></svg>${v}</tm-vehicle-basic-detail>`).join('')}
  ${car.lams?'<tm-vehicle-basic-detail>LAMS approved</tm-vehicle-basic-detail>':''}

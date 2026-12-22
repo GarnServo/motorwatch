@@ -68,13 +68,13 @@ header>div,.line>div{min-width:0}
 #eyebrow{font:550 12px/1.25 Geist,monospace;text-transform:uppercase;letter-spacing:.05em;color:var(--burnt)}
 #actions{flex-wrap:wrap}
 #actions button{min-height:44px}
-#summary{display:flex;gap:12px;overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scrollbar-width:thin;margin-block-end:20px;padding-block-end:6px}
+#summary{display:flex;gap:16px;overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scrollbar-width:thin;margin-block-end:20px;padding-block-end:6px}
 #summary:empty,#summary[hidden]{display:none}
 .market,.panel,.list-panel{border:1px solid var(--line);border-radius:16px}
 .list-panel{overflow:clip}
 thead th{border-block-start:0}
-.market{flex:1 0 272px;max-width:100%;scroll-snap-align:start;padding:10px 16px 8px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 14px;align-items:center}
-.market:nth-child(n+7){content-visibility:auto;contain-intrinsic-size:auto 272px auto 84px}
+.market{flex:1 0 320px;max-width:100%;scroll-snap-align:start;padding:14px 18px 12px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 14px;align-items:center}
+.market:nth-child(n+7){content-visibility:auto;contain-intrinsic-size:auto 320px auto 106px}
 .market>:is(p,h2 button){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .market>:is(strong,small){text-align:end}
 .market strong{font-size:16px;letter-spacing:-.03em}
@@ -101,7 +101,7 @@ thead th{border-block-start:0}
 .bar select{max-width:215px}
 table{width:100%;border-collapse:collapse;text-align:start;table-layout:fixed}
 th,td{text-align:start;padding:14px 12px;border-block:1px solid var(--line);overflow-wrap:anywhere}
-th{padding-block:6px;background:var(--soft);font-weight:500;font-size:13px}
+th{padding-block:8px;background:var(--soft);font-weight:500;font-size:13px}
 th small{display:inline;color:var(--muted);margin-inline-start:4px}
 th:first-child,td:first-child{padding-inline-start:22px}
 th.cost{width:19%}
@@ -504,10 +504,13 @@ th[aria-sort] button span{color:var(--burnt)}
 [hidden]{display:none!important}
 .view-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding-block:10px}
 @media(min-width:810px){
- body[data-view=listings] main{padding-block-start:22px}
- body[data-view=listings] header{margin-block-end:6px}
+ body[data-view=listings] main{padding-block-start:28px}
+ body[data-view=listings] header{margin-block-end:8px}
  body[data-view=listings] header>div:first-child{display:flex;align-items:baseline;gap:16px}
- .view-bar{position:sticky;top:0;z-index:3;background:var(--paper)}
+ /* Scrolling moves the first row away and keeps the search row. */
+ .view-bar{position:sticky;top:-54px;z-index:3;background:var(--paper);justify-content:space-between;row-gap:14px;margin-block-end:8px}
+ [data-section=deals]>.view-bar{top:0}
+ .listing-tools{flex-basis:100%}
 }
 /* The list comes first here, so its heading is one line. */
 body[data-view=listings] #eyebrow{display:none}

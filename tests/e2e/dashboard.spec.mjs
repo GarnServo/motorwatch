@@ -515,6 +515,25 @@ suite('dashboard',{concurrency:2},()=>{
   assert.ok(box.y>=0&&box.y<80,'search is at '+box.y)
  })
 
+ test('L-19 the controls and price cards have room for their labels',async t=>{
+  const {app}=await collected(t,{watch:{name:'Bikes',filter:{vehicle_type:'motorcycle'}},cars:Array.from({length:12},(_,i)=>
+   car(401+i,{style:'sports',make:'cfmoto',model:'675 sr-r',price:i<10?11000+i*200:null,km:900*(i+1),specs:{Model:'675 SR-R','Engine size':'675 cc'}}))})
+  const page=await openPage(t,app)
+  for(const width of [820,1255]){
+   await page.setViewportSize({width,height:900})
+   await see(page.locator('.market').first(),'Motorcycle · 12 active · 10 priced')
+   // Several cards share the row, so one card alone must not hide a cut label.
+   assert.ok(await page.locator('.market').first().evaluate(card=>{
+    card.after(...[1,2,3,4].map(()=>card.cloneNode(true)))
+    const p=card.querySelector('p'),fits=p.scrollWidth<=p.clientWidth
+    while(card.nextSibling)card.nextSibling.remove()
+    return fits
+   }),'the card cuts its label at '+width)
+   const tabs=await page.locator('.tabs').boundingBox(),search=await page.getByLabel('Search vehicles').boundingBox()
+   assert.ok(search.y>=tabs.y+tabs.height+8,'the search shares a row with the sections at '+width)
+  }
+ })
+
  test('L-14 a vehicle title is a link that can open another tab',async t=>{
   const {app}=await collected(t),page=await openPage(t,app)
   const link=page.getByRole('link',{name:/listing 104$/}).first()
