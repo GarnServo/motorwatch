@@ -14,6 +14,8 @@ docker compose -f tests/compose.yml run --rm --build e2e
 docker compose -f tests/compose.yml run --rm --build e2e-firefox
 ```
 
+Compose 2.38 cannot build the `e2e` services this way. There, run `docker compose -f tests/compose.yml build e2e` first and leave out `--build`.
+
 `fast` checks formatting, lint, JavaScript syntax and the Rust tests. It also fails when a route, page, assistant tool, channel or search option has no scenario. `e2e` runs the real server and Chromium against a fake Trade Me and a fake webhook receiver, without a network. It uses the dashboard as a person would, checks accessibility and page widths, and runs the dashboard fixture in light and dark themes. Add `--grep S-04` to run one scenario. A full run takes about four minutes after the build and uses at most 2 GB of memory. `e2e-firefox` repeats the dashboard scenarios in Firefox. CI runs it on `main` only.
 
 A full `e2e` run prints the coverage of each source file and compares it with the floors in `tests/coverage.json`. New files need 90%. The floors sit about three points below the lowest measured value, because timing changes the result slightly. The figures leave out the dashboard fixture, so `gallery.js` and `markets.js` are tested more than they show.

@@ -31,6 +31,7 @@ jobs:
           retention-days: 14
 
   # Every scenario against a debug server, with the coverage floors.
+  # Compose 2.38 on the runner cannot build these with "run --build", so build first.
   scenarios:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -39,10 +40,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Run the end-to-end scenarios
-        run: docker compose -f tests/compose.yml run --rm --build e2e
+        run: |
+          docker compose -f tests/compose.yml build e2e
+          docker compose -f tests/compose.yml run --rm e2e
       - name: Run the dashboard scenarios in Firefox
         if: github.ref == 'refs/heads/main'
-        run: docker compose -f tests/compose.yml run --rm --build e2e-firefox
+        run: |
+          docker compose -f tests/compose.yml build e2e-firefox
+          docker compose -f tests/compose.yml run --rm e2e-firefox
 
   # Publishes only when the jobs above pass.
   container:
@@ -61,7 +66,9 @@ jobs:
         run: node tests/deployment.mjs
       # Reuses the layers built above, so this is the same server and Chromium.
       - name: Run the end-to-end scenarios against the image
-        run: docker compose -f tests/compose.yml run --rm --build e2e-image
+        run: |
+          docker compose -f tests/compose.yml build e2e-image
+          docker compose -f tests/compose.yml run --rm e2e-image
       - uses: actions/upload-artifact@v6
         with:
           name: tested-image-inventory
