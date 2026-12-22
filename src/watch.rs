@@ -334,8 +334,9 @@ pub fn remove_with_vehicles(previous: &V) -> Result<()> {
         "watch_vehicles",
         "search_memberships",
         "closure_checks",
+        "price_changes",
     ] {
-        // Only the first check creates the last two.
+        // Only the first check creates the memberships and closure checks.
         if tx.table_exists(None, table)? {
             let mut st = tx.prepare(&format!("DELETE FROM {table} WHERE listing_id=?"))?;
             for vehicle in &vehicles {

@@ -14,6 +14,7 @@
   "src/mcp_access.rs": 89,
   "src/mcp_query.rs": 56,
   "src/notify.rs": 89,
+  "src/prices.rs": 98,
   "src/schedule.rs": 92,
   "src/scrape.rs": 86,
   "src/scrape/history.rs": 95,

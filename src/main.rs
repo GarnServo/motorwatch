@@ -14,6 +14,7 @@ mod filters;
 mod mcp;
 mod mcp_access;
 mod notify;
+mod prices;
 mod schedule;
 mod scrape;
 mod settings;
@@ -257,6 +258,7 @@ fn init(c: &Connection) -> Result<()> {
     // Complete searches cover raw slugs. Canonical market aliases must never
     // broaden expiry to a nearby model or trim.
     c.execute_batch("CREATE INDEX IF NOT EXISTS active_search_scope ON listings(make COLLATE NOCASE,model COLLATE NOCASE,vehicle_type) WHERE expired_at IS NULL")?;
+    prices::init(c)?;
     deals::materialized::init(c)?;
     browse::init_changes(c)?;
     for action in ["INSERT", "UPDATE", "DELETE"] {

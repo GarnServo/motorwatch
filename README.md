@@ -136,7 +136,9 @@ A watch holds everything about one kind of vehicle: what to look for, how often 
 
 Each eligible vehicle shows its asking price, the model median, the gap and the number of priced listings. Use **Filters** to narrow the list. Active filters appear above the results and can be removed one by one. The page address holds the filters, the sort order and the open vehicle, so you can bookmark a view, share it between tabs or use the Back button.
 
-Open the title for photos, the description from the seller, specifications and history. Use the arrows at the top, or the left and right arrow keys, to go to the next vehicle in the list. In the photo area, swipe or use the same keys to browse photos. Select a photo to expand it. Click, double-tap, pinch or scroll to zoom, then drag to pan. Zoom ranges from 25% to 600% and snaps briefly at 100% to fit the image. Press `0` to reset zoom or `F` for browser fullscreen where supported. Swipe down at the fitted size or click outside the photo to return to the listing.
+A vehicle whose seller has lowered the price shows how far it has come down since the price last went up. Motorwatch records price changes from the first check after this feature was installed, except on auctions, where the price is the current bid.
+
+Open the title for photos, the description from the seller, specifications, and price and listing history. Use the arrows at the top, or the left and right arrow keys, to go to the next vehicle in the list. In the photo area, swipe or use the same keys to browse photos. Select a photo to expand it. Click, double-tap, pinch or scroll to zoom, then drag to pan. Zoom ranges from 25% to 600% and snaps briefly at 100% to fit the image. Press `0` to reset zoom or `F` for browser fullscreen where supported. Swipe down at the fitted size or click outside the photo to return to the listing.
 
 Select **Matches a watch** on a vehicle to see why it matched next to the active market comparison. If the inventory changed between reads, select **Reload data** to check again.
 

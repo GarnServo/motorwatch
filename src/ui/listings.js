@@ -1,4 +1,4 @@
-import { $, btn, comparison, content, error, esc, icon, mark, modelLabel, money, num, placeBefore, setText, persist, photo, recent, submit, timestamp } from './view.js'
+import { $, btn, comparison, content, drop, error, esc, icon, mark, modelLabel, money, num, placeBefore, setText, persist, photo, recent, submit, timestamp } from './view.js'
 import { describe, loadOptions, readAttributes, specText, vehicleFields } from './filters.js'
 import { address, alertState, appState, listingState, pageSizes, saved, browseQuery, cancelBrowse, changeQuery } from './state.js'
 import { applyBadges, review, reviewPager, syncAlertCount } from './alerts.js'
@@ -148,7 +148,7 @@ function row(c,first){
  <td role="cell" class="name"><div class="vehicle"><div class="picture">${photo(c,false,first)||'<span>No photo</span>'}</div>
  <div><a class="title" href="/?vehicle=${id}" data-act="car:${id}" aria-label="View ${esc(c.title)}, listing ${id}">${esc(c.title||'Untitled listing')}</a>
  <small>${esc(specs||'#'+c.listing_id)}</small>${Number.isFinite(c.delta)&&c.priced?`<small>${num(c.priced)} priced in this model</small>`:''}</div></div></td>
- <td role="cell" class="cost"><b>${c.price?money(c.price):'—'}</b>${comparison(c)}</td>
+ <td role="cell" class="cost"><div class="asking">${drop(c)}<b>${c.price?money(c.price):'—'}</b></div>${comparison(c)}</td>
  <td role="cell" class="distance"><span class="mobile" aria-hidden="true">Odometer</span>${c.kilometres==null?'—':num(c.kilometres)+' km'}</td>
  <td role="cell" class="place"><span class="mobile" aria-hidden="true">Location</span>${esc(c.location||'—')}</td>
  <td role="cell" class="seen"><span class="mobile" aria-hidden="true">First seen</span>${timestamp(c.date_scraped)}</td>

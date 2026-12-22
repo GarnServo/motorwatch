@@ -67,6 +67,34 @@ suite('searches',{concurrency:2},()=>{
   assert.deepEqual(site.details().sort(),['101','102'])
  })
 
+ test('S-21 every price change is kept, and a drop counts from the last rise',async t=>{
+  const {app,site}=await start(t)
+  const check=async prices=>{
+   site.cars=site.cars.map(c=>c.id in prices?{...c,price:prices[c.id]}:c)
+   await app.run('scraper')
+  }
+  // 101 falls twice. 102 falls after a rise. 103 falls and rises. 104 is unpriced for a while.
+  await check({101:19000,102:23000,103:20000,104:null})
+  await check({101:18500,102:22500,103:21000,104:14000})
+  await check({})
+  const drops=new Map([...await app.listings()].map(([id,v])=>[id,v.dropped]))
+  assert.deepEqual(Object.fromEntries(drops),{101:1500,102:500,103:null,104:1000})
+  const first=await vehicle(app,'101')
+  assert.equal(first.dropped,1500)
+  assert.deepEqual(first.prices.map(p=>p.price),[20000,19000,18500])
+  assert.equal(first.prices[0].since,first.date_scraped)
+  assert.deepEqual((await vehicle(app,'104')).prices.map(p=>p.price),[15000,null,14000])
+  // The history survives a restart and leaves with its vehicle.
+  await app.stop()
+  await app.launch()
+  assert.equal((await vehicle(app,'101')).prices.length,3)
+  const [watch]=await app.watches()
+  await app.post('settings',{key:'watch',previous:watch,value:null,vehicles:true})
+  await app.addWatch(mx5)
+  await app.run('scraper')
+  assert.deepEqual((await vehicle(app,'101')).prices,[])
+ })
+
  test('S-05 a complete search closes the listing that disappeared',async t=>{
   const {app,site}=await start(t)
   site.cars=site.cars.filter(c=>c.id!=='103')

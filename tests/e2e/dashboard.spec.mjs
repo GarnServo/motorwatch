@@ -694,6 +694,31 @@ suite('dashboard',{concurrency:2},()=>{
   assert.deepEqual(await dialog.boundingBox(),before)
  })
 
+ test('L-20 a price drop shows in the list, and the vehicle shows every price',async t=>{
+  const {app,site}=await collected(t),price=(id,value)=>{site.cars=site.cars.map(c=>c.id===id?{...c,price:value}:c)}
+  price('102',20000)
+  await app.run('scraper')
+  price('102',19500)
+  price('103',23000)
+  await app.run('scraper')
+  const page=await openPage(t,app),dialog=page.getByRole('dialog'),row=id=>page.locator(`#results [data-id="${id}"]`)
+  await see(row('102'),'Down $1,500')
+  assert.equal(await page.getByText(/^Down/).count(),1)
+  await row('102').getByRole('link').click()
+  const history=dialog.getByRole('region',{name:'Price history'})
+  await history.waitFor()
+  assert.deepEqual((await history.getByRole('listitem').allInnerTexts()).map(text=>text.match(/\$[\d,]+|Down|Up/g).join(' ')),
+   ['$19,500 Down $500','$20,000 Down $1,000','$21,000'])
+  await see(dialog.locator('.overview .line'),'Down $1,500')
+  // A vehicle with one price has no history to show.
+  await page.goto(app.base+'/?vehicle=101')
+  await see(dialog,'Listing history')
+  assert.equal(await history.count(),0)
+  await page.goto(app.base+'/?vehicle=103')
+  await see(history,'Up $1,000')
+  assert.equal(await dialog.locator('.dropped').count(),0)
+ })
+
  test('P-12 vehicles are searched, walked, saved and opened from the keyboard',async t=>{
   const {app}=await collected(t),page=await openPage(t,app),dialog=page.getByRole('dialog'),{keyboard}=page
   await page.locator('#results tbody tr').first().waitFor()

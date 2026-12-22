@@ -114,6 +114,8 @@ function comparison(c){
  return `<small class="${delta<0?'saving':''}">${gap}</small><small>Median ${money(c.median)}</small>`
 }
 
+const drop=c=>c.dropped&&!c.expired_at&&c.listed_as!=='auctions'?`<span class="dropped">Down ${money(c.dropped)}</span>`:''
+
 const submit=text=>'<button class="primary">'+text+'</button>'
 function field(label,key,value='',type='number',attr=''){
  return `<label>${label}<input type="${type}" name="${key}" value="${esc(value)}" ${type==='number'&&!attr.includes('min=')?'min="0"':''} ${attr}></label>`
@@ -125,4 +127,4 @@ function historyLinks(c){
  return '<div class="history"><h3>Likely relistings</h3><p>Matched by photo or similar mileage and price. Identity is estimated.</p>'+related.map(r=>btn('car:'+esc(r.listing_id),esc('#'+r.listing_id)+' · '+money(r.price)+' · '+timestamp(r.date_scraped))).join('')+'</div>'
 }
 
-export { $, ago, btn, clock, comparison, content, dialog, empty, error, esc, field, historyLinks, icon, listingFocus, mark, modelLabel, money, num, numericOrder, pages, persist, photo, recent, submit, timestamp }
+export { $, ago, btn, clock, comparison, content, dialog, drop, empty, error, esc, field, historyLinks, icon, listingFocus, mark, modelLabel, money, num, numericOrder, pages, persist, photo, recent, submit, timestamp }

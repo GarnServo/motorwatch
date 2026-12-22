@@ -1,5 +1,5 @@
 import { marketPeek } from './markets.js'
-import { $, btn, comparison, dialog, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, photoURL, timestamp } from './view.js'
+import { $, btn, comparison, dialog, drop, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, photoURL, timestamp } from './view.js'
 import { alertState, appState, browseQuery, listingState, scope } from './state.js'
 import { prose } from './description.js'
 import { openVehicleId, replaceVehicle } from './navigation.js'
@@ -78,7 +78,17 @@ function vehicleDetails(c,partial){
  const cells=items=>[...items].map(([label,value,isTime])=>`<div><dt>${esc(label)}</dt><dd>${isTime?timestamp(value,true):value?esc(measured(value)):`<span>${partial?'…':'Not listed'}</span>`}</dd></div>`).join('')
  const listing=[['Location',c.location],['Type',c.listed_as==='auctions'?'Auction':c.listed_as==='classifieds'?'Classified':null],['Status',c.expired_at?'Expired':'Active'],['First seen',c.date_scraped,true],['Last seen',c.last_seen||c.date_scraped,true]]
  const details=`<h3>Vehicle details</h3><dl class="specifications">${cells(fields)}</dl>`
- return partial?details:details+`<h3>Listing history</h3><dl class="specifications">${cells(listing)}</dl>`
+ return partial?details:details+priceHistory(c)+`<h3>Listing history</h3><dl class="specifications">${cells(listing)}</dl>`
+}
+// Newest first. Each change compares with the last price before it.
+function priceHistory(c){
+ let before
+ const lines=(c.prices||[]).map(({price,since})=>{
+  const change=price&&before?price-before:0
+  if(price)before=price
+  return `<li><b>${price?money(price):'No price'}</b>${change?`<span class="${change<0?'saving':''}">${change<0?'Down':'Up'} ${money(Math.abs(change))}</span>`:''}${timestamp(since)}</li>`
+ })
+ return lines.length?`<section class="prices" aria-label="Price history"><h3>Price history</h3><ol>${lines.reverse().join('')}</ol></section>`:''
 }
 // The list that a vehicle was opened from, for its neighbours.
 let around
@@ -146,11 +156,12 @@ export function foldDescription(){
 // `stepped` is the direction when another vehicle was already open.
 const market=c=>`<b>Active ${esc(modelLabel(c))} market</b>${comparison(c)}
  ${Number.isFinite(c.delta)&&c.priced?`<p>${num(c.priced)} priced listings, including this vehicle. Watches exclude it and may use a different group.</p>`:''}`
+const asking=c=>`<b class="price">${money(c.price)}</b>${drop(c)}`
 function overview(c,partial,withAlert){
  const id=c.listing_id,thumb=/^\d+\.jpg$/.test(c.photo)?` style="--thumb:url(${photoURL(c.photo)})"`:''
  // A deal's median is that of its watch, so it waits for the market's own.
  const evidence=partial&&!('delta' in c)?'<b>…</b><small>…</small>':partial?'<b>Active market</b>'+comparison(c):market(c)
- return `<div class="vehicle-view"><div class="overview"><div class="gallery"${thumb}></div><div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
+ return `<div class="vehicle-view"><div class="overview"><div class="gallery"${thumb}></div><div class="line"><div class="asking">${asking(c)}</div>${mark(id)}</div>
  ${withAlert?'<div class="alert-evidence"><b>Your watch</b><div role="status">Loading the comparison…</div></div>':''}
  <div class="detail-evidence">${evidence}</div><section class="description" aria-label="Description" hidden></section><p>Trade Me #${esc(id)}</p><div class="history">${partial?'':historyLinks(c)}</div></div>
  <div class="facts">${vehicleDetails(partial?{...c,specs:{...(c.transmission&&{Transmission:c.transmission})}}:c,partial)}</div></div>`
@@ -196,7 +207,7 @@ async function vehicle(id,withAlert=false,stepped=0){
  sheet.querySelector('h2').textContent=c.title
  if(row){
   // Replace only what the row could not know, so nothing blinks.
-  sheet.querySelector('.price').textContent=money(c.price)
+  sheet.querySelector('.asking').innerHTML=asking(c)
   sheet.querySelector('.detail-evidence').innerHTML=market(c)
   sheet.querySelector('.history').innerHTML=historyLinks(c)
   sheet.querySelector('.facts').innerHTML=vehicleDetails(c)

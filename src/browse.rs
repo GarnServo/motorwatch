@@ -69,6 +69,7 @@ struct ListingSummary<'a> {
     relisted_as: Option<String>,
     listed_as: Option<String>,
     price: Option<i64>,
+    dropped: Option<i64>,
     kilometres: Option<i64>,
     delta: Option<f64>,
     median: Option<f64>,
@@ -485,6 +486,8 @@ struct ListingRecord<'a> {
     description: Option<String>,
     details_at: Option<i64>,
     relisted_as: Option<String>,
+    dropped: Option<i64>,
+    prices: Vec<prices::Point>,
 }
 
 #[derive(Serialize)]
@@ -1834,6 +1837,7 @@ impl Index {
                 relisted_as: r.get(8)?,
                 listed_as: r.get(9)?,
                 price: car.price,
+                dropped: prices::dropped(&prices::history(c, id, None)?, car.price),
                 kilometres: car.km,
                 delta: car.delta,
                 in_scope: car.included,
@@ -1857,6 +1861,7 @@ impl Index {
                     &row.relisted_as,
                     &row.listed_as,
                     row.price,
+                    row.dropped,
                     row.kilometres,
                     row.delta.map(f64::to_bits),
                     row.median.map(f64::to_bits),
@@ -1898,7 +1903,7 @@ fn stored_vehicle<'a>(
                 region_id,expired_at,last_seen,photo,location,fuel,engine,specs,details_at,relisted_as,photos,canonical_model,vehicle_type,description
              FROM listings WHERE listing_id=?",
         )?;
-    let listing = stmt.query_row([id], |r| {
+    let mut listing = stmt.query_row([id], |r| {
         Ok(ListingRecord {
             vehicle_type: if r.get_ref(22)?.as_str().ok() == Some("motorcycle") {
                 VehicleType::Motorcycle
@@ -1933,6 +1938,8 @@ fn stored_vehicle<'a>(
             description: r.get(23)?,
             details_at: r.get(18)?,
             relisted_as: r.get(19)?,
+            dropped: None,
+            prices: Vec::new(),
             photos: r
                 .get_ref(20)?
                 .as_str()
@@ -1941,6 +1948,8 @@ fn stored_vehicle<'a>(
                 .unwrap_or_default(),
         })
     })?;
+    listing.prices = prices::history(c, id, listing.date_scraped.as_deref())?;
+    listing.dropped = prices::dropped(&listing.prices, listing.price);
     let mut stmt = c.prepare_cached(
         "SELECT listing_id,price,date_scraped FROM listings
              WHERE relisted_as=?1 OR listing_id=?2 ORDER BY date_scraped DESC,listing_id",

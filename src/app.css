@@ -121,6 +121,14 @@ tr[data-id]:hover,tr:focus-within{background:var(--soft)}
 .cost b{font-size:17px;letter-spacing:-.025em}
 .saving,.danger,#hint a{color:var(--burnt)}
 .saving{font-weight:600}
+.asking{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.cost .asking{justify-content:end}
+.dropped{background:var(--tint);color:var(--burnt);font-size:12px;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap}
+.prices{margin-block-end:28px}
+.prices ol{list-style:none;margin:0;padding:0}
+.prices li{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:baseline;padding-block:10px;border-block-end:1px solid var(--line)}
+.prices li:last-child{border:0}
+.prices time{grid-column:3;color:var(--muted);font-size:13px}
 .icon{padding:0;min-width:40px;min-height:40px;color:var(--muted)}
 .icon.on{color:var(--burnt)}
 .on svg{fill:currentColor}
