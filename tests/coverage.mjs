@@ -13,10 +13,11 @@ function rust(dir){
 // Chromium reports nested ranges. An inner range overrides the one around it.
 function javascript(dir){
  const files=new Map()
- for(const file of globSync(dir+'/js/*.json'))for(const {url,source,functions} of JSON.parse(readFileSync(file))){
+ for(const file of globSync(dir+'/js/*.json'))for(const {url,functions} of JSON.parse(readFileSync(file))){
   const name=url.match(/\/assets\/\w+\/(.*\.js)$/)?.[1]
   if(!name)continue
-  const ran=new Uint8Array(source.length)
+  // Chromium omits the source when the page moves on first. The server sends these files unchanged.
+  const source=readFileSync('/work/src/'+name,'utf8'),ran=new Uint8Array(source.length)
   // Without block detail, a call says nothing about which lines ran.
   for(const {ranges,isBlockCoverage} of functions)for(const {startOffset,endOffset,count} of ranges)
    ran.fill(count&&isBlockCoverage?1:0,startOffset,endOffset)
