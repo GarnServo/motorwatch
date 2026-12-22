@@ -719,6 +719,21 @@ suite('dashboard',{concurrency:2},()=>{
   assert.equal(await dialog.locator('.dropped').count(),0)
  })
 
+ test('L-23 the Trade Me number sits beside the title, or below a title that needs the room',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app,'/?vehicle=101'),dialog=page.getByRole('dialog')
+  const number=dialog.getByText('Trade Me #101',{exact:true}),title=dialog.getByRole('heading',{level:2})
+  const boxes=()=>Promise.all([title,number].map(part=>part.boundingBox()))
+  await see(dialog,'Vehicle details')
+  await number.waitFor()
+  let [name,id]=await boxes()
+  assert.ok(id.x>=name.x+name.width&&id.y>=name.y&&id.y+id.height<=name.y+name.height)
+  await dialog.evaluate(box=>box.scrollTo(0,box.scrollHeight))
+  assert.equal((await number.boundingBox()).y,id.y)
+  await page.setViewportSize({width:375,height:700})
+  ;[name,id]=await boxes()
+  assert.ok(id.x===name.x&&id.y>=name.y+name.height)
+ })
+
  test('L-21 the focus ring on the vehicle arrows stays clear of the text between them',async t=>{
   const {app}=await collected(t),page=await openPage(t,app),dialog=page.getByRole('dialog')
   await page.locator('#results .title').first().click()

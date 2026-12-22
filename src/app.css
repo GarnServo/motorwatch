@@ -154,7 +154,8 @@ dialog .bar{justify-content:flex-end}
 /* Clear the button bar, which covers the end of long forms. */
 dialog .error{scroll-margin-block-end:100px}
 dialog .danger{margin-inline-end:auto}
-#dialog-title{flex:1}
+#sheet hgroup{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px}
+#sheet hgroup p{font-size:14px;color:var(--muted);white-space:nowrap}
 dialog.compact{width:min(530px,95vw)}
 .compact .icon{display:none}
 .compact .block{border:0;padding:20px 22px 0}

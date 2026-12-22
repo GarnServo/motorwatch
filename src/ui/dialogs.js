@@ -28,7 +28,7 @@ function openSheet(title,body,actions='',submit,look=''){
  if(reuse){
   sheet.querySelector('form').reset()
   sheet.querySelector('.error').textContent=''
- }else sheet.innerHTML=`<div class="block line"><h2 id="dialog-title" tabindex="-1">${esc(title)}</h2><button class="icon" aria-label="Close" data-act="close">${icon('close')}</button></div>
+ }else sheet.innerHTML=`<div class="block line"><hgroup><h2 id="dialog-title" tabindex="-1">${esc(title)}</h2></hgroup><button class="icon" aria-label="Close" data-act="close">${icon('close')}</button></div>
  <form><div class="block">${body}</div><div class="error" role="alert"></div><div class="bar">${actions}</div></form>`
  let formBusy=false
  $('dialog form').onsubmit=async e=>{
@@ -193,7 +193,7 @@ function overview(c,partial,withAlert){
  const evidence=partial&&!('delta' in c)?'<b>…</b><small>…</small>':partial?'<b>Active market</b>'+comparison(c):market(c)
  return `<div class="vehicle-view"><div class="overview"><div class="gallery"${thumb}></div><div class="line"><div class="asking">${asking(c)}</div>${mark(id)}</div>
  ${withAlert?'<div class="alert-evidence"><b>Your watch</b><div role="status">Loading the comparison…</div></div>':''}
- <div class="detail-evidence">${evidence}</div><section class="description" aria-label="Description" hidden></section><p>Trade Me #${esc(id)}</p><div class="history">${partial?'':historyLinks(c)}</div></div>
+ <div class="detail-evidence">${evidence}</div><section class="description" aria-label="Description" hidden></section><div class="history">${partial?'':historyLinks(c)}</div></div>
  <div class="facts">${vehicleDetails(partial?{...c,specs:{...(c.transmission&&{Transmission:c.transmission})}}:c,partial)}</div></div>`
 }
 async function vehicle(id,withAlert=false,stepped=0){
@@ -203,6 +203,7 @@ async function vehicle(id,withAlert=false,stepped=0){
  const row=around.rows.find(r=>r.listing_id===id)
  openSheet(row?.title||'Vehicle details',row?overview(row,true,withAlert):'<p role="status">Loading vehicle details…</p>')
  dialog.classList.add('wide-view')
+ $('#dialog-title').insertAdjacentHTML('afterend',`<p>Trade Me #${esc(id)}</p>`)
  $('#sheet .icon').insertAdjacentHTML('beforebegin',neighbours(id))
  if(stepped){
   const button=$(`#sheet [data-act="step:${stepped}"]:enabled`)
