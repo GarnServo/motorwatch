@@ -6,28 +6,23 @@ For a pull request, explain the user-visible change and list the checks you ran.
 
 ## Run the checks
 
-Run these commands from the repository root with stable Rust and a C compiler.
+You need only Docker with Compose. Run these commands from the repository root.
 
 ```sh
-rustup component add rustfmt clippy
-cargo fmt --all --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-cargo test --locked --release
+docker compose -f tests/compose.yml run --rm --build fast
+docker compose -f tests/compose.yml run --rm --build e2e
+docker compose -f tests/compose.yml run --rm --build e2e-firefox
 ```
 
-The Rust tests live beside the application code in `src/`. Cargo discovers integration tests directly under `tests/`. Keep the Rust snippets used by the PowerShell performance scripts in `tests/profiling/`. Those scripts supply the surrounding application code.
+`fast` checks formatting, lint, JavaScript syntax and the Rust tests. It also fails when a route, page, assistant tool, channel or search option has no scenario. `e2e` runs the real server and Chromium against a fake Trade Me and a fake webhook receiver, without a network. It uses the dashboard as a person would, checks accessibility and page widths, and runs the dashboard fixture in light and dark themes. Add `--grep S-04` to run one scenario. A full run takes about four minutes after the build and uses at most 2 GB of memory. `e2e-firefox` repeats the dashboard scenarios in Firefox. CI runs it on `main` only.
 
-### Dashboard
+A full `e2e` run prints the coverage of each source file and compares it with the floors in `tests/coverage.json`. New files need 90%. The floors sit about three points below the lowest measured value, because timing changes the result slightly. The figures leave out the dashboard fixture, so `gallery.js` and `markets.js` are tested more than they show.
 
-Use Node.js 24 and a Chromium browser. Replace `google-chrome` with the browser executable on your system. The fixture runs a temporary local server and opens a fresh browser profile.
+To check that Trade Me has not changed its pages, run `docker compose -f tests/compose.yml run --rm --build live`. It reads one page of real results and their listings. Run it by hand only.
 
-```sh
-node tests/dashboard.mjs google-chrome
-TEST_DARK=1 node tests/dashboard.mjs google-chrome
-```
+The Rust tests live beside the application code in `src/`.
 
-In PowerShell, set `$env:TEST_DARK = '1'` before the second run and remove it afterwards with `Remove-Item Env:TEST_DARK`.
+With Node.js 24 and a Chromium browser, you can also run the dashboard fixture directly with `node tests/dashboard.mjs google-chrome`. Replace `google-chrome` with the browser executable on your system.
 
 ### Container
 
@@ -35,7 +30,7 @@ With Docker and Compose running, use `node tests/deployment.mjs`. The script val
 
 ## How releases work
 
-[Motorwatch CI](.github/workflows/checks.yml) checks each push, pull request and manual run. Pull requests test GitHub's merge commit. Pushes test the pushed commit. The container job runs after both Rust and dashboard checks pass.
+[Motorwatch CI](.github/workflows/checks.yml) checks each push, pull request and manual run. Pull requests test GitHub's merge commit. Pushes test the pushed commit. The container job runs after the fast checks and the end-to-end scenarios pass, and repeats the scenarios against the image it built.
 
 Only a push to the upstream `main` branch can publish. The job checks that the tested commit still heads the branch and pushes the tested image under its full Git commit SHA and `latest`. Maintainers configure `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` in GitHub Actions secrets. Manual runs only verify the code.
 

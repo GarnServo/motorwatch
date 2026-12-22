@@ -13,26 +13,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust:
+  fast:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Set up stable Rust
-        run: |
-          rustup default stable
-          rustup component add rustfmt clippy
-          rustc --version
-      - name: Check formatting
-        run: cargo fmt --all --check
-      - name: Lint all targets
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Run debug tests
-        run: cargo test --locked
-      - name: Run release tests
-        run: cargo test --locked --release
+      - name: Check formatting, lint, syntax and Rust tests
+        run: docker compose -f tests/compose.yml run --rm --build fast
       - name: Record dependencies
         run: cargo tree --locked --prefix none --no-dedupe | sort -u > rust.txt
       - uses: actions/upload-artifact@v6
@@ -41,28 +30,23 @@ jobs:
           path: rust.txt
           retention-days: 14
 
-  dashboard:
+  # Every scenario against a debug server, with the coverage floors.
+  scenarios:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-      - name: Check JavaScript syntax
-        run: |
-          for script in src/*.js src/ui/*.js tests/*.js tests/*.mjs; do
-            node --check "$script"
-          done
-      - name: Test light theme
-        run: node tests/dashboard.mjs google-chrome
-      - name: Test dark theme
-        run: TEST_DARK=1 node tests/dashboard.mjs google-chrome
+      - name: Run the end-to-end scenarios
+        run: docker compose -f tests/compose.yml run --rm --build e2e
+      - name: Run the dashboard scenarios in Firefox
+        if: github.ref == 'refs/heads/main'
+        run: docker compose -f tests/compose.yml run --rm --build e2e-firefox
 
+  # Publishes only when the jobs above pass.
   container:
-    needs: [rust, dashboard]
+    needs: [fast, scenarios]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -75,6 +59,9 @@ jobs:
       - name: Build and test the checked-out revision
         id: deployment
         run: node tests/deployment.mjs
+      # Reuses the layers built above, so this is the same server and Chromium.
+      - name: Run the end-to-end scenarios against the image
+        run: docker compose -f tests/compose.yml run --rm --build e2e-image
       - uses: actions/upload-artifact@v6
         with:
           name: tested-image-inventory

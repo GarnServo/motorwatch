@@ -14,3 +14,8 @@
 
 !src/ui/
 !src/ui/*.js
+
+# For the test containers.
+!tests/
+!tests/package.json
+!tests/package-lock.json

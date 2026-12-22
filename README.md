@@ -251,11 +251,9 @@ The smoke test prints `Browser to SQLite passed` on success. To deploy local cha
 
 For native development, install stable Rust, a C compiler, Chrome or Chromium, and a matching ChromeDriver on your path. Run `cargo test --locked` and `cargo run --release --locked`. Native runs use the host timezone and default to `data/` and `.motorwatch/`. Set `DATA_DIR` and `KEY_DIR` to separate development directories if you also use Docker.
 
-### MCP smoke test
+### MCP benchmark
 
-Run `docker build --target build -t motorwatch-mcp-check .` followed by `node tests/mcp.mjs`. The test starts and stops an isolated container with a dummy Discord destination and an ephemeral localhost port.
-
-To compare release builds, tag the original build-stage image as `motorwatch-mcp-baseline` and the candidate as `motorwatch-mcp-check`. Run `node tests/mcp-bench.mjs` with Node 24. The script compares HTTP results, median and p95 timings on 100,000 synthetic listings and checks pagination, projections, summaries and details.
+To compare release builds, build each version with `docker build --target build`. Tag the original as `motorwatch-mcp-baseline` and the candidate as `motorwatch-mcp-check`. Run `node tests/mcp-bench.mjs` with Node 24. The script compares HTTP results, median and p95 timings on 100,000 synthetic listings and checks pagination, projections, summaries and details.
 
 The local Docker run below compared the original MCP commit `24a92a3` with the updated release binary. Each row used five warm-ups and 41 measured HTTP calls per binary in alternating order. Timings include JSON parsing and loopback networking.
 
@@ -270,9 +268,9 @@ The index raised enable time from 8 to 129 ms on this fixture. The release binar
 
 ### Tests and releases
 
-Run `node tests/deployment.mjs` with Docker Compose and Node.js 24 to check both Compose files and test a local image. The [contributor guide](CONTRIBUTING.md) covers Rust tests, dashboard fixtures and release verification.
+Run `node tests/deployment.mjs` with Docker Compose and Node.js 24 to check both Compose files and test a local image. The [contributor guide](CONTRIBUTING.md) covers the fast checks, end-to-end scenarios and release verification.
 
-GitHub Actions builds the image after the Rust and dashboard checks pass. On pushes to `main`, it publishes the same image that passed the container tests to Docker Hub under the full commit SHA and `latest`.
+GitHub Actions builds the image after the fast checks pass, then runs the end-to-end scenarios against it. On pushes to `main`, it publishes the same image that passed the container tests to Docker Hub under the full commit SHA and `latest`.
 
 ## Contributing
 

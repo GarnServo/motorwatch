@@ -1,0 +1,84 @@
+# The only requirement is Docker. Run from the repository root.
+#   docker compose -f tests/compose.yml run --rm --build fast
+#   docker compose -f tests/compose.yml run --rm --build e2e
+# Never mount the repository root here. It holds the live database in ./data.
+name: motorwatch-tests
+
+x-offline: &offline
+  network_mode: none
+  init: true
+  # Docker Desktop shares its memory with every other container. Without these
+  # limits a test run can starve them all. No swap, so that it fails quickly.
+  mem_limit: 2g
+  memswap_limit: 2g
+  cpus: 6
+  pids_limit: 2000
+
+services:
+  fast:
+    <<: *offline
+    build:
+      context: ..
+      dockerfile: tests/Dockerfile
+      target: tools
+    command: [node, tests/fast.mjs]
+    volumes:
+      - ../src:/work/src:ro
+      - ../tests:/work/tests:ro
+      - ../Cargo.toml:/work/Cargo.toml:ro
+      - ../Cargo.lock:/work/Cargo.lock:ro
+      - target:/target
+
+  # A debug build inside the shipped runtime image, for quick local runs.
+  e2e: &e2e
+    <<: *offline
+    build:
+      context: ..
+      dockerfile: tests/Dockerfile
+      target: e2e
+      additional_contexts:
+        runtime: service:runtime
+    shm_size: 256mb
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: [node, /work/tests/e2e.mjs]
+    volumes:
+      - ../src:/work/src:ro
+      - ../tests:/work/tests:ro
+
+  # The same tests against the exact image that users receive.
+  e2e-image:
+    <<: *e2e
+    build:
+      context: ..
+      dockerfile: tests/Dockerfile
+      target: e2e-image
+      additional_contexts:
+        shipped: service:shipped
+
+  # The dashboard scenarios in Firefox.
+  e2e-firefox:
+    <<: *e2e
+    build:
+      context: ..
+      dockerfile: tests/Dockerfile
+      target: e2e-firefox
+      additional_contexts:
+        runtime: service:runtime
+
+  # Reads the real Trade Me. Never run this in CI.
+  live:
+    <<: *e2e
+    network_mode: bridge
+    entrypoint: [node, --test, /work/tests/live.mjs]
+
+  # Build inputs only.
+  runtime:
+    profiles: [build]
+    build: {context: .., target: runtime}
+  shipped:
+    profiles: [build]
+    build: {context: ..}
+
+volumes:
+  target:
