@@ -65,26 +65,19 @@ export function installNavigation({render,openVehicle,unsaved}){
    if(!id&&dialog.open&&(!samePage||dialog.classList.contains('wide-view')))dialog.close()
    if(!samePage){
     if(to.pathname==='/')readAddress(to.search)
-    const show=()=>arrive(to.pathname===from.pathname,visit)
-    // A section of the same page changes at once.
-    if(to.pathname!==from.pathname&&document.startViewTransition&&!document.hidden&&matchMedia('(prefers-reduced-motion:no-preference)').matches){
-     const transition=document.startViewTransition(show)
-     // Another visit can replace this one before it has been drawn.
-     transition.ready.catch(()=>{})
-     await transition.updateCallbackDone
-    }else await show()
+    arrive(to.pathname===from.pathname,visit)
    }
    if(id)openVehicle(id)
   }})
  })
- async function arrive(sameView,visit){
+ function arrive(sameView,visit){
   const pressed=sameView&&document.activeElement.closest?.('a[href]')?.getAttribute('href')
   const ready=render()
   if(!pressed||visit)$('h1').focus({preventScroll:true})
   if(!sameView)window.scrollTo(0,0)
   if(!visit||appState.view!=='listings')return
   const pending=listingState.request
-  // Do not hold the transition while rows load.
+  // The page is usable while its rows load.
   Promise.resolve(ready).then(()=>{
    if(appState.view!=='listings'||listingState.request!==pending||document.activeElement!==$('h1'))return
    if($('#summary'))$('#summary').scrollLeft=visit.summary||0

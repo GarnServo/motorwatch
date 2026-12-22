@@ -1,5 +1,5 @@
 import { appState } from './state.js'
-import { $, btn, content, empty, esc, num } from './view.js'
+import { $, btn, content, empty, esc, num, held } from './view.js'
 import { api } from './api.js'
 
 let older=[]
@@ -97,6 +97,7 @@ export function activity(){
   ||'<div class="panel">'+empty('<h2>Nothing has run yet</h2><p>Checks and notifications appear here.</p>')+'</div>')+
  (runs.length&&runs.at(-1).id>1?'<div class="bar">'+btn('earlier','Show earlier')+'</div>':'')
  if(content.activityMarkup===markup&&$('.run,.quiet'))return
+ if(held()&&$('.run,.quiet')){held().then(()=>{if(appState.view==='activity')activity()});return}
  content.innerHTML=content.activityMarkup=markup
 }
 export async function showEarlier(){

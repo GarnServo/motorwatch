@@ -1,5 +1,5 @@
 import { alertState, appState, listingState } from './state.js'
-import { $, ago, btn, clock, content, empty, error, esc, field, icon, modelLabel, money, num, submit } from './view.js'
+import { $, ago, btn, clock, content, empty, error, esc, field, held, icon, modelLabel, money, num, submit } from './view.js'
 import { channelNames } from './alerts.js'
 import { describe, loadOptions, readAttributes, vehicleFields } from './filters.js'
 import { regions } from './places.js'
@@ -91,6 +91,7 @@ export function watchList(){
   :'<div class="panel">'+empty('<h2>Nothing to watch yet</h2><p>Pick a make and model. Motorwatch checks Trade Me for you and tells you when a good one turns up.</p><a class="btn primary" href="/watches/new">Create your first watch</a>')+'</div>'
  // An unchanged list keeps its focus and hover state.
  if(content.watchMarkup===markup&&$('.watches'))return
+ if(held()&&$('.watches')){held().then(()=>{if(appState.view==='watches')watchList()});return}
  const action=content.contains(document.activeElement)&&document.activeElement.dataset.act
  content.innerHTML=content.watchMarkup=markup
  if(action)content.querySelector('[data-act="'+CSS.escape(action)+'"]')?.focus({preventScroll:true})

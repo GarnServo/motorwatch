@@ -832,20 +832,19 @@ fn pages_have_real_addresses() {
 // The heading is already right when the page appears, before any data arrives.
 fn shell(html: &str, url: &str) -> String {
     let path = url.split('?').next().unwrap_or("");
-    let (eyebrow, title) = match path.strip_prefix("/watches/") {
-        Some("new") => ("Watches", "New watch".into()),
-        Some(id) => ("Watches", watch::title(id).unwrap_or("Watch".into())),
+    let title = match path.strip_prefix("/watches/") {
+        Some("new") => "New watch".into(),
+        Some(id) => watch::title(id).unwrap_or("Watch".into()),
         None => match path {
-            "/watches" => ("Motorwatch", "Watches".into()),
-            "/activity" => ("Motorwatch", "Activity".into()),
-            "/settings" => ("Motorwatch", "Settings".into()),
-            _ => ("Trade Me Motors", "Vehicles".to_owned()),
+            "/watches" => "Watches".into(),
+            "/activity" => "Activity".into(),
+            "/settings" => "Settings".into(),
+            _ => "Vehicles".to_owned(),
         },
     };
     let title = title.replace('&', "&amp;").replace('<', "&lt;");
     let html = html
         .replace("<title>", &format!("<title>{title} · "))
-        .replace(">Trade Me Motors<", &format!(">{eyebrow}<"))
         .replace(">Vehicles</h1>", &format!(">{title}</h1>"));
     if path == "/" {
         html
