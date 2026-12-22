@@ -1,5 +1,6 @@
 mod history;
 use super::*;
+pub use history::earlier;
 use std::collections::HashMap;
 use std::process::{Child, Command};
 const DRIVER: &str = "http://127.0.0.1:9515/session";
@@ -823,7 +824,7 @@ fn finish(
     Ok(closed)
 }
 
-fn publish(tx: rusqlite::Transaction) -> Result<()> {
+pub fn publish(tx: rusqlite::Transaction) -> Result<()> {
     let revision = inventory(&tx)?;
     tx.commit()?;
     INVENTORY.store(revision, Ordering::Release);
@@ -1374,19 +1375,7 @@ pub fn found(c: &Connection, f: &Filter) -> Result<Option<std::collections::Hash
     if !only_there {
         return Ok(None);
     }
-    let mut ids = std::collections::HashSet::new();
-    if c.table_exists(None, "search_memberships")? {
-        let mut st = c.prepare_cached(
-            "SELECT m.listing_id FROM search_definitions d
-             JOIN search_memberships m ON m.search_id=d.id WHERE d.url=?",
-        )?;
-        for model in f.models()? {
-            for id in st.query_map([search(f, model, 1)?], |r| r.get(0))? {
-                ids.insert(id?);
-            }
-        }
-    }
-    Ok(Some(ids))
+    history::members(c, f).map(Some)
 }
 
 fn matched_count(

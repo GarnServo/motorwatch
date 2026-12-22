@@ -27,13 +27,14 @@ function vehicleName({make,model}){
  return [titled(make?.replaceAll('-',' ').replace(/^cf moto$/,'cfmoto'),first),...rest.map(m=>titled(m))].filter(Boolean).join(', ')
 }
 const time12=w=>new Date(2000,0,1,w.hour??18,w.minute??0).toLocaleTimeString('en-NZ',{hour:'numeric',minute:'2-digit'})
+const priceRange=({min_price:lo,max_price:hi})=>lo&&hi?money(lo)+' to '+money(hi):lo?'from '+money(lo):hi?'up to '+money(hi):''
 function vehicleSummary({filter:f={},alert:a={}}){
  const between=(lo,hi,unit)=>lo&&hi?num(lo)+' to '+num(hi)+unit:lo?'from '+num(lo)+unit:hi?'up to '+num(hi)+unit:''
  const year=f.year_min&&f.year_max?f.year_min+' to '+f.year_max:f.year_min?f.year_min+' or newer':f.year_max?f.year_max+' or older':''
  return [f.vehicle_type==='motorcycle'?'Motorcycles':'Cars',styles[f.category]||f.category,vehicleName(f),
   f.options?.keywords&&'“'+f.options.keywords+'”',year,between(f.options?.odometer_min,f.max_kms,' km'),
   between(f.engine_size_min,f.engine_size_max,' cc'),f.lams_approved&&'LAMS approved',region(f.region_id)?.[1],
-  a.min_price&&a.max_price?money(a.min_price)+' to '+money(a.max_price):a.min_price?'from '+money(a.min_price):a.max_price?'up to '+money(a.max_price):'',
+  priceRange(f)||(a.mode&&a.mode!=='off'?priceRange(a):''),
   describe(f.attributes)].filter(Boolean).join(' · ')
 }
 function alertSummary({alert:a={}}){
@@ -220,6 +221,8 @@ function mount(open=false){
  ${bike?dropdown('Style','category',f.category,styles,'Any style'):''}
  ${example('Earliest year','year_min',f.year_min,1999)}${example('Latest year','year_max',f.year_max,2026)}
  ${example('Maximum km','max_kms',f.max_kms,80000)}${locationSelect('Region','region_id',f.region_id,regions,'All of New Zealand')}
+ ${example('Minimum price','search_min_price',f.min_price,500)}${example('Maximum price','search_max_price',f.max_price,20000)}
+ <small class="wide" id="price-note">Vehicles outside this price range are not collected. Deals are then judged against those vehicles alone. To keep the whole market for comparison, leave this empty and set a price under “When should we tell you?”.</small>
  </div>
  <details class="preferences more" ${open?'open':''}><summary><span>More filters</span></summary><div class="grid">${moreFilters(f,bike)}</div></details>
  <div class="line try"><button type="button" id="try">See what this finds</button><div id="found" role="status"></div></div>
@@ -228,8 +231,8 @@ function mount(open=false){
  <section class="panel block"><h2>When should we tell you?</h2>
  <div class="choices" role="radiogroup" aria-label="When to tell you">
  ${choice('deals','When one is a good deal','Priced below similar vehicles')}${choice('all','For every new listing','No price comparison')}${choice('off','Never','Just collect vehicles and prices')}</div>
- <div class="grid">${example('Minimum price','min_price',a.min_price,500)}${example('Maximum price','max_price',a.max_price,20000)}
- <small class="wide">Vehicles above your maximum still count towards the going rate, so deals are judged against the whole market.</small></div>
+ <fieldset class="alert-price grid">${example('Only tell me from','min_price',a.min_price,500)}${example('Only tell me up to','max_price',a.max_price,20000)}
+ <small class="wide">Vehicles outside this range are still collected, so deals are judged against the whole market.</small></fieldset>
  <fieldset class="tuning"><details class="preferences"><summary>How deals are judged</summary><div class="grid">
  ${example('Minimum discount %','min_discount',a.min_discount,10,'number','max="100" step="0.1"')}${field('Year difference ±','year_window',a.year_window??2)}
  ${example('Odometer difference ± km','km_window',a.km_window,10000)}${field('Similar vehicles needed','min_comps',a.min_comps??2,'number','min="2"')}</div></details></fieldset>
@@ -293,6 +296,10 @@ function refreshForm(form){
  const mode=form.elements.mode.value,interval=+form.elements.interval.value
  form.querySelector('.tuning').disabled=mode!=='deals'
  form.querySelector('.window').disabled=mode==='off'
+ // One price range is enough, so a limit on the search replaces this one.
+ const limited=!!(form.elements.search_min_price.value||form.elements.search_max_price.value)
+ $('#price-note').hidden=!limited
+ form.querySelector('.alert-price').disabled=limited||mode==='off'
  $('#where').hidden=mode==='off'
  $('#time').hidden=interval!==1440
  const [hour,minute]=(form.elements.time.value||'18:00').split(':').map(Number)
@@ -351,12 +358,16 @@ function read(form){
   model:bike?text('model')||undefined:models.length>1?models:models[0],
   classifieds:text('classifieds')===''?undefined:text('classifieds')==='true',options}
  for(const key of ['year_min','year_max','max_kms','region_id','district_id','engine_size_min','engine_size_max'])filter[key]=number(key)
+ for(const key of ['min_price','max_price'])filter[key]=number('search_'+key)
  if(bike){
   filter.category=text('category')||undefined
   filter.lams_approved=text('lams_approved')==='true'||undefined
   if(before.attributes)filter.attributes=before.attributes
  }else filter.attributes=readAttributes(fd)
- const mode=fd.get('mode'),alert={...draft.alert,mode,min_price:number('min_price'),max_price:number('max_price'),channels:fd.getAll('channels')}
+ const mode=fd.get('mode'),alert={...draft.alert,mode,channels:fd.getAll('channels')}
+ // The two price ranges exclude each other.
+ if(filter.min_price!=null||filter.max_price!=null)alert.min_price=alert.max_price=undefined
+ else if(mode!=='off')for(const key of ['min_price','max_price'])alert[key]=number(key)
  // Settings that are switched off keep their values for later.
  if(mode==='deals')for(const key of ['min_discount','year_window','km_window','min_comps'])alert[key]=number(key)
  if(mode!=='off')alert.days_back=number('days_back')
@@ -424,20 +435,23 @@ async function save(form){
 
 let changed=()=>{}
 export function onWatchChange(fn){changed=fn}
-async function replace(w,value){
- appState.config=await api('settings',{key:'watch',previous:w,value})
+async function replace(w,value,vehicles){
+ appState.config=await api('settings',{key:'watch',previous:w,value,vehicles})
  changed({})
 }
 export function pause(id){
  const w=appState.config.watches.find(w=>w.id===id)
  return replace(w,{...w,paused:!w.paused})
 }
-export function removeWatch(){
- const w=original
- openSheet('Delete '+w.name+'?','<p>It stops checking and alerting. Vehicles it already found are kept.</p>',btn('close','Cancel')+'<button class="danger">Delete watch</button>',async()=>{
+export async function removeWatch(){
+ const w=original,{only}=await api('watch-vehicles',{watch:w.id})
+ if(original!==w||!$('#watch-form'))return
+ const vehicles=num(only)+(only===1?' vehicle':' vehicles')
+ openSheet('Delete '+w.name+'?',only?`<p>Only this watch found ${vehicles}. Keep or delete them. Vehicles that another watch also found always stay.</p>`:'<p>It stops checking and telling you about vehicles.</p>',
+  (only?`<button class="danger" name="vehicles" value="1">Delete watch and ${vehicles}</button>`:'')+btn('close','Cancel')+`<button class="${only?'':'danger'}">Delete watch</button>`,async fd=>{
+  await replace(w,null,fd.has('vehicles'))
   dirty=false
   mounted=null
-  await replace(w,null)
   navigation.navigate('/watches')
- })
+ },'compact')
 }

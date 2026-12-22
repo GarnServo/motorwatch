@@ -7,16 +7,21 @@ export function listen(receive,lost){
  const channel=new BroadcastChannel('motorwatch')
  channel.onmessage=({data})=>data.lost?lost():receive(data.state,false)
  navigator.locks.request('motorwatch-events',()=>new Promise(()=>{
-  const source=new EventSource('/api/events')
-  source.onmessage=e=>{
-   const state=JSON.parse(e.data)
-   channel.postMessage({state})
-   receive(state,true)
+  function open(){
+   const source=new EventSource('/api/events')
+   source.onmessage=e=>{
+    const state=JSON.parse(e.data)
+    channel.postMessage({state})
+    receive(state,true)
+   }
+   source.onerror=()=>{
+    channel.postMessage({lost:true})
+    lost()
+    // The browser reconnects by itself, except after a refusal.
+    if(source.readyState===2)setTimeout(open,3000)
+   }
   }
-  source.onerror=()=>{
-   channel.postMessage({lost:true})
-   lost()
-  }
+  open()
  }))
 }
 

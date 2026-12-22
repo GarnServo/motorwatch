@@ -67,7 +67,8 @@ pub struct Rule {
 }
 
 impl Watch {
-    // No price limits here. Prices above the limit still count towards medians.
+    // A price limit on the alert is not part of the search, so dearer vehicles
+    // still count towards medians. A limit on the search keeps them out.
     pub fn search(&self) -> Filter {
         Filter {
             id: self.id.clone(),
@@ -79,8 +80,8 @@ impl Watch {
         let a = &self.alert;
         (a.mode != Mode::Off).then(|| Rule {
             filter: Filter {
-                min_price: a.min_price,
-                max_price: a.max_price,
+                min_price: a.min_price.or(self.filter.min_price),
+                max_price: a.max_price.or(self.filter.max_price),
                 days_back: a.days_back,
                 year_window: a.year_window,
                 km_window: a.km_window,
@@ -96,8 +97,8 @@ impl Watch {
     // The stored vehicles this watch is about, for the MCP tools.
     pub fn query(&self) -> V {
         json!(Filter {
-            min_price: self.alert.min_price,
-            max_price: self.alert.max_price,
+            min_price: self.alert.min_price.or(self.filter.min_price),
+            max_price: self.alert.max_price.or(self.filter.max_price),
             ..self.search()
         })
     }
@@ -119,9 +120,11 @@ impl Watch {
             "Use at most 80 characters for a name"
         );
         let f = &self.filter;
+        let a = &self.alert;
+        let priced = |low: Option<i64>, high: Option<i64>| low.is_some() || high.is_some();
         ensure!(
-            f.min_price.is_none() && f.max_price.is_none(),
-            "Set price limits on the alert, so that medians keep the whole market"
+            !(priced(f.min_price, f.max_price) && priced(a.min_price, a.max_price)),
+            "Set price limits on the search or on the alert, not on both"
         );
         ensure!(
             f.motorcycle()
@@ -133,9 +136,10 @@ impl Watch {
         for model in f.models()? {
             scrape::search(f, model, 1)?;
         }
-        let a = &self.alert;
         ensure!(
-            !matches!((a.min_price, a.max_price), (Some(a), Some(b)) if a > b),
+            [(a.min_price, a.max_price), (f.min_price, f.max_price)]
+                .iter()
+                .all(|limits| !matches!(limits, (Some(a), Some(b)) if a > b)),
             "Minimum price exceeds maximum"
         );
         ensure!(
@@ -281,6 +285,80 @@ pub fn save(previous: &V, value: Option<Watch>) -> Result<()> {
     edit(&mut next, previous, value)?;
     write(&next)
 }
+
+// The vehicles that this watch found and no other watch did.
+pub fn only_found(c: &Connection, id: &str) -> Result<Vec<String>> {
+    let ids: Vec<_> = book()?.watches.into_iter().map(|w| w.id).collect();
+    let mut st = c.prepare(
+        "SELECT v.listing_id FROM watch_vehicles v JOIN listings USING(listing_id)
+         WHERE v.watch=?1 AND NOT EXISTS(SELECT 1 FROM watch_vehicles o
+         WHERE o.listing_id=v.listing_id AND o.watch<>?1
+         AND o.watch IN (SELECT value FROM json_each(?2)))",
+    )?;
+    Ok(st
+        .query_map(params![id, json!(ids).to_string()], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+// Receipts of sent messages stay, so nothing is announced twice.
+pub fn remove_with_vehicles(previous: &V) -> Result<()> {
+    // A running check could put the vehicles straight back.
+    let _slot = BrowserSlot::claim().context("Wait for the current check to finish")?;
+    let id = previous["id"].as_str().context("Unknown watch")?;
+    let mut c = db()?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let vehicles = only_found(&tx, id)?;
+    for table in [
+        "listings",
+        "awaiting_match",
+        "watch_vehicles",
+        "search_memberships",
+        "closure_checks",
+    ] {
+        // Only the first check creates the last two.
+        if tx.table_exists(None, table)? {
+            let mut st = tx.prepare(&format!("DELETE FROM {table} WHERE listing_id=?"))?;
+            for vehicle in &vehicles {
+                st.execute([vehicle])?;
+            }
+        }
+    }
+    let mut unlink = tx.prepare("UPDATE listings SET relisted_as=NULL WHERE relisted_as=?")?;
+    for vehicle in &vehicles {
+        unlink.execute([vehicle])?;
+    }
+    drop(unlink);
+    save(previous, None)?;
+    scrape::publish(tx)
+}
+
+// Forget what deleted watches found. The first start with this record also
+// fills it for vehicles that are already stored.
+pub fn adopt(c: &Connection) -> Result<()> {
+    // Damaged settings are reported on the page and must not stop the start.
+    let Ok(book) = book() else {
+        return Ok(());
+    };
+    let tx = c.unchecked_transaction()?;
+    let ids: Vec<_> = book.watches.iter().map(|w| &w.id).collect();
+    tx.execute(
+        "DELETE FROM watch_vehicles WHERE watch NOT IN (SELECT value FROM json_each(?))",
+        [json!(ids).to_string()],
+    )?;
+    if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < 2 {
+        let mut add = tx.prepare("INSERT OR IGNORE INTO watch_vehicles VALUES(?,?)")?;
+        for w in &book.watches {
+            for vehicle in scrape::earlier(&tx, &w.search())? {
+                add.execute([&w.id, &vehicle])?;
+            }
+        }
+        drop(add);
+        tx.pragma_update(None, "user_version", 2)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn set_pages(previous: &V, pages: u64) -> Result<()> {
     let mut next = document()?;
     ensure!(
@@ -300,13 +378,40 @@ pub fn named(name: &str) -> Result<Watch> {
         .context("Unknown watch")
 }
 
+// The name of the watch at an address, where its id is percent-encoded.
+pub fn title(address: &str) -> Option<String> {
+    let encoded = |id: &str| {
+        id.bytes()
+            .map(|b| match b {
+                b if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) => {
+                    char::from(b).to_string()
+                }
+                b => format!("%{b:02X}"),
+            })
+            .collect::<String>()
+    };
+    let _guard = CONFIG.read().unwrap();
+    let watches = book().ok()?.watches;
+    let watch = watches.into_iter().find(|w| encoded(&w.id) == address)?;
+    Some(watch.name)
+}
+
 // The MCP tools use one flat list of arguments.
 fn apply(target: &mut V, args: &V) {
     for (key, value) in args.as_object().unwrap() {
         match key.as_str() {
             "run_now" | "name" => {}
             "interval" | "hour" | "minute" => target[key] = value.clone(),
-            "min_price" | "max_price" => target["alert"][key] = value.clone(),
+            // A watch that limits its search keeps its limits there.
+            "min_price" | "max_price" => {
+                let f = &target["filter"];
+                let part = if f["min_price"].is_null() && f["max_price"].is_null() {
+                    "alert"
+                } else {
+                    "filter"
+                };
+                target[part][key] = value.clone();
+            }
             "min_discount" => {
                 target["alert"][key] = value.clone();
                 if target["alert"]["mode"].as_str().unwrap_or("off") != "off" {
@@ -411,7 +516,11 @@ pub fn init(c: &Connection) -> Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS watch_checks(
         watch TEXT PRIMARY KEY, checked TEXT NOT NULL, vehicles INTEGER NOT NULL,
-        problem TEXT) WITHOUT ROWID;",
+        problem TEXT) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS watch_vehicles(
+        watch TEXT NOT NULL, listing_id TEXT NOT NULL,
+        PRIMARY KEY(watch,listing_id)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS watch_vehicles_listing ON watch_vehicles(listing_id);",
     )?;
     Ok(())
 }
@@ -722,7 +831,8 @@ fn edits_one_watch_and_refuses_a_stale_copy() -> Result<()> {
     for bad in [
         json!({"name":"x","interval":7}),
         json!({"name":"x","interval":60,"filter":{"model":"i8"}}),
-        json!({"name":"x","interval":60,"filter":{"max_price":5}}),
+        json!({"name":"x","interval":60,"filter":{"max_price":5},"alert":{"max_price":4}}),
+        json!({"name":"x","interval":60,"filter":{"min_price":5,"max_price":1}}),
         json!({"name":"x","interval":60,"alert":{"min_price":5,"max_price":1}}),
         json!({"name":"x","interval":60,"alert":{"channels":["fax"]}}),
     ] {
@@ -735,7 +845,7 @@ fn edits_one_watch_and_refuses_a_stale_copy() -> Result<()> {
 }
 
 #[test]
-fn price_limits_apply_to_the_alert_and_not_the_search() {
+fn price_limits_apply_to_the_alert_or_to_the_search() {
     let w: Watch = serde_json::from_value(json!({"id":"w1","name":"Cheap","interval":15,
         "filter":{"make":"mazda"},"alert":{"mode":"all","max_price":8000,"channels":["email"]}}))
     .unwrap();
@@ -744,6 +854,10 @@ fn price_limits_apply_to_the_alert_and_not_the_search() {
     assert_eq!(rule.filter.max_price, Some(8000));
     assert_eq!(rule.filter.key(), "w1");
     assert!(w.due(30) && !w.due(31) && w.sends());
+    let mut limited = w.clone();
+    (limited.filter.max_price, limited.alert.max_price) = (Some(9000), None);
+    assert_eq!(limited.search().max_price, Some(9000));
+    assert_eq!(limited.rule().unwrap().filter.max_price, Some(9000));
     let paused = Watch { paused: true, ..w };
     assert!(!paused.due(30));
 }
@@ -763,4 +877,10 @@ fn assistant_arguments_map_to_one_watch() {
     assert_eq!(w["alert"]["mode"], "deals");
     apply(&mut w, &json!({"channel":null}));
     assert_eq!(w["alert"]["mode"], "off");
+    let mut w = json!({"filter":{"min_price":2},"alert":{}});
+    apply(&mut w, &json!({"max_price":5}));
+    assert_eq!(
+        w,
+        json!({"filter":{"min_price":2,"max_price":5},"alert":{}})
+    );
 }

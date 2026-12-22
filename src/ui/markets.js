@@ -253,10 +253,9 @@ function market(markets,order){
   const position=price=>max===min?50:100*(price-min)/(max-min)
   const dots=bins.map(bin=>'M'+(bin*100/1024)+' 5h0').join('')
   card.innerHTML=`
-   <div class="market-name"><h2><button type="button" data-act="model:${esc(key)}" title="Show only ${esc(label)}">${esc(label)}</button></h2><p>${kind?esc(kind)+' · ':''}${count} active${count===priced?'':' · '+priced+' priced'}</p></div>
-   <div class="median"><small>Median</small><strong>${money(median)}</strong></div>
-   <div class="range">${median?`<div class="scale"><span>${money(min)}</span><span>${money(max)}</span></div>
-   <div class="track" tabindex="0" role="slider" aria-label="${esc(label)} listings by price" aria-valuemin="1" aria-valuemax="${priced}" aria-valuenow="1" aria-description="Use arrow keys to browse, Enter to open a listing and Escape to dismiss."><svg aria-hidden="true" viewBox="0 0 100 10" preserveAspectRatio="none"><path d="${dots}" vector-effect="non-scaling-stroke"/></svg><i class="pin" style="left:${position(median)}%"></i></div>`:'<p>Needs two priced listings for a median.</p>'}</div>
+   <h2><button type="button" data-act="model:${esc(key)}" title="Show only ${esc(label)}">${esc(label)}</button></h2><strong>${money(median)}</strong>
+   <p>${kind?esc(kind)+' · ':''}${count} active${count===priced?'':' · '+priced+' priced'}</p><small>Median</small>
+   <div class="range">${median?`<small>${money(min)}</small><div class="track" tabindex="0" role="slider" aria-label="${esc(label)} listings by price" aria-valuemin="1" aria-valuemax="${priced}" aria-valuenow="1" aria-description="Use arrow keys to browse, Enter to open a listing and Escape to dismiss."><svg aria-hidden="true" viewBox="0 0 100 10" preserveAspectRatio="none"><path d="${dots}" vector-effect="non-scaling-stroke"/></svg><i class="pin" style="left:${position(median)}%"></i></div><small>${money(max)}</small>`:'<p>Needs two priced listings for a median.</p>'}</div>
   `
   if(median)marketPeek.bind(card.querySelector(".track"),bins)
   return card

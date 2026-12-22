@@ -46,7 +46,11 @@ pub(super) fn record(c: &Connection, sources: &[(Filter, HashSet<String>, String
     let mut define = c.prepare("INSERT OR IGNORE INTO search_definitions(url) VALUES(?)")?;
     let mut find = c.prepare("SELECT id FROM search_definitions WHERE url=?")?;
     let mut add = c.prepare("INSERT OR IGNORE INTO search_memberships VALUES(?,?)")?;
+    let mut own = c.prepare("INSERT OR IGNORE INTO watch_vehicles VALUES(?,?)")?;
     for (f, ids, model) in sources {
+        for id in ids {
+            own.execute([f.key(), id])?;
+        }
         if !filtered(f, model) || ids.is_empty() {
             continue;
         }
@@ -58,6 +62,42 @@ pub(super) fn record(c: &Connection, sources: &[(Filter, HashSet<String>, String
         }
     }
     Ok(())
+}
+
+// What the exact searches of this watch returned. Only filtered ones are noted.
+pub(super) fn members(c: &Connection, f: &Filter) -> Result<HashSet<String>> {
+    let mut ids = HashSet::new();
+    if c.table_exists(None, "search_memberships")? {
+        let mut st = c.prepare_cached(
+            "SELECT m.listing_id FROM search_definitions d
+             JOIN search_memberships m ON m.search_id=d.id WHERE d.url=?",
+        )?;
+        for model in f.models()? {
+            for id in st.query_map([search(f, model, 1)?], |r| r.get(0))? {
+                ids.insert(id?);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+// The vehicles this watch must have found before they were noted per watch.
+pub fn earlier(c: &Connection, f: &Filter) -> Result<HashSet<String>> {
+    if f.models()?.iter().any(|model| filtered(f, model)) {
+        return members(c, f);
+    }
+    let mut st = c.prepare(
+        "SELECT listing_id,canonical_make,canonical_model FROM listings
+         WHERE vehicle_type=? AND canonical_make IS NOT NULL AND canonical_model IS NOT NULL",
+    )?;
+    let mut rows = st.query([f.vehicle_type.as_str()])?;
+    let mut ids = HashSet::new();
+    while let Some(row) = rows.next()? {
+        if f.covers(row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_str()?) {
+            ids.insert(row.get(0)?);
+        }
+    }
+    Ok(ids)
 }
 
 // Keyed by listing ID. Keep the previous sighting for an optimistic check

@@ -60,6 +60,9 @@ enum Mutation {
         #[serde(default)]
         previous: V,
         value: Option<Box<watch::Watch>>,
+        // Delete the vehicles that only this watch found as well.
+        #[serde(default)]
+        vehicles: bool,
     },
 }
 
@@ -76,7 +79,14 @@ pub fn save(req: &mut tiny_http::Request) -> Result<Settings> {
             set_mcp(value)?;
         }
         Mutation::Pages { previous, value } => watch::set_pages(&previous, value)?,
-        Mutation::Watch { previous, value } => watch::save(&previous, value.map(|w| *w))?,
+        Mutation::Watch {
+            previous,
+            value: None,
+            vehicles: true,
+        } => watch::remove_with_vehicles(&previous)?,
+        Mutation::Watch {
+            previous, value, ..
+        } => watch::save(&previous, value.map(|w| *w))?,
     }
     load()
 }

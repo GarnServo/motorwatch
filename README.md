@@ -63,14 +63,14 @@ Open [Motorwatch at 127.0.0.1:5000](http://127.0.0.1:5000). The **Vehicles** pag
 
 ## Connect an AI client with MCP
 
-1. Open **Settings** and find **AI integration**. Turn on **Read only for all clients** if you only want to inspect the database or preview watches.
+1. Open **Settings** and find **AI assistants**. Turn on **Read only for all clients** if you only want to inspect the database or preview watches.
 2. For separate access per client, enter a client name and create a token. Each token defaults to read only. Clear that option to let the client change and run watches. Copy the token immediately. Motorwatch stores only its hash.
-3. Enable MCP and copy the server URL (usually `http://127.0.0.1:5000/mcp`). Add a **Streamable HTTP** server to your local AI client. Set `Authorization: Bearer <token>` when tokens are required. Motorwatch supports MCP versions `2025-06-18` and `2025-11-25`.
+3. Enable MCP. **Connect a client** then shows the setup for Claude Code, Codex, Cursor, VS Code, Gemini CLI and Claude Desktop. For any other client, add a **Streamable HTTP** server with the address `http://127.0.0.1:5000/mcp`. Set `Authorization: Bearer <token>` when tokens are required. Motorwatch supports MCP versions `2025-06-18` and `2025-11-25`.
 4. Ask the client to list your watches. Select **Refresh status** to see the last successful request since startup.
 
 **Keep Motorwatch on localhost.** MCP is off by default. Without a token requirement, any native local client can use the enabled tools. Creating the first token requires one for all clients. Revoking the last token leaves this requirement on. The global read-only setting overrides individual clients. Tokens protect only the MCP endpoint. The dashboard and its settings API still have no login. Browser-origin requests to MCP are rejected. Do not expose the service through a public proxy.
 
-For [Codex](https://developers.openai.com/codex/mcp/), add this entry to `config.toml`. Set `MOTORWATCH_TOKEN` in the client environment or omit the last line for anonymous local access.
+To configure [Codex](https://developers.openai.com/codex/mcp/) by hand, add this entry to `config.toml`. Set `MOTORWATCH_TOKEN` in the client environment or omit the last line for anonymous local access.
 
 ```toml
 [mcp_servers.motorwatch]
@@ -178,7 +178,11 @@ Turn on **Desktop notifications** in **Settings** to be told by the browser whil
 
 A watch checks Trade Me and then sends its matches. Docker uses Auckland time, and intervals start at midnight. Keep Motorwatch running for scheduled checks. **Only when I ask** turns off automatic checks. **Pause** stops checks and messages until you resume.
 
-To compare against a full market but hear about cheap cars quickly, use one watch with a price limit instead of two. The limit narrows what you are told about, not what is collected.
+A watch can limit prices in one of two places. **Only tell me up to** narrows what you are told about, and dearer vehicles still count in the comparison. **Maximum price** narrows the search itself. Dearer vehicles are then never collected, so deals are judged only against vehicles in that range. Use the first to compare against the full market.
+
+### Delete a watch
+
+**Delete watch** stops the checks and keeps every vehicle. **Delete watch and its vehicles** also removes the vehicles that no other watch found, including any you saved. You cannot undo this. A receipt of what was sent stays, so a vehicle that is found again at the same price is not announced twice.
 
 ### Upgrading from searches, alert rules and schedules
 

@@ -4,8 +4,8 @@ import { api } from './api.js'
 
 function status(){
  appState.busy=appState.runs.some(r=>r.result==='running')
- $('#health').className=''
- $('#health').textContent=appState.busy?'Job running':'Server online'
+ $('#health').className=appState.online?'':'off'
+ $('#health').textContent=!appState.online?'Disconnected':appState.busy?'Job running':'Server online'
  const active=appState.config.watches.filter(w=>w.interval&&!w.paused).length
  $('#next').textContent=active?active+(active===1?' watch':' watches')+' on schedule':'Nothing scheduled'
  document.querySelectorAll('[data-act="scraper"],[data-act^="check:"],[data-act="mailer"],[data-act^="test:"]').forEach(b=>b.disabled=appState.busy)

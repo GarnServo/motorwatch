@@ -5,14 +5,15 @@ import { api } from './api.js'
 import { ruleEvidence } from './alerts.js'
 
 let disposeGallery,detailRequest
-function openSheet(title,body,actions='',submit){
+// `look` is 'compact' for a short question.
+function openSheet(title,body,actions='',submit,look=''){
  detailRequest?.abort()
  detailRequest=null
  disposeGallery?.()
  disposeGallery=null
  marketPeek.hide()
  const sheet=$('#sheet')
- dialog.classList.remove('wide-view')
+ dialog.className=look
  const reuse=title==='Listing filters'&&sheet.filterBody===body
  sheet.filterBody=title==='Listing filters'?body:null
  if(reuse){
@@ -26,11 +27,11 @@ function openSheet(title,body,actions='',submit){
  if(!submit||formBusy)return
  const form=e.currentTarget
  formBusy=true
- try{await submit(new FormData(form));if(form.isConnected)dialog.close()}catch(err){error(err);form.querySelector('.error')?.scrollIntoView({block:'nearest'})}finally{formBusy=false}
+ try{await submit(new FormData(form,e.submitter));if(form.isConnected)dialog.close()}catch(err){error(err);form.querySelector('.error')?.scrollIntoView({block:'nearest'})}finally{formBusy=false}
  }
  const initial=[...dialog.querySelectorAll('form .block :is(input:not([type=hidden]),select,textarea):enabled')]
   .find(field=>!field.hidden&&!field.closest('details:not([open]),[hidden]'))||
-  (submit?$('#sheet .icon'):$('#dialog-title'))
+  (look?$('#sheet .bar button'):submit?$('#sheet .icon'):$('#dialog-title'))
  initial.autofocus=true
  if(!dialog.open){
   const trigger=document.activeElement

@@ -1,4 +1,4 @@
-import { $, btn, comparison, content, error, esc, icon, mark, modelLabel, money, num, placeBefore, setText, persist, photo, submit, timestamp } from './view.js'
+import { $, btn, comparison, content, error, esc, icon, mark, modelLabel, money, num, placeBefore, setText, persist, photo, recent, submit, timestamp } from './view.js'
 import { describe, loadOptions, readAttributes, specText, vehicleFields } from './filters.js'
 import { address, alertState, appState, listingState, pageSizes, saved, browseQuery, cancelBrowse, changeQuery } from './state.js'
 import { applyBadges, review, reviewPager, syncAlertCount } from './alerts.js'
@@ -8,7 +8,7 @@ import { openSheet } from './dialogs.js'
 
 function listingSubtitle(last){
  if(!last)return 'Trade Me Motors · Prices in NZD'
- return (last.result.startsWith('Error')?'Last check failed · ':last.result.startsWith('Incomplete')?'Last check incomplete · ':last.result==='running'?'Checking now · started ':'Last checked · ')+timestamp(last.started,true)
+ return (last.result.startsWith('Error')?'Last check failed · ':last.result.startsWith('Incomplete')?'Last check incomplete · ':last.result==='running'?'Checking now · started ':'Last checked · ')+recent(last.started)
 }
 
 const vehicleTypes={'':'All vehicles',car:'Cars',motorcycle:'Motorcycles'}
@@ -65,15 +65,16 @@ function list(){
  if(!$('#results')){
   const keys=[['delta','vs median'],['year','Year'],['price','Price'],['kilometres','Odometer'],['date_scraped','First seen']]
   content.innerHTML=`<div class="view-bar"><div class="tabs" role="group" aria-label="Show">${Object.entries(sections).map(([key,label])=>`<a data-section="${key}">${label}</a>`).join('')}</div>
-  <div class="vehicle-types" role="group" aria-label="Vehicle type">${Object.entries(vehicleTypes).map(([key,label])=>`<button type="button" data-type="${key}">${label}<span></span></button>`).join('')}</div></div>
-  <div id="deals" class="list-panel" hidden></div>
-  <div id="summary" role="region" aria-label="Market prices by model"></div><div class="list-panel" id="listing-panel">
+  <div class="vehicle-types" role="group" aria-label="Vehicle type">${Object.entries(vehicleTypes).map(([key,label])=>`<button type="button" data-type="${key}">${label}<span></span></button>`).join('')}</div>
   <div class="listing-tools">
   <select id="statusFilter" aria-label="Listing status"></select>
   <label class="search">${icon('searches')}<input type="search" aria-label="Search vehicles" placeholder="Search vehicles" value="${esc(listingState.q)}"></label>
   ${btn('filter','Filters','settings')}
   <label class="mobile-sort">Sort<select id="sort" aria-label="Sort listings">${keys.flatMap(([k,v])=>[1,-1].map(d=>`<option value="${k}:${d}">${v} ${d===1?'↑':'↓'}</option>`)).join('')}</select></label>
-  </div><div id="chips"></div><div id="results"></div></div>`
+  </div></div><div id="chips"></div>
+  <div id="deals" class="list-panel" hidden></div>
+  <div id="summary" role="region" aria-label="Market prices by model"></div>
+  <div class="list-panel" id="listing-panel"><div id="results"></div></div>`
   $('.vehicle-types').onclick=e=>{
    const button=e.target.closest('[data-type]')
    if(!button||button.getAttribute('aria-pressed')==='true')return
@@ -101,7 +102,8 @@ function list(){
  }
  syncAlertCount()
  $('#deals').hidden=section!=='deals'
- $('.vehicle-types').hidden=$('#summary').hidden=$('#listing-panel').hidden=section==='deals'
+ for(const part of ['.vehicle-types','.listing-tools','#chips','#summary','#listing-panel'])$(part).hidden=section==='deals'
+ content.toggleAttribute('data-model',!!listingState.selectedModel)
  if(section==='deals')return dealList()
  const n=chips()
  setText($('.listing-tools [data-act="filter"]').lastChild,n?'Filters · '+n:'Filters')
@@ -133,7 +135,7 @@ function row(c,first){
   :[c.transmission,c.fuel,c.engine]).filter(Boolean).join(' · ')
  return `<tr role="row" data-id="${id}">
  <td role="cell" class="name"><div class="vehicle"><div class="picture">${photo(c,false,first)||'<span>No photo</span>'}</div>
- <div><button class="title" type="button" data-act="car:${id}" aria-label="View ${esc(c.title)}, listing ${id}">${esc(c.title||'Untitled listing')}</button>
+ <div><a class="title" href="/?vehicle=${id}" data-act="car:${id}" aria-label="View ${esc(c.title)}, listing ${id}">${esc(c.title||'Untitled listing')}</a>
  <small>${esc(specs||'#'+c.listing_id)}</small>${Number.isFinite(c.delta)&&c.priced?`<small>${num(c.priced)} priced in this model</small>`:''}</div></div></td>
  <td role="cell" class="cost"><b>${c.price?money(c.price):'—'}</b>${comparison(c)}</td>
  <td role="cell" class="distance"><span class="mobile" aria-hidden="true">Odometer</span>${c.kilometres==null?'—':num(c.kilometres)+' km'}</td>

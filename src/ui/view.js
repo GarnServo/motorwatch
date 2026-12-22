@@ -31,6 +31,12 @@ function date(v,time=false,markup=false){
  return markup?`<time datetime="${value.toISOString()}">${esc(label)}</time>`:label
 }
 const timestamp=(value,time)=>date(value,time,true)
+const shortNZ=new Intl.DateTimeFormat('en-NZ',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})
+// A recent time without its year.
+function recent(value){
+ const at=new Date(value)
+ return at.getFullYear()===new Date().getFullYear()?`<time datetime="${at.toISOString()}">${shortNZ.format(at)}</time>`:timestamp(value,true)
+}
 const paths={
  ai:'M4 7h6v10H4zM10 10h5m-5 4h5m0-9v14m0-7h6',
  listings:'M3 6h18M3 12h18M3 18h18',watches:'M2 12q10-14 20 0-10 14-20 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
@@ -119,4 +125,4 @@ function historyLinks(c){
  return '<div class="history"><h3>Likely relistings</h3><p>Matched by photo or similar mileage and price. Identity is estimated.</p>'+related.map(r=>btn('car:'+esc(r.listing_id),esc('#'+r.listing_id)+' · '+money(r.price)+' · '+timestamp(r.date_scraped))).join('')+'</div>'
 }
 
-export { $, ago, btn, clock, comparison, content, dialog, empty, error, esc, field, historyLinks, icon, listingFocus, mark, modelLabel, money, num, numericOrder, pages, persist, photo, submit, timestamp }
+export { $, ago, btn, clock, comparison, content, dialog, empty, error, esc, field, historyLinks, icon, listingFocus, mark, modelLabel, money, num, numericOrder, pages, persist, photo, recent, submit, timestamp }

@@ -102,7 +102,7 @@ function review(d){
  const channels=(d.channels||[]).map(k=>channelNames[k]||k).join(' + ')
  const facts=[d.kilometres!=null&&num(d.kilometres)+' km',d.location,d.date_scraped&&'found '+ago(d.date_scraped),d.filter!==d.comparisonRule&&d.filter].filter(Boolean).join(' · ')
  return `<div class="deal" data-id="${id}"><div class="picture">${photo(d)||'<span>No photo</span>'}</div>
- <div><button class="title" type="button" data-act="evidence:${id}">${esc(d.title||d.listing_id)}</button>${facts?`<small>${esc(facts)}</small>`:''}${ruleEvidence(d)}</div>
+ <div><a class="title" href="/?tab=deals&amp;vehicle=${id}" data-act="evidence:${id}">${esc(d.title||d.listing_id)}</a>${facts?`<small>${esc(facts)}</small>`:''}${ruleEvidence(d)}</div>
  <span class="tag ${channels?'good':''}">${channels?'To send · '+esc(channels):d.sent?'Sent':'Not sent'}</span>${mark(d.listing_id)}</div>`
 }
 function reviewPager(){

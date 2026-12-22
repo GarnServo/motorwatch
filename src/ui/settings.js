@@ -10,9 +10,10 @@ const depths=[[1,'First page only'],[3,'Up to 3 pages'],[5,'Up to 5 pages'],[10,
 export function createSettings({render}){
  function settings(){
   if(!$('#settings')){
-   content.innerHTML=`<div id="settings"><section class="panel" id="channels"></section>
-   <section class="panel block"><div class="line"><div><h2>This browser</h2><p>Shows a desktop notification when a watch finds something, while Motorwatch is open in a tab.</p></div>
-   <label class="line switch"><input type="checkbox" role="switch" id="desktop"> Desktop notifications</label></div><p id="desktop-note" role="status"></p></section>
+   content.innerHTML=`<div id="settings"><section class="panel"><div class="block"><h2>Notifications</h2><p>Choose which of these each watch uses on the watch itself. Passwords and webhook addresses are encrypted.</p></div>
+   <div id="channels"></div>
+   <div class="block"><div class="line"><div><h3>This browser</h3><p>Shows a desktop notification when a watch finds something, while Motorwatch is open in a tab.</p></div>
+   <label class="line switch"><input type="checkbox" role="switch" id="desktop"> Desktop notifications</label></div><p id="desktop-note" role="status"></p></div></section>
    <section class="panel block"><div class="line"><div><h2>Search depth</h2><p>How far each check reads through long results. Reading everything lets Motorwatch notice sold vehicles.</p></div>
    <label><span class="sr">Pages to read</span><select id="pages"></select></label></div></section>
    <div id="ai"></div></div>`
@@ -36,7 +37,7 @@ export function createSettings({render}){
   const pages=appState.config.max_pages
   const choices=depths.some(([n])=>n===pages)?depths:[...depths,[pages,'Up to '+pages+' pages']].sort((a,b)=>a[0]-b[0])
   $('#pages').innerHTML=choices.map(([n,label])=>`<option value="${n}" ${n===pages?'selected':''}>${label}</option>`).join('')
-  $('#channels').innerHTML='<div class="block"><h2>Notifications</h2><p>Choose which of these each watch uses on the watch itself. Passwords and webhook addresses are encrypted.</p></div>'+Object.entries(channelNames).map(([k,label])=>{
+  $('#channels').innerHTML=Object.entries(channelNames).map(([k,label])=>{
    const v=appState.channels[k]
    return `<div class="line block"><div><h3>${label} <span class="tag ${v.enabled?'good':''}">${v.enabled?'On':v.configured?'Off':'Not set up'}</span></h3><p>${k==='email'?esc(v.email_to||'Send through your email provider'):k==='discord'?'Post to a Discord channel':'Send JSON to an address over HTTPS'}</p></div><div class="line">${v.configured?btn('test:'+k,'Send test'):''}${btn('channel:'+k,(v.configured?'Edit':'Set up')+'<span class="sr"> '+label+'</span>','',v.configured?'':'primary')}</div></div>`
   }).join('')

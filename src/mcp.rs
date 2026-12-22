@@ -231,7 +231,7 @@ fn tools() -> Vec<V> {
     vec![
         tool(
             "watch_vehicle",
-            "Create a named watch that checks Trade Me on a schedule and sends alerts to a channel. Use URL slugs for make and model, and attributes such as Transmission = Manual. Prices and km are inclusive. Prices limit alerts, not what is collected, so medians stay accurate. Interval in minutes, daily defaults to 18:00. Omit channel to collect without alerts. Omit min_discount to report all matches. run_now starts a check only on creation. Identical retries are safe.",
+            "Create a named watch that checks Trade Me on a schedule and sends alerts to a channel. Use URL slugs for make and model, and attributes such as Transmission = Manual. Prices and km are inclusive. Prices limit alerts, not what is collected, so medians stay accurate. If the user limited the search itself in the dashboard, update_watch changes that limit. Interval in minutes, daily defaults to 18:00. Omit channel to collect without alerts. Omit min_discount to report all matches. run_now starts a check only on creation. Identical retries are safe.",
             watch.clone(),
             required,
         ),

@@ -15,6 +15,8 @@ const appState={
  checking: undefined,
  follow: undefined,
  detailToken: 0,
+ // False while no updates arrive from the server.
+ online: true,
  runs: [],
  config: undefined,
  view: undefined,

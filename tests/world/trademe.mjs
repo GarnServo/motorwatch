@@ -33,6 +33,7 @@ function matching(site,url,place){
    &&(!q.has('make')||car.make===q.get('make'))
    &&(q.get('search_string')??'').toLowerCase().split(' ').every(word=>words.includes(word))
    &&(!q.has('odometer_max')||car.km<=+q.get('odometer_max'))
+   &&(!q.has('price_min')||car.price>=+q.get('price_min'))&&(!q.has('price_max')||car.price<=+q.get('price_max'))
  })
 }
 

@@ -104,6 +104,7 @@ async function showSaved(inventory){
 let handling,latest
 async function receive(state,leading=false){
  latest=state
+ appState.online=true
  // Motorwatch has just come back, or the first load has not finished.
  if(!appState.config)return refresh().catch(error)
  if(handling)return handling
@@ -136,6 +137,7 @@ async function apply(state,leading){
  if(finished&&leading)await announce()
 }
 function lost(){
+ appState.online=false
  $('#health').className='off'
  $('#health').textContent='Disconnected'
 }
@@ -171,9 +173,14 @@ function title(){
  const id=decodeURIComponent(location.pathname.split('/')[2]||'')
  return id==='new'?'New watch':appState.config.watches.find(w=>w.id===id)?.name||'Watch'
 }
-function renderHeader(){
- const {view}=appState,heading=title()
- if(document.title!==heading+' · Motorwatch')document.title=heading+' · Motorwatch'
+const about={
+ watches:'What to look for, how often to check and where to tell you.',
+ editor:'',
+ activity:'What each check found and what was sent.',
+ settings:'Notifications, search depth and AI access.'
+}
+// The parts of the header that need no data. The server sends the heading.
+function renderNav(view){
  const paths={listings:'/',watches:'/watches',activity:'/activity',settings:'/settings'}
  const current=view==='editor'?'watches':view
  const nav=$('nav')
@@ -181,18 +188,18 @@ function renderHeader(){
   nav.dataset.key=view
   nav.innerHTML=Object.entries(paths).map(([k,path])=>`<a href="${path}" ${k===current?'class="active" aria-current="'+(k===view?'page':'true')+'"':''}>${icon(k)}${pages[k]}</a>`).join('')
  }
- syncAlertCount()
  if(document.body.dataset.view!==view)document.body.dataset.view=view
+ const subtitle=about[view]??($('#results')?null:'Loading vehicles…')
+ if(subtitle!=null)setText($('#subtitle'),subtitle)
+}
+function renderHeader(){
+ const {view}=appState,heading=title()
+ if(document.title!==heading+' · Motorwatch')document.title=heading+' · Motorwatch'
+ renderNav(view)
+ syncAlertCount()
  setText($('#eyebrow'),view==='listings'?'Trade Me Motors':view==='editor'?'Watches':'Motorwatch')
  appState.busy=appState.runs.some(r=>r.result==='running')
  setText($('h1'),heading)
- const about={
-  listings:$('#results')?null:'Loading vehicles…',
-  watches:'What to look for, how often to check and where to tell you.',
-  editor:'',
-  activity:'What each check found and what was sent.',
-  settings:'Notifications, search depth and AI access.'}[view]
- if(about!=null)setText($('#subtitle'),about)
  const actions=$('#actions'),{waiting}=alertState.deals
  const markup={
  listings:(reviewing()&&waiting&&deliveryNames().length?btn('mailer','Send '+waiting+' now','mail','primary'):'')+
@@ -231,6 +238,8 @@ document.addEventListener('click',async e=>{
  if(tr&&!e.target.closest('a,button'))showVehicle(tr.dataset.id,reviewing())
  return
  }
+ // Let the browser open a link in another tab or window.
+ if((e.ctrlKey||e.metaKey||e.shiftKey)&&e.target.closest('a[href]'))return
  e.preventDefault()
  const split=action.indexOf(':'),k=split<0?action:action.slice(0,split),v=split<0?'':action.slice(split+1)
  switch(k){
@@ -267,20 +276,21 @@ document.addEventListener('click',async e=>{
  case 'model':changeQuery({selectedModel:v});list();break
  case 'check':run('scraper',{watch:v}).catch(error);break
  case 'pause':pause(v).catch(error);break
- case 'delete-watch':removeWatch();break
+ case 'delete-watch':removeWatch().catch(error);break
  case 'earlier':showEarlier().catch(error);break
  case 'page':changeQuery({page:+v});await results();$('.title')?.focus();break
  case 'channel':channelEdit(v);break
- case 'test':openSheet('Send a test?',`Use the saved ${esc(v)} connection to send a simulated 2014 BMW i8 deal. This will not mark any real vehicle as sent.`,btn('close','Cancel')+submit('Send test'),()=>run('test-'+v));break
+ case 'test':openSheet('Send a test?',`Use the saved ${esc(v)} connection to send a simulated 2014 BMW i8 deal. This will not mark any real vehicle as sent.`,btn('close','Cancel')+submit('Send test'),()=>run('test-'+v),'compact');break
 
  case 'scraper':run(k).catch(error);break
- case 'mailer':openSheet('Send these now?', 'Send '+alertState.deals.waiting+' matching vehicle'+(alertState.deals.waiting===1?'':'s')+' via '+deliveryNames().join(', ')+'?',btn('close','Cancel')+submit('Send'),()=>run(k));break
+ case 'mailer':openSheet('Send these now?', 'Send '+alertState.deals.waiting+' matching vehicle'+(alertState.deals.waiting===1?'':'s')+' via '+deliveryNames().join(', ')+'?',btn('close','Cancel')+submit('Send'),()=>run(k),'compact');break
  case 'filter':listingFilters();break
  case 'clear':clearFilters();dialog.close();list();break
  }
 })
 
-content.innerHTML='<p class="empty" role="status">Loading vehicles…</p>'
+renderNav(currentView()||'listings')
+content.innerHTML='<p class="empty" role="status">Loading…</p>'
 refresh().catch(error).then(()=>{
  const id=openVehicleId()
  if(id&&!dialog.open)vehicle(id,reviewing())

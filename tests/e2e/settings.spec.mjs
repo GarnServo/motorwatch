@@ -5,6 +5,7 @@ import {existsSync,mkdirSync,readFileSync,rmdirSync,rmSync,writeFileSync} from '
 import {request} from 'node:http'
 import {connect} from 'node:net'
 import {join} from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {startApp} from '../world/app.mjs'
 import {car,fakeTradeMe,market} from '../world/trademe.mjs'
@@ -28,6 +29,33 @@ suite('watches',{concurrency:2},()=>{
   assert.equal((await app.listings()).size,4)
  })
 
+ test('C-16 vehicles from before an update can be deleted with their watch',async t=>{
+  const site=await fakeTradeMe(t,[...market(),car(301,{make:'toyota',model:'prius'})]),app=await startApp(t,{site,channels:['generic']})
+  const all=await app.addWatch(mx5),some=await app.addWatch({name:'Low km',filter:{make:'mazda',model:'mx-5',max_kms:60000}})
+  await app.addWatch({name:'Prius',filter:{make:'toyota',model:'prius'}})
+  await app.run('scraper')
+  await app.stop()
+  // The version before this one did not note which watch found a vehicle.
+  const db=new DatabaseSync(join(app.data,'motorwatch.db'))
+  db.exec('DELETE FROM watch_vehicles;PRAGMA user_version=1')
+  db.close()
+  await app.launch()
+  assert.deepEqual(await app.post('watch-vehicles',{watch:all.id}),{only:3})
+  assert.deepEqual(await app.post('watch-vehicles',{watch:some.id}),{only:0})
+  const remove={key:'watch',previous:all,value:null,vehicles:true}
+  assert.match(await app.refused('settings',{...remove,previous:{...all,interval:15}}),/This watch changed/)
+  app.reply.generic=null
+  await app.post('test-generic')
+  assert.match(await app.refused('settings',remove),/Wait for the current check/)
+  assert.equal((await app.listings()).size,5)
+  await app.idle()
+  await app.post('settings',remove)
+  assert.deepEqual([...(await app.listings()).keys()].sort(),['101','301'])
+  // A later check does not bring them back.
+  await app.run('scraper')
+  assert.deepEqual([...(await app.listings()).keys()].sort(),['101','301'])
+ })
+
  test('C-05 invalid watches are refused with the reason',async t=>{
   const app=await startApp(t)
   await app.addWatch(mx5)
@@ -37,6 +65,8 @@ suite('watches',{concurrency:2},()=>{
   assert.match(await save({filter:{model:'mx-5'}}),/Enter a make/)
   assert.match(await save({filter:{make:'mazda',year_min:2020,year_max:2010}}),/Earliest year exceeds/)
   assert.match(await save({alert:{min_price:2,max_price:1}}),/Minimum price exceeds/)
+  assert.match(await save({filter:{min_price:2,max_price:1}}),/Minimum price exceeds/)
+  assert.match(await save({filter:{max_price:9},alert:{max_price:8}}),/not on both/)
   assert.match(await save({alert:{channels:['fax']}}),/Invalid schedule or channel/)
   assert.match(await save({interval:7}),/Invalid schedule or channel/)
   assert.equal((await app.watches()).length,1)
@@ -77,12 +107,12 @@ suite('watches',{concurrency:2},()=>{
    return Object.fromEntries([...new URL(url).searchParams.keys()].map(k=>[k,new URL(url).searchParams.getAll(k).join()]))
   }
   const base={auto_category_jump:'false',page:'1'}
-  assert.deepEqual(await params({make:'mazda',year_min:2010,year_max:2020,max_kms:90000,region_id:2,district_id:13,
+  assert.deepEqual(await params({make:'mazda',year_min:2010,year_max:2020,max_kms:90000,region_id:2,district_id:13,min_price:500,max_price:20000,
    engine_size_min:1500,engine_size_max:2000,classifieds:true,options:{keywords:'red leather',odometer_min:1000,seats_min:2,
    seats_max:5,doors_min:2,doors_max:4,safety_rating:8,transmission:'1',import_history:'nznew',four_wheel_drive:true,
    background_check:true,special_offer:true,vehicle_condition:['used','classic'],vehicle_availability:['instock'],
    body_style:['suv'],colour:['red'],fuel_type:['petrol']}}),
-  {...base,year_min:'2010',year_max:'2020',odometer_max:'90000',user_region:'2',user_district:'13',engine_size_min:'1500',
+  {...base,price_min:'500',price_max:'20000',year_min:'2010',year_max:'2020',odometer_max:'90000',user_region:'2',user_district:'13',engine_size_min:'1500',
    engine_size_max:'2000',listed_as:'classifieds',search_string:'red leather',odometer_min:'1000',seats_min:'2',seats_max:'5',
    doors_min:'2',doors_max:'4',safety_rating:'8',transmission:'1',import_history:'nznew','4wd':'true',background_check:'true',
    special_offer:'true',vehicle_condition:'used,classic',vehicle_availability:'instock',body_style:'suv',colour:'red',fuel_type:'petrol'})
@@ -145,7 +175,7 @@ const status=(app,path,headers,method='GET')=>new Promise((done,fail)=>
 suite('server',{concurrency:2},()=>{
  test('V-01 changes need the local header, a local host and a sensible size',async t=>{
   const app=await startApp(t)
-  for(const route of ['settings','channels','mcp-access','search-preview','search-check','browse','vehicle','point','deals',
+  for(const route of ['settings','channels','mcp-access','search-preview','search-check','browse','vehicle','point','deals','watch-vehicles',
    'scraper','mailer','test-email','test-discord','test-generic']){
    assert.equal(await status(app,'/api/'+route,{'Content-Type':'application/json'},'POST'),400,route)
   }

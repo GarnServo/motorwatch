@@ -45,7 +45,7 @@ suite('dashboard',{concurrency:2},()=>{
   const app=await startApp(t),page=await openPage(t,app,'/watches/new',{allow:/400/})
   const values={Make:'mazda','Models, separated by commas':'mx-5, axela','Earliest year':'2010','Latest year':'2020','Maximum km':'90000',
    Keywords:'leather','Minimum engine size (cc)':'1500','Maximum engine size (cc)':'2500','Minimum km':'1000',
-   'Minimum price':'500','Maximum price':'20000','Minimum discount %':'12.5','Year difference ±':'3','Odometer difference ± km':'9000',
+   'Only tell me from':'500','Only tell me up to':'20000','Minimum discount %':'12.5','Year difference ±':'3','Odometer difference ± km':'9000',
    'Similar vehicles needed':'4','Listed in the last … days':'5','Time of day':'07:35',Name:'Everything'}
   const choices={Region:'2',District:'13','Safety rating':'8','Sold as':'true','How often':'1440',Transmission:'manual'}
   await page.locator('#watch-form').waitFor()
@@ -81,7 +81,7 @@ suite('dashboard',{concurrency:2},()=>{
   assert.equal((await app.watches())[0].paused,undefined)
   await page.getByRole('link',{name:/^Edit/}).click()
   await button(page,'Delete').click()
-  await button(page,'Delete watch').click()
+  await page.getByRole('button',{name:'Delete watch',exact:true}).click()
   await see(page,'Nothing to watch yet')
   await page.getByRole('link',{name:'Vehicles'}).click()
   await shows(app,page,['104','101','102','103'])
@@ -149,7 +149,7 @@ suite('dashboard',{concurrency:2},()=>{
   await page.keyboard.press('ArrowRight')
   await page.locator('#market-peek b',{hasText:'$20,000'}).waitFor()
   await page.keyboard.press('Escape')
-  await button(page,/listing 104$/).first().click()
+  await page.getByRole('link',{name:/listing 104$/}).first().click()
   await see(dialog,'Manual')
   await see(dialog,'$15,000')
   assert.equal(await dialog.getByRole('link',{name:/View on Trade Me/}).getAttribute('href'),
@@ -337,6 +337,201 @@ suite('dashboard',{concurrency:2},()=>{
   const {app}=await collected(t),page=await openPage(t,app,'/watches')
   await button(page,/^Check now/).click()
   await app.until('the second search',30,async()=>(await app.get('runs')).filter(run=>run.result!=='running').length===2)
+ })
+
+ test('P-08 a click straight after another page opens is not lost',async t=>{
+  const app=await startApp(t),page=await openPage(t,app)
+  const at=async name=>{const b=await page.locator('nav').getByRole('link',{name}).boundingBox();return [b.x+b.width/2,b.y+b.height/2]}
+  const [watches,activity]=[await at('Watches'),await at('Activity')]
+  for(const pause of [40,90,150]){
+   await page.goto(app.base+'/')
+   await page.getByRole('heading',{name:'No vehicles yet'}).waitFor()
+   await page.mouse.click(...watches)
+   await page.waitForTimeout(pause)
+   await page.mouse.click(...activity)
+   await page.waitForURL('**/activity',{timeout:2000})
+  }
+ })
+
+ test('L-12 a page keeps getting updates when many others are open',async t=>{
+  const site=await fakeTradeMe(t,market()),app=await startApp(t,{site}),stop=new AbortController()
+  await app.addWatch(mx5)
+  const others=await Promise.all(Array.from({length:16},()=>fetch(app.base+'/api/events',{signal:stop.signal})))
+  assert.ok(others.every(res=>res.ok))
+  const page=await openPage(t,app,'/',{allow:/503/})
+  await app.run('scraper')
+  // Without a reload.
+  await shows(app,page,['104','101','102','103'])
+  // The page that waited longest made room, and would reconnect.
+  await others[0].text()
+  stop.abort()
+ })
+
+ test('L-12 a refused update stream is shown and opened again',async t=>{
+  const site=await fakeTradeMe(t,market()),app=await startApp(t,{site})
+  await app.addWatch(mx5)
+  const page=await openPage(t,app,'/',{allow:/503|events|connection/i})
+  await page.route('**/api/events',route=>route.fulfill({status:503}))
+  await page.reload()
+  await page.locator('#health',{hasText:'Disconnected'}).waitFor()
+  // Another page must not claim that updates arrive.
+  await page.getByRole('link',{name:'Activity'}).click()
+  await page.getByRole('heading',{name:'Activity',level:1}).waitFor()
+  assert.equal(await page.locator('#health').textContent(),'Disconnected')
+  await page.unroute('**/api/events')
+  await page.locator('#health',{hasText:'Server online'}).waitFor()
+  await page.getByRole('link',{name:'Vehicles'}).click()
+  await app.run('scraper')
+  await shows(app,page,['104','101','102','103'])
+ })
+
+ test('P-09 a reload shows the right heading before any data arrives',async t=>{
+  const app=await startApp(t),watch=await app.addWatch({...mx5,name:'<b>Mine</b>'}),page=await openPage(t,app)
+  await page.route('**/api/dashboard*',()=>{})
+  for(const [path,heading] of [['/','Vehicles'],['/watches','Watches'],['/watches/new','New watch'],['/watches/'+watch.id,'<b>Mine</b>'],
+   ['/activity','Activity'],['/settings','Settings']]){
+   const html=await (await fetch(app.base+path)).text()
+   assert.equal(html.includes('>Vehicles</h1>'),path==='/',path)
+   await page.goto(app.base+path,{waitUntil:'domcontentloaded'})
+   assert.equal(await page.locator('h1').textContent(),heading)
+   assert.equal(await page.title(),heading+' · Motorwatch')
+   assert.equal((await page.locator('main').innerText()).includes('Loading vehicles'),path==='/',path)
+   await page.locator('nav').getByRole('link',{name:'Settings'}).waitFor()
+  }
+ })
+
+ test('P-10 the vehicle type switch keeps each label on one line',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app)
+  await page.route('**/api/browse',async route=>{
+   const res=await route.fetch(),body=await res.json()
+   await route.fulfill({json:{...body,vehicle_counts:{car:28170,motorcycle:12219}}})
+  })
+  for(const path of ['/','/?tab=saved'])for(const width of [360,521,1280]){
+   await page.setViewportSize({width,height:900})
+   await page.goto(app.base+path)
+   await page.locator('.vehicle-types span',{hasText:'40,389'}).waitFor()
+   // Too little room must never break a word.
+   const broken=await page.evaluate(()=>{
+    const types=document.querySelector('.vehicle-types'),found=[]
+    for(const room of ['','250px']){
+     types.style.maxWidth=room
+     for(const node of [...types.children].flatMap(button=>[...button.childNodes])){
+      const range=document.createRange()
+      range.selectNodeContents(node)
+      if(new Set([...range.getClientRects()].map(r=>Math.round(r.top))).size>1)found.push(node.textContent)
+     }
+    }
+    return found
+   })
+   assert.deepEqual(broken,[],path+' at '+width)
+  }
+ })
+
+ test('S-19 C-17 a price limit on the search replaces the one for messages',async t=>{
+  const site=await fakeTradeMe(t,market()),app=await startApp(t,{site,channels:['generic']}),page=await openPage(t,app,'/watches/new')
+  await page.getByLabel('Make',{exact:true}).fill('mazda')
+  await page.getByLabel('Models, separated by commas').fill('mx-5')
+  await page.getByLabel('Only tell me up to',{exact:true}).fill('18000')
+  await page.getByLabel('Maximum price',{exact:true}).fill('21000')
+  await page.getByLabel('Only tell me up to',{exact:true}).waitFor({state:'hidden'})
+  await see(page,/judged against those vehicles alone/)
+  await button(page,'Create watch').click()
+  await app.until('the first check',30,async()=>(await app.get('dashboard')).checks[0]?.vehicles===3)
+  await app.idle()
+  await see(page,/up to \$21,000/)
+  const [watch]=await app.watches()
+  assert.deepEqual([watch.filter.max_price,watch.alert.max_price],[21000,undefined])
+  assert.ok(site.searches().at(-1).includes('price_max=21000'))
+  assert.deepEqual([...(await app.listings()).keys()].sort(),['101','102','104'])
+  await page.getByRole('link',{name:/^Edit/}).click()
+  await page.getByLabel('Maximum price',{exact:true}).fill('')
+  await page.getByLabel('Only tell me up to',{exact:true}).waitFor()
+ })
+
+ test('C-16 a watch is deleted together with the vehicles only it found',async t=>{
+  const {app}=await collected(t),kept=await app.addWatch({name:'Low km',filter:{make:'mazda',model:'mx-5',max_kms:60000}})
+  await app.run('scraper')
+  const page=await openPage(t,app,'/watches'),dialog=page.getByRole('dialog')
+  await page.getByRole('link',{name:'Edit MX-5'}).click()
+  await button(page,'Delete').click()
+  await see(dialog,/another watch also found/)
+  assert.ok((await dialog.boundingBox()).height<240,'the question is short')
+  await button(dialog,'Cancel').click()
+  await dialog.waitFor({state:'hidden'})
+  assert.equal((await app.watches()).length,2)
+  await button(page,'Delete').click()
+  await button(dialog,'Delete watch and 3 vehicles').click()
+  await page.getByRole('heading',{name:'Watches',level:1}).waitFor()
+  assert.deepEqual((await app.watches()).map(w=>w.id),[kept.id])
+  assert.deepEqual([...(await app.listings()).keys()],['101'])
+  await page.getByRole('link',{name:'Vehicles'}).click()
+  await shows(app,page,['101'])
+ })
+
+ test('M-08 every assistant has its own setup, with or without a token',async t=>{
+  const app=await startApp(t),page=await openPage(t,app,'/settings'),setup=page.locator('#setup pre')
+  await page.getByLabel('Enable MCP').check()
+  const tools={'Claude Code':'claude mcp add','Codex':'codex mcp add','Cursor':'"mcpServers"','VS Code':'"type": "http"',
+   'Gemini CLI':'gemini mcp add','Claude Desktop':'mcp-remote'}
+  for(const [name,text] of Object.entries(tools)){
+   await button(page,name).click()
+   const plain=await setup.textContent()
+   assert.ok(plain.includes(text)&&plain.includes(app.base+'/mcp')&&!/TOKEN/i.test(plain),name+': '+plain)
+  }
+  await page.getByLabel('Client name').fill('Laptop')
+  await button(page,'Create token').click()
+  await page.locator('#token:not(:empty)').waitFor()
+  for(const name of Object.keys(tools)){
+   await button(page,name).click()
+   assert.match(await setup.textContent(),/TOKEN/,name)
+  }
+ })
+
+ test('L-13 vehicles start near the top and nothing moves while they load',async t=>{
+  const cars=['mx-5','axela','demio','cx-5','atenza'].flatMap((model,m)=>Array.from({length:4},(_,i)=>car(101+m*10+i,{model,price:15000+m*900+i*700,km:60000+i*1000})))
+  const {app}=await collected(t,{cars,watch:{name:'Cars',filter:{}}}),page=await openPage(t,app)
+  await page.addInitScript(()=>{
+   window.shift=0
+   if(PerformanceObserver.supportedEntryTypes.includes('layout-shift'))new PerformanceObserver(list=>{
+    for(const entry of list.getEntries())if(!entry.hadRecentInput)window.shift+=entry.value
+   }).observe({type:'layout-shift',buffered:true})
+  })
+  // Rows that fit completely in the first screen.
+  const fits=()=>page.locator('#results tbody tr').evaluateAll(rows=>rows.filter(row=>row.getBoundingClientRect().bottom<=innerHeight).length)
+  for(const [width,height,least] of [[1280,900,4],[390,844,2]]){
+   await page.setViewportSize({width,height})
+   await page.goto(app.base+'/')
+   await page.locator('#results tbody tr').first().waitFor()
+   assert.ok(await fits()>=least,`${await fits()} rows fit at ${width}`)
+   await page.waitForTimeout(300)
+   assert.ok(await page.evaluate(()=>window.shift)<.01,`moved ${await page.evaluate(()=>window.shift)} at ${width}`)
+  }
+  // The tools stay in view on a wide screen.
+  await page.setViewportSize({width:1280,height:900})
+  await page.evaluate(()=>scrollTo(0,500))
+  const box=await page.getByLabel('Search vehicles').boundingBox()
+  assert.ok(box.y>=0&&box.y<80,'search is at '+box.y)
+ })
+
+ test('L-14 a vehicle title is a link that can open another tab',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app)
+  const link=page.getByRole('link',{name:/listing 104$/}).first()
+  const [tab]=await Promise.all([page.context().waitForEvent('page'),link.click({modifiers:['ControlOrMeta']})])
+  await tab.getByRole('dialog').getByRole('heading',{name:/mx-5/i}).waitFor()
+  assert.equal(new URL(tab.url()).searchParams.get('vehicle'),'104')
+  assert.equal(await page.getByRole('dialog').isVisible(),false)
+  await link.click()
+  await see(page.getByRole('dialog'),'Listing history')
+ })
+
+ test('P-11 each heading lines up with its column',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app)
+  await page.locator('#results tbody tr').first().waitFor()
+  const off=await page.evaluate(()=>{
+   const left=cell=>{const range=document.createRange();range.selectNodeContents(cell);return Math.min(...[...range.getClientRects()].filter(r=>r.width).map(r=>r.left))}
+   return ['place','seen'].map(name=>Math.abs(left(document.querySelector('th.'+name))-left(document.querySelector('td.'+name))))
+  })
+  assert.ok(off.every(px=>px<2),off.join())
  })
 
  const axe=readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'),'utf8')

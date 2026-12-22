@@ -113,7 +113,7 @@ impl Filter {
             || model.eq_ignore_ascii_case(requested)
             || model.eq_ignore_ascii_case(&vehicle::canonical(self.motorcycle(), make, requested))
     }
-    fn covers(&self, make: &str, model: &str) -> bool {
+    pub fn covers(&self, make: &str, model: &str) -> bool {
         self.make
             .as_deref()
             .is_none_or(|m| m.is_empty() || vehicle::compact(m).eq_ignore_ascii_case(make))

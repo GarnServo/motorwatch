@@ -58,7 +58,8 @@ export function installNavigation({render,openVehicle,unsaved}){
    if(!samePage){
     if(to.pathname==='/')readAddress(to.search)
     const show=()=>arrive(to.pathname===from.pathname,visit)
-    if(document.startViewTransition&&!document.hidden&&matchMedia('(prefers-reduced-motion:no-preference)').matches){
+    // A section of the same page changes at once.
+    if(to.pathname!==from.pathname&&document.startViewTransition&&!document.hidden&&matchMedia('(prefers-reduced-motion:no-preference)').matches){
      const transition=document.startViewTransition(show)
      // Another visit can replace this one before it has been drawn.
      transition.ready.catch(()=>{})

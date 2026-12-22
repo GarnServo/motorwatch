@@ -965,6 +965,7 @@ async function verify(dark,measure,reduced,fallback){
   const body=options?.body&&JSON.parse(options.body)
   if(url==='/api/search-preview'){previewed=body;return Response.json({urls:[sampleLink]})}
   if(url==='/api/search-check'){checks.push(body);return Response.json(problems.length?{problems}:{problems,found:8})}
+  if(url==='/api/watch-vehicles')return Response.json({only:0})
   if(url==='/api/scraper'){started.push(body);return Response.json({id:0})}
   if(url==='/api/settings'&&body){
    writes.push(body)
@@ -1083,11 +1084,12 @@ async function verify(dark,measure,reduced,fallback){
 
  // Deleting asks first and can be cancelled.
  await visit(()=>navigation.navigate('/watches/a'),()=>view==='editor'&&form(),'open watch to delete')
- $('[data-act="delete-watch"]').click()
- check(dialog.open&&dialog.textContent.includes('Vehicles it already found are kept'),'delete explains itself')
+ const ask=async()=>{$('[data-act="delete-watch"]').click();for(let i=0;i<40&&!dialog.open;i++)await settle()}
+ await ask()
+ check(dialog.open&&dialog.textContent.includes('stops checking'),'delete explains itself')
  await close()
  check(form()&&writes.at(-1).value!==null,'cancelled delete')
- $('[data-act="delete-watch"]').click()
+ await ask()
  $('dialog .danger').click()
  for(let i=0;i<60&&view!=='watches';i++)await settle()
  check(writes.at(-1).value===null&&writes.at(-1).previous.name==='Updated'&&!card('Updated')&&!dialog.open,'delete')

@@ -676,6 +676,18 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
             let tx = db.unchecked_transaction()?;
             reader.1.read_query(&tx, query)
         }
+        ("POST", "/api/watch-vehicles") => {
+            ensure!(local_run(req.headers()), "Missing X-Local-Run");
+            #[derive(Deserialize)]
+            struct Which {
+                watch: String,
+            }
+            let body = bounded_body(req.as_reader(), 1024, "Request too large")?;
+            let Which { watch } = serde_json::from_slice(&body)?;
+            let _guard = CONFIG.read().unwrap();
+            let only = watch::only_found(reader.get()?, &watch)?;
+            Ok(json!({"only":only.len()}).to_string())
+        }
         ("GET", "/api/health") => health(),
         ("GET", "/api/runs") => Ok(serde_json::to_string(&runs(
             reader.get()?,
@@ -739,6 +751,7 @@ fn main() -> Result<()> {
     init(&c)?;
     notify::init_store()?;
     watch::convert()?;
+    watch::adopt(&c)?;
     settings::init_mcp()?;
     mcp_access::init()?;
     c.execute(
@@ -812,6 +825,32 @@ fn pages_have_real_addresses() {
     }
 }
 
+// The heading is already right when the page appears, before any data arrives.
+fn shell(html: &str, url: &str) -> String {
+    let path = url.split('?').next().unwrap_or("");
+    let (eyebrow, title) = match path.strip_prefix("/watches/") {
+        Some("new") => ("Watches", "New watch".into()),
+        Some(id) => ("Watches", watch::title(id).unwrap_or("Watch".into())),
+        None => match path {
+            "/watches" => ("Motorwatch", "Watches".into()),
+            "/activity" => ("Motorwatch", "Activity".into()),
+            "/settings" => ("Motorwatch", "Settings".into()),
+            _ => ("Trade Me Motors", "Vehicles".to_owned()),
+        },
+    };
+    let title = title.replace('&', "&amp;").replace('<', "&lt;");
+    let html = html
+        .replace("<title>", &format!("<title>{title} · "))
+        .replace(">Trade Me Motors<", &format!(">{eyebrow}<"))
+        .replace(">Vehicles</h1>", &format!(">{title}</h1>"));
+    if path == "/" {
+        html
+    } else {
+        html.replace("Loading vehicles…", "Loading…")
+            .replace(" data-view=\"listings\"", "")
+    }
+}
+
 type Queued = (tiny_http::Request, std::time::Instant);
 type Queue = std::sync::mpsc::SyncSender<Queued>;
 fn gzip(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -867,8 +906,9 @@ fn serve(server: &tiny_http::Server, browse: &Queue, preview: &Queue) {
             continue;
         }
         if page(req.url()) {
+            let html = shell(html, req.url());
             let _ = req.respond(
-                tiny_http::Response::from_data(html.as_bytes())
+                tiny_http::Response::from_data(html)
                     .with_header(nosniff())
                     .with_header(
                         "Content-Type: text/html; charset=utf-8"
