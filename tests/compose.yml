@@ -11,7 +11,8 @@ x-offline: &offline
   # limits a test run can starve them all. No swap, so that it fails quickly.
   mem_limit: 2g
   memswap_limit: 2g
-  cpus: 6
+  # Give way to other containers. A fixed CPU count fails on smaller machines.
+  cpu_shares: 512
   pids_limit: 2000
 
 services:
@@ -72,12 +73,10 @@ services:
     network_mode: bridge
     entrypoint: [node, --test, /work/tests/live.mjs]
 
-  # Build inputs only.
+  # Build inputs only. Older Compose versions reject the file if these have a profile.
   runtime:
-    profiles: [build]
     build: {context: .., target: runtime}
   shipped:
-    profiles: [build]
     build: {context: ..}
 
 volumes:

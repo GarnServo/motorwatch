@@ -17,7 +17,9 @@ function javascript(dir){
   const name=url.match(/\/assets\/\w+\/(.*\.js)$/)?.[1]
   if(!name)continue
   const ran=new Uint8Array(source.length)
-  for(const {ranges} of functions)for(const {startOffset,endOffset,count} of ranges)ran.fill(count?1:0,startOffset,endOffset)
+  // Without block detail, a call says nothing about which lines ran.
+  for(const {ranges,isBlockCoverage} of functions)for(const {startOffset,endOffset,count} of ranges)
+   ran.fill(count&&isBlockCoverage?1:0,startOffset,endOffset)
   const all=files.get(name)??{source,ran:new Uint8Array(source.length)}
   for(let i=0;i<ran.length;i++)all.ran[i]|=ran[i]
   files.set(name,all)
