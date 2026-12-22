@@ -12,6 +12,8 @@ async function start(t,watches,{cars=market(),...options}={}){
  await app.run('scraper')
  return {app,site}
 }
+// All the text of a Discord message, in reading order.
+const texts=part=>part.content??(part.components??[]).map(texts).join('\n')
 const prices=(app,name)=>app.inbox.filter(m=>m.channel===name).map(m=>m.message.vehicle.price_nzd)
 
 suite('alerts',{concurrency:2},()=>{
@@ -85,10 +87,40 @@ suite('alerts',{concurrency:2},()=>{
  test('N-02 Discord receives a linked card and cannot mention anyone',async t=>{
   const {app}=await start(t,[deal('discord')],{channels:['discord']})
   await app.run('mailer')
-  const [{message}]=app.inbox,[embed]=message.embeds
-  assert.equal(embed.url,'https://www.trademe.co.nz/a/motors/cars/mazda/mx-5/listing/104')
-  assert.deepEqual(embed.fields.map(f=>f.value),['NZ$15,000','NZ$21,000','3'])
+  const [{message,query}]=app.inbox,text=texts(message)
+  assert.deepEqual([query,message.flags],['with_components=true',1<<15])
+  assert.match(text,/\[.+\]\(https:\/\/www\.trademe\.co\.nz\/a\/motors\/cars\/mazda\/mx-5\/listing\/104\)/)
+  assert.match(text,/\*\*\$15,000\*\*/)
+  assert.match(text,/\$6,000 below\*\* · median \$21,000 of 3 similar/)
+  assert.match(text,/Found by MX-5/)
   assert.deepEqual(message.allowed_mentions,{parse:[]})
+ })
+
+ test('N-10 a Discord digest has a card for each vehicle and shows a price drop',async t=>{
+  const {app,site}=await start(t,[{name:'All',filter:mx5,alert:{mode:'all',channels:['discord']}}],{channels:['discord']})
+  await app.run('mailer')
+  const [{message}]=app.inbox
+  assert.match(texts(message),/^## 4 new vehicles\n-# Found by All/)
+  for(const id of ['101','102','103','104'])assert.ok(texts(message).includes(`/listing/${id})`))
+  site.cars=site.cars.map(c=>c.id==='104'?{...c,price:14000}:c)
+  await app.run('scraper')
+  await app.run('mailer')
+  assert.match(texts(app.inbox[1].message),/\*\*\$14,000\*\* · down \$1,000/)
+ })
+
+ test('N-11 a large Discord digest keeps within its limits and attaches the full list',async t=>{
+  const cars=Array.from({length:30},(_,i)=>car(201+i,{price:20000+i*100,
+   title:'2016 Mazda MX-5 RF Limited, one owner, full service history'}))
+  const {app}=await start(t,[{name:'All',filter:mx5,alert:{mode:'all',channels:['discord']}}],{cars,channels:['discord']})
+  assert.match(await app.run('mailer'),/^1 digests sent · 30 vehicles/)
+  const [{message:cards},{message:list}]=app.inbox,text=texts(cards)
+  assert.equal(app.inbox.length,2)
+  const all=part=>[part,...(part.components??[]).flatMap(all),...(part.accessory?[part.accessory]:[])]
+  assert.ok(cards.components.flatMap(all).length<=40&&text.length<=4000)
+  const shown=text.match(/\/listing\/\d+/g).length
+  assert.ok(shown>8)
+  assert.match(text,new RegExp(`-# ${30-shown} more in the list below$`))
+  for(const {id} of cars)assert.ok(list.includes('/listing/'+id))
  })
 })
 
@@ -100,7 +132,7 @@ suite('channels',{concurrency:2},()=>{
   assert.equal(await app.run('test-generic'),'generic test accepted')
   assert.equal(await app.run('test-discord'),'discord test accepted')
   assert.equal(app.inbox[0].message.event,'test')
-  assert.match(app.inbox[1].message.embeds[0].author.name,/TEST/)
+  assert.match(texts(app.inbox[1].message),/^-# Test\. This vehicle is made up\./)
  })
 
  test('N-04 N-09 an unreachable mail server is reported without the password',async t=>{

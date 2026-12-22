@@ -8,6 +8,7 @@ mod activity;
 mod alert;
 mod browse;
 mod deals;
+mod discord;
 mod email;
 mod events;
 mod filters;

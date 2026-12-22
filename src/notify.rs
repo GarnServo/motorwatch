@@ -344,16 +344,17 @@ impl<'a> Delivery<'a> {
             http: ureq::Agent::new_with_defaults(),
         }
     }
-    pub fn send(&mut self, k: &str, subject: &str, alerts: &[&alert::Alert]) -> Result<()> {
+    pub fn send(&mut self, k: &str, alerts: &[&alert::Alert]) -> Result<()> {
         let v = &self.config[k];
         let s = |field: &str| v[field].as_str().unwrap_or("");
         ensure!(!s("secret").is_empty(), "Configure the channel first");
         if k == "email" {
+            let subject = alert::subject(alerts);
             let msg = Message::builder()
                 .from(s("email_from").parse()?)
                 .to(s("email_to").parse()?)
-                .subject(subject)
-                .multipart(email::parts(subject, alerts))?;
+                .subject(&subject)
+                .multipart(email::parts(&subject, alerts))?;
             if self.smtp.is_none() {
                 let smtp = if v["starttls"] == true {
                     SmtpTransport::starttls_relay(s("smtp_host"))?
@@ -370,43 +371,52 @@ impl<'a> Delivery<'a> {
             self.smtp.as_ref().unwrap().send(&msg).map_err(|_| {
                 anyhow::anyhow!("SMTP failed. Check server, TLS mode and app password.")
             })?;
-        } else {
-            let (payload, attachment) = alert::digest(k, subject, alerts);
-            let post = self
-                .http
-                .post(s("secret"))
-                .config()
-                .max_redirects(0)
-                .timeout_global(Some(Duration::from_secs(20)))
-                .build();
-            let res = if let Some(file) = attachment {
-                let boundary = format!("motorwatch{:x}",u128::from_le_bytes(random()?));
-                let body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n{payload}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"motorwatch.txt\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{file}\r\n--{boundary}--\r\n");
-                post.header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
-                    .send(body.as_bytes())
-            } else {
-                post.send_json(payload)
+        } else if k == "discord" {
+            let url = s("secret");
+            let join = if url.contains('?') { '&' } else { '?' };
+            for m in discord::messages(alerts) {
+                self.post(
+                    &format!("{url}{join}{}", discord::QUERY),
+                    &m.payload,
+                    m.list,
+                )?;
             }
-            .map_err(|_| anyhow::anyhow!("Webhook failed. Check URL and permissions."))?;
-            ensure!(
-                res.status().is_success(),
-                "Webhook did not accept the message"
-            );
+        } else {
+            self.post(s("secret"), &alert::payload(alerts), None)?;
         }
+        Ok(())
+    }
+    fn post(&self, url: &str, payload: &V, attachment: Option<String>) -> Result<()> {
+        let post = self
+            .http
+            .post(url)
+            .config()
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build();
+        let res = if let Some(file) = attachment {
+            let boundary = format!("motorwatch{:x}",u128::from_le_bytes(random()?));
+            let body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n{payload}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"motorwatch.txt\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{file}\r\n--{boundary}--\r\n");
+            post.header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+                .send(body.as_bytes())
+        } else {
+            post.send_json(payload)
+        }
+        .map_err(|_| anyhow::anyhow!("Webhook failed. Check URL and permissions."))?;
+        ensure!(
+            res.status().is_success(),
+            "Webhook did not accept the message"
+        );
         Ok(())
     }
 }
 
 #[cfg(test)]
-pub fn send(k: &str, v: &V, subject: &str, alerts: &[&alert::Alert]) -> Result<()> {
-    Delivery::new(&json!({(k):v})).send(k, subject, alerts)
+pub fn send(k: &str, v: &V, alerts: &[&alert::Alert]) -> Result<()> {
+    Delivery::new(&json!({(k):v})).send(k, alerts)
 }
 pub fn test(k: &str) -> Result<String> {
-    Delivery::new(&load()?).send(
-        k,
-        "Motorwatch | TEST · Simulated BMW i8 deal",
-        &[&alert::Alert::sample()],
-    )?;
+    Delivery::new(&load()?).send(k, &[&alert::Alert::sample()])?;
     Ok(format!("{k} test accepted"))
 }
 #[test]
@@ -414,7 +424,7 @@ fn deliver_simulated_webhooks_locally() -> Result<()> {
     let receiver = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
     let url = format!("http://{}/", receiver.server_addr());
     let server = thread::spawn(move || {
-        for channel in ["discord", "generic", "large"] {
+        for channel in ["discord", "generic", "cards", "large"] {
             let mut req = receiver
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap()
@@ -425,20 +435,16 @@ fn deliver_simulated_webhooks_locally() -> Result<()> {
                 assert!(
                     body.contains("motorwatch.txt")
                         && body.contains("payload_json")
-                        && body.matches("TEST · Simulated deal").count() == 100
+                        && body.matches("This vehicle is made up").count() == 100
                 );
                 req.respond(tiny_http::Response::empty(204)).unwrap();
                 continue;
             }
+            let req_url = req.url().to_owned();
             let payload: V = serde_json::from_reader(req.as_reader()).unwrap();
-            if channel == "discord" {
-                assert!(
-                    payload["embeds"][0]["author"]["name"]
-                        .as_str()
-                        .unwrap()
-                        .contains("TEST")
-                );
-                assert!(payload["embeds"][0]["url"].is_string());
+            if channel != "generic" {
+                assert!(req_url.ends_with(discord::QUERY));
+                assert_eq!(payload["components"][0]["type"], 17);
             } else {
                 assert_eq!(payload["event"], "test");
                 assert_eq!(payload["vehicle"]["price_nzd"], 79000);
@@ -451,17 +457,11 @@ fn deliver_simulated_webhooks_locally() -> Result<()> {
             send(
                 "discord",
                 &json!({"secret":url}),
-                "Motorwatch | TEST",
                 &[&alert::Alert::sample(); 100],
             )?;
             continue;
         }
-        send(
-            channel,
-            &json!({"secret":url}),
-            "Motorwatch | TEST",
-            &[&alert::Alert::sample()],
-        )?;
+        send(channel, &json!({"secret":url}), &[&alert::Alert::sample()])?;
     }
     server.join().unwrap();
     Ok(())

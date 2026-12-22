@@ -46,10 +46,10 @@ export async function startApp(t,{site,live,channels=[],files={}}={}){
  // Status for each channel's next replies. `null` never answers.
  const inbox=[],reply={}
  const receiver=createServer(async(req,res)=>{
-  const channel=req.url.slice(1),text=String(Buffer.concat(await req.toArray()))
+  const [channel,query='']=req.url.slice(1).split('?'),text=String(Buffer.concat(await req.toArray()))
   if(reply[channel]===null)return
   const status=reply[channel]??204
-  if(status<300)inbox.push({channel,message:req.headers['content-type'].startsWith('application/json')?JSON.parse(text):text})
+  if(status<300)inbox.push({channel,query,message:req.headers['content-type'].startsWith('application/json')?JSON.parse(text):text})
   res.writeHead(status,status===302?{Location:'/elsewhere'}:{}).end()
  })
  await new Promise(done=>receiver.listen(0,'127.0.0.1',done))

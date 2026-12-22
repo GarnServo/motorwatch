@@ -1,6 +1,10 @@
-use lettre::message::MultiPart;
+use lettre::message::{Attachment, MultiPart, SinglePart};
 
-use crate::alert::{Alert, number};
+use crate::alert::{self, Alert, money};
+
+// Gmail cuts a message off after 102 KB. Later vehicles take one line each.
+const ROWS: usize = 40;
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -8,113 +12,212 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
-
-impl Alert {
-    fn card(&self) -> String {
-        let title = escape(&self.title);
-        let specs = escape(&self.specs());
-        let photo=self.image().map(|url|format!(r#"<img src="{url}" width="516" alt="" style="display:block;width:100%;max-width:516px;height:auto;border-radius:12px;margin:0 auto 24px">"#)).unwrap_or_default();
-        let cta = if let Some(url) = self.link() {
-            format!(
-                r##"<p style="margin:24px 0 0"><a class="cta" href="{}" style="display:inline-block;background:#1c1917;color:white;border-radius:999px;padding:14px 22px;font-size:15px;text-decoration:none;font-weight:600">View on Trade Me &nbsp;→</a></p>"##,
-                escape(url)
-            )
-        } else {
-            String::new()
-        };
-        let price = number(self.price);
-        if self.comparisons == 0 {
-            return format!(
-                "{photo}<h1>{title}</h1><p>{specs}</p><strong>NZ${price}</strong>{cta}"
-            );
-        }
-        let median = number(self.median.round() as i64);
-        let saving = number(self.saving());
-        let discount = self.discount();
-        let n = self.comparisons;
-        format!(
-            r##"{photo}
-<h1 style="font-size:28px;font-weight:500;letter-spacing:-.7px;line-height:1.18;margin:0 0 8px">{title}</h1>
-<p class="muted" style="font-size:15px;color:#57534d;margin:0 0 22px">{specs}</p>
-<p style="font-size:32px;letter-spacing:-1px;font-weight:500;margin:0 0 12px">NZ${price}</p>
-<span class="badge" style="display:inline-block;padding:6px 12px;background:#fff3eb;color:#ae380e;font-size:14px;border-radius:999px;font-weight:600">{discount:.1}% below median</span>
-<p class="muted" style="margin:16px 0 0;color:#57534d;line-height:1.6">NZ${saving} below the NZ${median} median for {n} comparable listings. This vehicle is excluded from the comparison.</p>
-{cta}"##
-        )
+fn linked(a: &Alert, inner: &str) -> String {
+    match a.link() {
+        Some(url) => format!(
+            r#"<a href="{}" style="color:inherit;text-decoration:none">{inner}</a>"#,
+            escape(url)
+        ),
+        None => inner.to_owned(),
     }
 }
+fn pill(class: &str, colours: &str, text: &str) -> String {
+    format!(
+        r#"<span class="{class}" style="display:inline-block;margin:3px 6px 3px 0;padding:3px 10px;line-height:1.5;vertical-align:middle;border-radius:999px;font-size:13px;font-weight:500;white-space:nowrap;{colours}">{text}</span>"#
+    )
+}
+fn pills(a: &Alert) -> String {
+    let mut pills = String::new();
+    if a.is_deal() {
+        let below = format!("{} below", money(a.saving()));
+        pills += &pill("tint", "color:#ae380e;background:#fff3eb", &below);
+    }
+    if let Some(n) = a.dropped {
+        let down = format!("Down {}", money(n));
+        pills += &pill("plain", "color:#57534d;background:#efeeed", &down);
+    }
+    pills
+}
 
-fn render(subject: &str, alert: &Alert) -> String {
-    let label = if alert.simulated {
-        "Test · Simulated deal"
-    } else {
-        "Deal alert"
+fn single(a: &Alert) -> String {
+    let label = match (a.simulated, a.is_deal()) {
+        (true, _) => "Test. This vehicle is made up.",
+        (_, true) => "Deal",
+        _ => "New vehicle",
     };
-    let content = alert.card();
-    let subject = escape(subject);
+    let mut html = format!(
+        r#"<p class="muted" style="margin:0 0 6px;color:#69635d;font-size:13px">{label}</p>
+<h1 class="ink" style="margin:0;color:#1c1917;font-size:26px;line-height:1.2;font-weight:500;letter-spacing:-.7px">{}</h1>
+<p class="body" style="margin:6px 0 18px;color:#57534d;font-size:15px;line-height:1.5">{}</p>
+<p class="ink" style="margin:0;color:#1c1917;font-size:32px;line-height:1.1;font-weight:500;letter-spacing:-1px">{}</p>
+<div>{}</div>"#,
+        linked(a, &escape(&a.title)),
+        escape(&a.specs()),
+        money(a.price),
+        pills(a)
+    );
+    if a.is_deal() {
+        html += &format!(
+            r#"<p class="body" style="margin:12px 0 0;color:#57534d;font-size:14px;line-height:1.5">{:.1}% under the {} median of {} similar vehicles.</p>"#,
+            a.discount(),
+            money(a.median.round() as i64),
+            a.comparisons
+        );
+    }
+    if let Some(url) = a.link() {
+        html += &format!(
+            r#"<p style="margin:22px 0 0"><a class="cta" href="{}" style="display:inline-block;background:#1c1917;color:#ffffff;border-radius:999px;padding:12px 22px;font-size:15px;font-weight:500;text-decoration:none">View on Trade Me</a></p>"#,
+            escape(url)
+        );
+    }
+    // Below the facts, because the only large photo is a square.
+    if let Some(url) = a.image(true) {
+        let photo = format!(
+            r#"<img src="{url}" width="542" alt="" style="display:block;width:100%;height:auto;border-radius:12px;margin-top:24px">"#
+        );
+        html += &linked(a, &photo);
+    }
+    html
+}
+
+fn row(a: &Alert) -> String {
+    let photo = match a.image(false) {
+        Some(url) => format!(
+            r#"<img src="{url}" width="128" height="96" alt="" style="display:block;border-radius:10px">"#
+        ),
+        None => {
+            r#"<div class="wash" style="height:72px;background:#efeeed;border-radius:10px"></div>"#
+                .into()
+        }
+    };
+    let median = if a.is_deal() {
+        format!(
+            r#"<div class="muted" style="margin-top:6px;color:#69635d;font-size:13px">Median {} of {} similar</div>"#,
+            money(a.median.round() as i64),
+            a.comparisons
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<table role="presentation" class="line" width="100%" cellspacing="0" cellpadding="0" style="border-top:1px solid #e6e4e1"><tr>
+<td class="thumb" width="128" valign="top" style="width:128px;padding:16px 16px 16px 0">{}</td>
+<td valign="top" style="padding:16px 0"><div class="ink" style="color:#1c1917;font-size:16px;line-height:1.35;font-weight:500;letter-spacing:-.2px">{}</div>
+<div class="muted" style="margin:2px 0 8px;color:#69635d;font-size:13px;line-height:1.5">{}</div>
+<div class="ink" style="color:#1c1917;font-size:19px;line-height:1.3;font-weight:500"><span style="margin-right:10px;letter-spacing:-.4px">{}</span>{}</div>{median}</td></tr></table>
+"#,
+        linked(a, &photo),
+        linked(a, &escape(&a.title)),
+        escape(&a.specs()),
+        money(a.price),
+        pills(a)
+    )
+}
+fn line(a: &Alert) -> String {
+    let below = if a.is_deal() {
+        format!(" · {} below", money(a.saving()))
+    } else {
+        String::new()
+    };
+    let title = linked(a, &escape(&a.title));
+    format!("<br>{title} · {}{below}\n", money(a.price))
+}
+
+fn digest(alerts: &[&Alert]) -> String {
+    let (rows, lines) = alerts.split_at(alerts.len().min(ROWS));
+    let mut html = format!(
+        r#"<h1 class="ink" style="margin:0 0 20px;color:#1c1917;font-size:26px;line-height:1.2;font-weight:500;letter-spacing:-.7px">{}</h1>
+"#,
+        alert::headline(alerts)
+    );
+    rows.iter().for_each(|a| html += &row(a));
+    if !lines.is_empty() {
+        html += &format!(
+            r#"<div class="line body" style="border-top:1px solid #e6e4e1;padding-top:16px;color:#57534d;font-size:14px;line-height:1.9">{} more"#,
+            lines.len()
+        );
+        lines.iter().for_each(|a| html += &line(a));
+        html += "</div>";
+    }
+    html
+}
+
+fn render(subject: &str, alerts: &[&Alert]) -> String {
     format!(
         include_str!("email.html"),
-        subject = subject,
-        label = label,
-        content = content
+        subject = escape(subject),
+        preview = escape(&alert::summary(alerts)),
+        content = match alerts {
+            [one] => single(one),
+            _ => digest(alerts),
+        },
+        footer = alert::found_by(alerts)
+            .map(|text| escape(&text) + ".<br>")
+            .unwrap_or_default(),
     )
 }
 
 pub fn parts(subject: &str, alerts: &[&Alert]) -> MultiPart {
-    if let [one] = alerts {
-        return MultiPart::alternative_plain_html(one.plain(), render(subject, one));
-    }
-    let mut content = String::new();
-    for a in alerts {
-        let title = escape(&a.title);
-        let link = a
-            .link()
-            .map(|url| {
-                format!(
-                    r##"<a style="color:inherit" href="{}">{title}</a>"##,
-                    escape(url)
-                )
-            })
-            .unwrap_or(title);
-        if a.comparisons == 0 {
-            content.push_str(&format!(
-                "<p>{link} · NZ${} · {}</p>",
-                number(a.price),
-                escape(&a.specs())
-            ));
-            continue;
-        }
-        content.push_str(&format!(r##"<div style="padding:16px 0;border-top:1px solid #a8a29e"><b>{link}</b><p class="muted" style="font-size:13px;margin:5px 0 10px">{}</p><strong>NZ${}</strong> &nbsp; <span class="badge" style="color:#ae380e;background:#fff3eb;padding:4px 8px;border-radius:12px">{:.1}% below</span><p class="muted" style="margin:8px 0 0;font-size:13px">Median NZ${} · {} comparisons</p></div>"##,escape(&a.specs()),number(a.price),a.discount(),number(a.median.round() as i64),a.comparisons));
-    }
-    let html = format!(
-        include_str!("email.html"),
-        subject = escape(subject),
-        label = "Deal digest",
-        content = content
+    // Mail apps draw no SVG, so the logo travels along as a small picture.
+    let mark = Attachment::new_inline("mark".into()).body(
+        include_bytes!("mark.png").to_vec(),
+        "image/png".parse().unwrap(),
     );
-    MultiPart::alternative_plain_html(
-        alerts
-            .iter()
-            .map(|a| a.plain())
-            .collect::<Vec<_>>()
-            .join("\n\n"),
-        html,
-    )
+    MultiPart::alternative()
+        .singlepart(SinglePart::plain(alert::plain(alerts)))
+        .multipart(
+            MultiPart::related()
+                .singlepart(SinglePart::html(render(subject, alerts)))
+                .singlepart(mark),
+        )
 }
+
 #[test]
-fn deal_and_test_mime() {
+fn one_vehicle_shows_its_facts_and_a_test_says_so() {
     let mut alert = Alert::sample();
+    alert.title = "<BMW> & i8".into();
+    alert.photo = Some("123.jpg".into());
     for simulated in [true, false] {
         alert.simulated = simulated;
-        let html = render("Motorwatch | <BMW> &", &alert);
-        assert!(
-            html.contains("NZ$79,000") && html.contains("10.5% below") && html.contains("NZ$9,250")
-        );
-        assert!(html.contains("&lt;BMW&gt; &amp;"));
-        assert_eq!(html.contains("Simulated deal"), simulated);
-        let mime = String::from_utf8(parts("Motorwatch", &[&alert]).formatted()).unwrap();
-        for part in ["multipart/alternative", "text/plain", "text/html"] {
-            assert!(mime.contains(part));
+        let html = render("Subject", &[&alert]);
+        for text in [
+            "&lt;BMW&gt; &amp; i8",
+            "$79,000",
+            "$9,250 below",
+            "Down $4,000",
+            "10.5% under the $88,250 median of 2",
+            "1024sq/123.jpg",
+            "View on Trade Me",
+            "Found by BMW i8",
+        ] {
+            assert!(html.contains(text), "{text}");
         }
+        assert!(!html.contains("<BMW>"));
+        assert_eq!(html.contains("made up"), simulated);
     }
+    let mime = String::from_utf8(parts("Subject", &[&alert]).formatted()).unwrap();
+    for part in ["multipart/alternative", "text/plain", "text/html", "<mark>"] {
+        assert!(mime.contains(part), "{part}");
+    }
+}
+#[test]
+fn a_digest_has_a_row_for_each_vehicle_until_gmail_would_cut_it() {
+    let deal = Alert {
+        photo: Some("123.jpg".into()),
+        ..Alert::sample()
+    };
+    let listing = Alert {
+        photo: None,
+        comparisons: 0,
+        dropped: None,
+        ..deal.clone()
+    };
+    let html = render("Subject", &[&deal, &listing]);
+    assert!(html.contains("1 deal and 1 new vehicle"));
+    assert_eq!(html.matches("352x264c/123.jpg").count(), 1);
+    assert_eq!(html.matches("Median $88,250").count(), 1);
+    let html = render("Subject", &[&deal; 100]);
+    assert!(html.contains("60 more"));
+    assert_eq!(html.matches("2014 BMW i8").count(), 100);
+    assert!(html.len() < 102_000, "{}", html.len());
 }

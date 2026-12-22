@@ -12,6 +12,11 @@ pub struct Alert {
     pub median: f64,
     pub comparisons: usize,
     pub simulated: bool,
+    // Why this message comes now. Filled in just before sending.
+    #[serde(skip)]
+    pub watches: Vec<String>,
+    #[serde(skip)]
+    pub dropped: Option<i64>,
 }
 
 pub fn number(value: i64) -> String {
@@ -24,6 +29,9 @@ pub fn number(value: i64) -> String {
         out.push(c)
     }
     out
+}
+pub fn money(value: i64) -> String {
+    format!("${}", number(value))
 }
 
 impl Alert {
@@ -39,6 +47,8 @@ impl Alert {
             transmission: Some("Automatic".into()),
             url: "https://www.trademe.co.nz/a/motors/cars/bmw/i8/search".into(),
             simulated: true,
+            watches: vec!["BMW i8".into()],
+            dropped: Some(4000),
         }
     }
     pub fn discount(&self) -> f64 {
@@ -47,10 +57,16 @@ impl Alert {
     pub fn saving(&self) -> i64 {
         (self.median - self.price as f64).round() as i64
     }
-    pub fn image(&self) -> Option<String> {
+    pub fn is_deal(&self) -> bool {
+        self.comparisons > 0
+    }
+    // The large photo, or the crop that the dashboard's list uses.
+    pub fn image(&self, large: bool) -> Option<String> {
         let id = self.photo.as_deref()?.strip_suffix(".jpg")?;
-        (!id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
-            .then(|| format!("https://trademe.tmcdn.co.nz/photoserver/1024sq/{id}.jpg"))
+        (!id.is_empty() && id.bytes().all(|c| c.is_ascii_digit())).then(|| {
+            let size = if large { "1024sq" } else { "352x264c" };
+            format!("https://trademe.tmcdn.co.nz/photoserver/{size}/{id}.jpg")
+        })
     }
     pub fn link(&self) -> Option<&str> {
         crate::vehicle_link(&self.url).then_some(&self.url)
@@ -67,166 +83,159 @@ impl Alert {
         .join(" · ")
     }
     pub fn plain(&self) -> String {
-        if self.comparisons == 0 {
-            return format!(
-                "{}\nNZ${}\n{}\n{}",
-                self.title,
-                self.price,
-                self.specs(),
-                self.link().unwrap_or("")
-            );
+        let mut lines = vec![self.title.clone(), money(self.price)];
+        if self.simulated {
+            lines.insert(0, "Test. This vehicle is made up.".into());
         }
-        let prefix = if self.simulated {
-            "TEST · Simulated deal\n"
-        } else {
-            ""
-        };
-        format!(
-            "{prefix}{}   NZ${}\n{:.1}% below NZ${:.0} median ({} comparable listings)\n{}\n{}",
-            self.title,
-            self.price,
-            self.discount(),
-            self.median,
-            self.comparisons,
-            self.specs(),
-            self.link().unwrap_or("")
-        )
+        if let Some(n) = self.dropped {
+            lines
+                .last_mut()
+                .unwrap()
+                .push_str(&format!(" (down {})", money(n)));
+        }
+        if self.is_deal() {
+            lines.push(format!(
+                "{} below ({:.1}%) the {} median of {} similar vehicles",
+                money(self.saving()),
+                self.discount(),
+                money(self.median.round() as i64),
+                self.comparisons
+            ));
+        }
+        lines.push(self.specs());
+        lines.extend(self.link().map(str::to_owned));
+        lines.retain(|line| !line.is_empty());
+        lines.join("\n")
     }
-    pub fn webhook(&self, channel: &str, subject: &str) -> Value {
-        if self.comparisons == 0 && channel != "discord" {
-            return json!({"event":"match","title":subject,"message":self.plain(),"vehicle":{"title":self.title,"price_nzd":self.price,"url":self.link(),"image":self.image(),"kilometres":self.kilometres,"transmission":self.transmission,"location":self.location}});
+    pub fn webhook(&self, subject: &str) -> Value {
+        if !self.is_deal() {
+            return json!({"event":"match","title":subject,"message":self.plain(),"vehicle":{"title":self.title,"price_nzd":self.price,"url":self.link(),"image":self.image(true),"kilometres":self.kilometres,"transmission":self.transmission,"location":self.location}});
         }
-        if channel != "discord" {
-            return json!({"event":if self.simulated{"test"}else{"deal"},"title":subject,"message":self.plain(),
- "vehicle":{"title":self.title,"price_nzd":self.price,"url":self.link(),"image":self.image(),"kilometres":self.kilometres,"transmission":self.transmission,"location":self.location},
- "median_nzd":self.median,"comparisons":self.comparisons,"discount_percent":(self.discount()*10.).round()/10.});
-        }
-        let mut embed = json!({
-        "color":0xfe551b,
-        "author":{"name":if self.simulated{"Motorwatch  /  TEST · Simulated deal"}else{"Motorwatch  /  Deal alert"}},
-        "title":self.title.chars().take(125).collect::<String>(),
-        "description":format!("**{:.1}% below median** · NZ${} less than comparable listings\n{}",self.discount(),number(self.saving()),self.specs().chars().take(400).collect::<String>()),
-        "fields":[{"name":"Listing price","value":format!("NZ${}",number(self.price)),"inline":true},
-        {"name":"Median price","value":format!("NZ${}",number(self.median.round() as i64)),"inline":true},
-        {"name":"Comparisons","value":self.comparisons.to_string(),"inline":true}],
-        "footer":{"text":subject.chars().take(180).collect::<String>()}
-        });
-        if self.comparisons == 0 {
-            embed["author"]["name"] = json!("Motorwatch  /  Listing match");
-            embed["description"] = json!(self.specs());
-            embed["fields"].as_array_mut().unwrap().truncate(1);
-        }
-        if let Some(url) = self.link() {
-            embed["url"] = json!(url)
-        }
-        if let Some(url) = self.image() {
-            embed["image"] = json!({"url":url})
-        }
-        json!({"embeds":[embed],"allowed_mentions":{"parse":[]}})
+        json!({"event":if self.simulated{"test"}else{"deal"},"title":subject,"message":self.plain(),
+ "vehicle":{"title":self.title,"price_nzd":self.price,"url":self.link(),"image":self.image(true),"kilometres":self.kilometres,"transmission":self.transmission,"location":self.location},
+ "median_nzd":self.median,"comparisons":self.comparisons,"discount_percent":(self.discount()*10.).round()/10.})
     }
-}
-#[test]
-fn realistic_payloads() {
-    let mut a = Alert::sample();
-    a.photo = Some("123.jpg".into());
-    let d = a.webhook("discord", "Test");
-    assert_eq!(d["embeds"][0]["color"], 0xfe551b);
-    assert!(
-        d["embeds"][0]["description"]
-            .as_str()
-            .unwrap()
-            .contains("10.5%")
-    );
-    assert!(d["embeds"][0]["image"]["url"].is_string());
-    assert_eq!(d["allowed_mentions"]["parse"], json!([]));
-    assert_eq!(a.webhook("generic", "Test")["event"], "test");
-    a.simulated = false;
-    a.photo = None;
-    assert!(
-        a.webhook("discord", "alert")["embeds"][0]
-            .get("image")
-            .is_none()
-    );
-    assert_eq!(a.webhook("generic", "alert")["event"], "deal");
 }
 
-pub fn digest(k: &str, subject: &str, alerts: &[&Alert]) -> (Value, Option<String>) {
-    if let [a] = alerts {
-        return (a.webhook(k, subject), None);
-    }
-    if k != "discord" {
-        return (
-            json!({"event":"digest","title":subject,"deals":alerts.iter().map(|a|a.webhook(k,subject)).collect::<Vec<_>>()}),
-            None,
-        );
-    }
-    let mut lines = String::new();
-    let mut file = None;
-    for a in alerts {
-        let title: String = a
-            .title
-            .chars()
-            .filter(|c| !c.is_control() && !"[]*_~|`\\".contains(*c))
-            .take(80)
-            .collect();
-        let link = a
-            .link()
-            .map(|u| format!("[{title}]({})", u.replace(')', "%29")))
-            .unwrap_or(title);
-        let line = if a.comparisons == 0 {
-            format!("{link}\n**NZ${}** · {}\n\n", number(a.price), a.specs())
-        } else {
-            format!(
-                "{link}\n**NZ${}** · {:.1}% below NZ${} median\n\n",
-                number(a.price),
-                a.discount(),
-                number(a.median.round() as i64)
-            )
-        };
-        if lines.encode_utf16().count() + line.encode_utf16().count() > 4000 {
-            lines.push_str("Full digest attached as motorwatch.txt");
-            file = Some(
-                alerts
-                    .iter()
-                    .map(|a| a.plain())
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            );
-            break;
-        }
-        lines.push_str(&line);
-    }
-    (
-        json!({"allowed_mentions":{"parse":[]},"embeds":[{"author":{"name":"Motorwatch  /  Deal digest"},"color":0xfe551b,"title":subject,"description":lines}]}),
-        file,
-    )
+pub fn plain(alerts: &[&Alert]) -> String {
+    alerts
+        .iter()
+        .map(|a| a.plain())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
+
+// "3 deals and 1 new vehicle"
+pub fn headline(alerts: &[&Alert]) -> String {
+    let deals = alerts.iter().filter(|a| a.is_deal()).count();
+    [(deals, "deal"), (alerts.len() - deals, "new vehicle")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+fn best(alerts: &[&Alert]) -> Option<String> {
+    let deals = alerts.iter().filter(|a| a.is_deal());
+    let top = deals.map(|a| a.discount()).max_by(f64::total_cmp)?;
+    let up_to = if alerts.len() > 1 { "up to " } else { "" };
+    Some(format!("{up_to}{top:.0}% below similar vehicles"))
+}
+// The watches behind a message, so nobody wonders why it came.
+pub fn found_by(alerts: &[&Alert]) -> Option<String> {
+    let mut names: Vec<&str> = vec![];
+    for name in alerts.iter().flat_map(|a| &a.watches) {
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    let more = names.len().saturating_sub(3);
+    names.truncate(3);
+    let list = names.join(", ");
+    match (names.len(), more) {
+        (0, _) => None,
+        (_, 0) => Some(format!("Found by {list}")),
+        _ => Some(format!("Found by {list} and {more} more")),
+    }
+}
+pub fn summary(alerts: &[&Alert]) -> String {
+    let mut best = best(alerts);
+    if let Some(text) = &mut best {
+        text[..1].make_ascii_uppercase();
+    }
+    [best, found_by(alerts)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+// Everything that decides whether to open the message.
+pub fn subject(alerts: &[&Alert]) -> String {
+    let what = match alerts {
+        [one] => {
+            let test = if one.simulated { "Test: " } else { "" };
+            let title: String = one.title.chars().filter(|c| !c.is_control()).collect();
+            format!("{test}{title} · {}", money(one.price))
+        }
+        _ => headline(alerts),
+    };
+    match best(alerts) {
+        Some(best) => format!("{what} · {best}"),
+        None => what,
+    }
+}
+
+// What a generic webhook receives.
+pub fn payload(alerts: &[&Alert]) -> Value {
+    let subject = subject(alerts);
+    if let [one] = alerts {
+        return one.webhook(&subject);
+    }
+    json!({"event":"digest","title":subject,"deals":alerts.iter().map(|a|a.webhook(&subject)).collect::<Vec<_>>()})
+}
+
 #[test]
-fn digest_limits() {
-    let a = Alert::sample();
-    let (embed, file) = digest("discord", "test", &[&a; 10]);
-    assert!(file.is_none());
+fn a_message_says_what_and_why() {
+    let deal = Alert::sample();
+    let listing = Alert {
+        comparisons: 0,
+        simulated: false,
+        dropped: None,
+        watches: ["BMW i8", "Coupes", "Hybrids", "Any"]
+            .map(String::from)
+            .to_vec(),
+        ..deal.clone()
+    };
     assert_eq!(
-        embed["embeds"][0]["description"]
-            .as_str()
-            .unwrap()
-            .matches("NZ$79,000")
-            .count(),
-        10
+        subject(&[&deal]),
+        "Test: 2014 BMW i8 · $79,000 · 10% below similar vehicles"
+    );
+    assert_eq!(subject(&[&listing]), "2014 BMW i8 · $79,000");
+    assert_eq!(subject(&[&listing, &listing]), "2 new vehicles");
+    let both = [&deal, &listing, &deal];
+    assert_eq!(
+        subject(&both),
+        "2 deals and 1 new vehicle · up to 10% below similar vehicles"
     );
     assert_eq!(
-        digest("discord", "test", &[&a; 100])
-            .1
-            .unwrap()
-            .matches("BMW")
-            .count(),
-        100
+        summary(&both),
+        "Up to 10% below similar vehicles · Found by BMW i8, Coupes, Hybrids and 1 more"
     );
     assert_eq!(
-        digest("generic", "test", &[&a; 15]).0["deals"]
-            .as_array()
-            .unwrap()
-            .len(),
-        15
+        deal.plain().lines().collect::<Vec<_>>(),
+        [
+            "Test. This vehicle is made up.",
+            "2014 BMW i8",
+            "$79,000 (down $4,000)",
+            "$9,250 below (10.5%) the $88,250 median of 2 similar vehicles",
+            "37,465 km · Automatic · Christchurch City, Canterbury",
+            "https://www.trademe.co.nz/a/motors/cars/bmw/i8/search"
+        ]
     );
+    assert!(!listing.plain().contains("median"));
+    let events: Vec<_> = [payload(&[&deal]), payload(&[&listing]), payload(&both)]
+        .iter()
+        .map(|p| p["event"].clone())
+        .collect();
+    assert_eq!(events, ["test", "match", "digest"]);
 }

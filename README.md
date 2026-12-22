@@ -195,8 +195,8 @@ The first start converts them into watches. A search and the alert rules for the
 
 | Channel | What you receive |
 | --- | --- |
-| Email | HTML with a plain-text alternative. Use an SMTP preset or a custom server with TLS. |
-| Discord | An embed with prices and listing links. Large digests include the full list as a text attachment. |
+| Email | HTML with photos and a plain-text alternative. Use an SMTP preset or a custom server with TLS. |
+| Discord | A card with a photo, price and listing link for each vehicle. Large digests include the full list as a text file. |
 | HTTPS webhook | JSON with an `event` of `test`, `deal`, or `digest`. A digest contains a `deals` array. |
 
 Each channel receives a listing once at a given price, even when several watches match. If delivery fails, the next run retries deals that still qualify. Check **Activity** for errors.

@@ -6,6 +6,7 @@
 !src/*.html
 !src/*.css
 !src/*.js
+!src/*.png
 !src/fonts/
 !src/fonts/*/
 !src/fonts/*/LICENSE

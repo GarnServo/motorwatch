@@ -285,6 +285,8 @@ fn calculate(
             price,
             median,
             comparisons: n,
+            watches: vec![],
+            dropped: None,
         };
         out.push(Deal {
             id,
@@ -468,15 +470,7 @@ pub fn notify(c: &Connection, names: &[String]) -> Result<String> {
     let mut delivery = notify::Delivery::new(&cfg);
     deliver(c, &items, |k, alerts| {
         activity::report(format!("Sending {} vehicles via {k}", alerts.len()), 0, 0);
-        delivery.send(
-            k,
-            &format!(
-                "Motorwatch | {} matching vehicle{}",
-                alerts.len(),
-                if alerts.len() == 1 { "" } else { "s" }
-            ),
-            alerts,
-        )
+        delivery.send(k, alerts)
     })
 }
 fn deliver(
@@ -494,14 +488,17 @@ fn deliver(
         // Commit each accepted batch before attempting the next. Retries use
         // the same (channel, vehicle, price) history as single digests.
         for batch in group.chunks(500) {
-            let selected: Vec<_> = batch
+            let selected = batch
                 .iter()
                 .map(|i| {
                     let mut alert = i.deal.alert.clone();
                     (alert.median, alert.comparisons) = i.comparison(k);
-                    alert
+                    alert.watches = i.rules.clone();
+                    let history = prices::history(c, &i.deal.id, None)?;
+                    alert.dropped = prices::dropped(&history, Some(alert.price));
+                    Ok(alert)
                 })
-                .collect();
+                .collect::<Result<Vec<_>>>()?;
             if let Err(e) = send(k, &selected.iter().collect::<Vec<_>>()) {
                 errors.push(format!("{k}: {e}"));
                 break;
@@ -900,13 +897,8 @@ fn transmission_is_required_for_candidates_and_every_comparison() -> Result<()> 
     assert_eq!(all.len(), 3);
     assert!(all.iter().all(|d| d.id.starts_with('m')));
     let alert = &all[0].alert;
-    assert_eq!(alert.webhook("generic", "test")["event"], "match");
-    assert!(
-        !alert
-            .webhook("discord", "test")
-            .to_string()
-            .contains("median")
-    );
+    assert_eq!(alert.webhook("test")["event"], "match");
+    assert!(!alert.webhook("test").to_string().contains("median"));
     Ok(())
 }
 
