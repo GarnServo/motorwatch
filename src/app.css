@@ -468,8 +468,6 @@ th[aria-sort] button span{color:var(--burnt)}
  .vehicle-switch::before{transition:transform .18s ease}
  .vehicle-switch label{transition:color .18s ease}
 }
-.vehicle-fields{display:contents}
-.vehicle-fields:disabled{display:none}
 
 #channels{border-block:1px solid var(--line)}
 #integration .block>*+*{margin-block-start:12px}
@@ -564,9 +562,13 @@ body[data-view=listings] h1{font-size:28px;margin:0}
 .paste{margin-block-end:18px;padding:14px 16px;border-radius:12px;background:var(--soft)}
 .more{margin-block-start:18px}
 .more .grid,.tuning .grid{padding-block:12px 4px}
-.try{justify-content:flex-start;padding-block-start:14px;border-block-start:1px solid var(--line)}
-.more+.try{border:0}
-#found{font-size:14px}
+.try{display:flex;align-items:center;gap:12px;margin-inline-end:auto;min-width:0}
+.try button{flex:none}
+#found{font-size:14px;line-height:1.35}
+@media(max-width:640px){
+ .save{flex-wrap:wrap}
+ .save .try{order:-1;flex-basis:100%}
+}
 .choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-block-end:18px}
 .choice{position:relative;border:1px solid var(--edge);border-radius:14px;padding:14px 16px;cursor:pointer;align-content:start}
 .choice input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
@@ -585,15 +587,36 @@ body[data-view=listings] h1{font-size:28px;margin:0}
 .route{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:14px}
 .route button{min-height:34px}
 .save{position:sticky;bottom:0;z-index:2;display:flex;gap:10px;justify-content:flex-end;align-items:center;padding:14px 0;background:linear-gradient(transparent,var(--paper) 14px)}
-.save .danger{margin-inline-end:auto}
 
+.day{margin-block-end:28px}
+.day h2{font-size:16px;margin-block-end:10px}
 .run ul{list-style:none;margin:10px 0 6px;padding:0;display:grid;gap:4px;max-width:520px}
 .run li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 16px;font-size:14px;border-block-end:1px dashed var(--line);padding-block:4px}
 .run li small{grid-column:1/-1}
 .run>p{font-size:13px}
 .quiet summary{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--body);cursor:pointer}
+.quiet summary small{margin-inline-start:auto}
+.quiet summary::after{content:"+";font-size:18px;line-height:1}
+.quiet[open] summary::after{content:"−"}
+.run li:last-child{border:0}
 .quiet p{font-size:13px;color:var(--muted)}
 .switch{flex:none}
+#integration .preferences{border-block-end:0;padding:14px 24px}
+#integration .preferences[open]{padding-block-end:24px}
+#integration #connect .preferences{padding-inline:0}
+
+kbd{display:inline-grid;place-items:center;min-width:24px;height:24px;padding-inline:6px;border:1px solid var(--line);border-radius:6px;background:var(--soft);color:var(--muted);font:500 12px/1 Inter,sans-serif}
+.search kbd{position:absolute;right:12px;top:50%;translate:0 -50%}
+.search:has(input:is(:focus,:not(:placeholder-shown))) kbd{display:none}
+@media(max-width:809px),(pointer:coarse){.search kbd{display:none}}
+.keys{margin:10px 0 0;display:grid;gap:8px}
+.keys div{display:grid;grid-template-columns:72px 1fr;align-items:center}
+.keys dd{margin:0}
+/* The ring goes around the whole vehicle, not through the text in it. */
+:is(tr,.deal) .title:focus-visible{outline:none}
+:is(tr,.deal):has(.title:focus-visible){outline:3px solid var(--ring);outline-offset:-3px}
+/* A vehicle reached by key stays clear of the pinned search row. */
+#results tbody tr,.deal{scroll-margin-block:72px 12px}
 
 /* One size for every vehicle, so opening and stepping never move it. */
 dialog.wide-view{width:min(1080px,95vw);height:min(920px,90dvh)}

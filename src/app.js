@@ -10,6 +10,7 @@ import { closeEditor, editor, onWatchChange, pause, removeWatch, unsaved, watchL
 import { activity, showEarlier } from './ui/activity.js'
 import { closeMenu, currentView, installNavigation, openVehicleId, pushVehicle, settled } from './ui/navigation.js'
 import { foldDescription, openSheet, stepVehicle, vehicle } from './ui/dialogs.js'
+import { installShortcuts } from './ui/shortcuts.js'
 import { announce, listen } from './ui/live.js'
 
 const {channelEdit,settings}=createSettings({render})
@@ -27,6 +28,23 @@ function showVehicle(id,evidence){
  const pending=settled()
  if(pending)pending.then(open)
  else open()
+}
+
+installShortcuts(id=>toggleSaved(id,true).catch(error))
+async function toggleSaved(id,keepTitle){
+ const action='save:'+id,find=()=>[...(dialog.open?dialog:content).querySelectorAll('[data-act^="save:"]')].find(b=>b.dataset.act===action)
+ const rowIndex=find()?.closest('tr')?.sectionRowIndex
+ saved.has(id)?saved.delete(id):saved.add(id)
+ persist('motorwatch.saved',[...saved])
+ for(const b of document.querySelectorAll('[data-act^="save:"]')){
+  if(b.dataset.act!==action)continue
+  b.classList.toggle('on',saved.has(id))
+  b.setAttribute('aria-pressed',String(saved.has(id)))
+ }
+ if($('#results')&&!reviewing())await results()
+ const button=find(),title=keepTitle&&button?.closest('tr,.deal')?.querySelector('.title')
+ if(button)(title||button).focus({preventScroll:true})
+ else listingFocus(rowIndex,keepTitle?'.title':'.bookmark button').focus()
 }
 
 function refresh(){
@@ -261,20 +279,7 @@ document.addEventListener('click',async e=>{
  case 'more':foldDescription();break
  case 'evidence':showVehicle(v,true);break
  case 'car':showVehicle(v,reviewing());break
- case 'save':
- const rowIndex=e.target.closest('tr')?.sectionRowIndex
- saved.has(v)?saved.delete(v):saved.add(v)
- persist('motorwatch.saved',[...saved])
- for(const b of document.querySelectorAll('[data-act^="save:"]')){
-  if(b.dataset.act!==action)continue
-  b.classList.toggle('on',saved.has(v))
-  b.setAttribute('aria-pressed',String(saved.has(v)))
- }
- if($('#results')&&!reviewing())await results()
- const focusTarget=[...(dialog.open?dialog:content).querySelectorAll('[data-act^="save:"]')].find(b=>b.dataset.act===action)
- if(focusTarget)focusTarget.focus({preventScroll:true})
- else listingFocus(rowIndex,'.bookmark button').focus()
- break
+ case 'save':await toggleSaved(v);break
  case 'model':changeQuery({selectedModel:v});list();break
  case 'check':run('scraper',{watch:v}).catch(error);break
  case 'pause':pause(v).catch(error);break

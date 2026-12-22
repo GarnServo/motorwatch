@@ -132,7 +132,7 @@ A watch holds everything about one kind of vehicle: what to look for, how often 
 2. Paste the address of a Trade Me car or motorcycle search to fill in the form, or enter `mazda` for **Make** and `mx-5` for **Models**.
 3. Open **More filters** and set **Transmission** to `Manual`. Select **See what this finds** to count the vehicles on Trade Me now.
 4. Choose when to be told, how often to check and which channels to use. Select **Create watch**. Motorwatch checks new names with Trade Me, saves the watch and starts its first check.
-5. Open **Vehicles** to see the results. The name of a watch and its vehicle count open only what that watch found. They appear while the check is running, and their details fill in afterwards. **Activity** shows what each watch found and how long the check took.
+5. Open **Vehicles** to see the results. The name of a watch and its vehicle count open only what that watch found. They appear while the check is running, and their details fill in afterwards. **Activity** shows the new vehicles of each day, what each watch found and how long the check took. Checks that found nothing new are folded together.
 
 Each eligible vehicle shows its asking price, the model median, the gap and the number of priced listings. Use **Filters** to narrow the list. Active filters appear above the results and can be removed one by one. The page address holds the filters, the sort order and the open vehicle, so you can bookmark a view, share it between tabs or use the Back button.
 
@@ -141,6 +141,8 @@ Open the title for photos, the description from the seller, specifications and h
 Select **Matches a watch** on a vehicle to see why it matched next to the active market comparison. If the inventory changed between reads, select **Reload data** to check again.
 
 Hover over the price line on a market card to preview a listing. On a touchscreen, tap the line or slide along it. Use the arrows to browse listings that share a price. Select **View listing** to open the full details. With a keyboard, focus the line and use the arrow keys, Enter, and Escape. Select the model name to show only that model.
+
+Press `/` to search, `J` and `K` to move through the list, Enter to open a vehicle and `S` to save it. Press `?` to see every shortcut. Tab stops at one market card and its price line. Use the left and right arrow keys to move between cards.
 
 ### Narrow a watch
 

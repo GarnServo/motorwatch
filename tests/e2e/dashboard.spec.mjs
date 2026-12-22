@@ -694,6 +694,134 @@ suite('dashboard',{concurrency:2},()=>{
   assert.deepEqual(await dialog.boundingBox(),before)
  })
 
+ test('P-12 vehicles are searched, walked, saved and opened from the keyboard',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app),dialog=page.getByRole('dialog'),{keyboard}=page
+  await page.locator('#results tbody tr').first().waitFor()
+  const row=()=>page.evaluate(()=>document.activeElement.matches('.title')?document.activeElement.closest('[data-id]').dataset.id:null)
+  const ids=await page.locator('#results tbody tr').evaluateAll(rows=>rows.map(r=>r.dataset.id))
+  await keyboard.press('/')
+  await keyboard.type('jks')
+  assert.equal(await page.getByLabel('Search vehicles').inputValue(),'jks')
+  await page.getByLabel('Search vehicles').fill('')
+  await shows(app,page,ids)
+  await page.getByLabel('Search vehicles').blur()
+  await keyboard.press('j')
+  assert.equal(await row(),ids[0])
+  await keyboard.press('j')
+  await keyboard.press('j')
+  await keyboard.press('k')
+  assert.equal(await row(),ids[1])
+  await keyboard.press('s')
+  await button(page,'Save listing '+ids[1]).and(page.locator('[aria-pressed=true]')).waitFor()
+  // Saving keeps the place in the list, so Enter still opens the vehicle.
+  await page.waitForFunction(id=>document.activeElement.matches('.title')&&document.activeElement.closest('tr').dataset.id===id,ids[1])
+  await keyboard.press('Enter')
+  await see(dialog,'Trade Me #'+ids[1])
+  await keyboard.press('s')
+  await dialog.locator('[data-act^="save:"][aria-pressed=false]').waitFor()
+  await keyboard.press('Escape')
+  await dialog.waitFor({state:'hidden'})
+  // A combination belongs to the browser.
+  await page.getByLabel('Search vehicles').blur()
+  await page.evaluate(()=>document.activeElement.blur())
+  await keyboard.press('Alt+j')
+  assert.equal(await row(),null)
+  await keyboard.press('?')
+  await see(dialog,'Keyboard shortcuts')
+  await keyboard.press('Escape')
+  await dialog.waitFor({state:'hidden'})
+ })
+
+ test('P-13 the price cards take few presses of Tab, and arrow keys move between them',async t=>{
+  const cars=['mx-5','axela','demio','cx-5','atenza'].flatMap((model,m)=>[1,2].map(i=>car(101+m*10+i,{model,price:15000+m*900+i*700})))
+  const {app}=await collected(t,{cars,watch:{name:'Cars',filter:{}}}),page=await openPage(t,app)
+  await page.locator('.market').nth(4).waitFor()
+  const filters=button(page,/^Filters/),inTable=()=>page.evaluate(()=>!!document.activeElement.closest('#results'))
+  await filters.focus()
+  let presses=0
+  while(!await inTable()&&presses<12){await page.keyboard.press('Tab');presses++}
+  // The card, its price line and, in Firefox, the strip that scrolls.
+  assert.ok(presses<=4,presses+' presses')
+  const card=()=>page.evaluate(()=>[...document.querySelectorAll('.market')].indexOf(document.activeElement.closest('.market')))
+  await page.locator('.market h2 button').first().focus()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  assert.equal(await card(),2)
+  await page.keyboard.press('End')
+  assert.equal(await card(),4)
+  await page.keyboard.press('ArrowLeft')
+  // Tab now reaches the price line of the same card.
+  await page.keyboard.press('Tab')
+  assert.equal(await card(),3)
+  assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('role')),'slider')
+ })
+
+ test('P-14 activity is grouped by day, leads with new vehicles and folds checks without any',async t=>{
+  const {app,site}=await collected(t)
+  await app.run('scraper')
+  await app.run('scraper')
+  await app.stop()
+  const db=new DatabaseSync(join(app.data,'motorwatch.db'))
+  const day=86400000,first=db.prepare('SELECT id,started,finished FROM runs ORDER BY id').all()[0]
+  const back=time=>new Date(Date.parse(time)-day).toISOString()
+  db.prepare('UPDATE runs SET started=?,finished=? WHERE id=?').run(back(first.started),back(first.finished),first.id)
+  db.close()
+  await app.launch()
+  const page=await openPage(t,app,'/activity')
+  const days=page.getByRole('heading',{level:2})
+  await days.first().waitFor()
+  assert.deepEqual(await days.allInnerTexts(),['Today','Yesterday'])
+  await page.getByRole('heading',{name:'4 new vehicles'}).waitFor()
+  await see(page,'2 checks found nothing new')
+  assert.doesNotMatch(await page.locator('#content').innerText(),/verified|details updated/)
+  site.cars.push(car(105))
+  await app.run('scraper')
+  await page.getByRole('heading',{name:'1 new vehicle',exact:true}).waitFor()
+  await see(page,'Checked MX-5')
+ })
+
+ test('C-18 what a watch finds stays in view beside the save button',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app,'/watches/new')
+  await page.getByLabel('Make',{exact:true}).fill('mazda')
+  await page.getByLabel('Models, separated by commas').fill('mx-5')
+  for(const [width,height] of [[1280,700],[360,700]]){
+   await page.setViewportSize({width,height})
+   await page.evaluate(()=>scrollTo(0,0))
+   await button(page,'See what this finds').click()
+   const found=page.locator('#found',{hasText:'on Trade Me now'})
+   await found.waitFor()
+   assert.equal(await page.evaluate(()=>scrollY),0)
+   const box=await found.boundingBox()
+   assert.ok(box.y+box.height<=height,'the result is out of view at '+width)
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'sideways scrolling at '+width)
+  }
+  // A result never describes another search.
+  await page.getByLabel('Latest year').fill('2015')
+  assert.equal(await page.locator('#found').innerText(),'')
+ })
+
+ test('C-19 a watch without a schedule says so once',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app,'/watches')
+  await see(page,'Only when I ask')
+  assert.equal(await page.locator('.watch dl div',{hasText:'Schedule'}).locator('dd').innerText(),'Only when I ask')
+ })
+
+ test('M-09 settings show one switch for assistants until it is on',async t=>{
+  const app=await startApp(t),page=await openPage(t,app,'/settings')
+  const mcp=page.getByLabel('Enable MCP'),readOnly=page.getByLabel('Read only for all clients')
+  await mcp.waitFor()
+  assert.equal(await readOnly.isVisible(),false)
+  // Access can still be limited before it is given.
+  await page.getByText('Permissions',{exact:true}).click()
+  await readOnly.check()
+  await page.getByText('Permissions',{exact:true}).click()
+  await mcp.check()
+  await readOnly.waitFor()
+  assert.ok(await readOnly.isChecked())
+  await mcp.uncheck()
+  await readOnly.waitFor({state:'hidden'})
+ })
+
  const axe=readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'),'utf8')
  for(const colorScheme of ['light','dark'])test(`P-01 P-02 P-04 every page fits and is accessible, ${colorScheme}`,async t=>{
   const {app,watch}=await collected(t,{watch:deals,channels:['generic']})

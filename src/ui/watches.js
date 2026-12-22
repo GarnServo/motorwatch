@@ -56,7 +56,7 @@ export function nextCheck(w,now=Temporal.Now.zonedDateTimeISO('Pacific/Auckland'
 }
 function timing(w){
  const next=nextCheck(w)
- if(!next)return w.paused?'Paused':'Checks only when you ask'
+ if(!next)return w.paused?'Paused':''
  const today=Temporal.Now.plainDateISO('Pacific/Auckland').equals(next.toPlainDate())
  const time=next.toLocaleString('en-NZ',{hour:'numeric',minute:'2-digit'})
  return 'Next check '+(today?'today':'tomorrow')+' at '+time
@@ -79,7 +79,7 @@ function card(w){
  ${w.paused?'<span class="tag">Paused</span>':''}</div>
  ${check?.problem?`<div class="problem"><p>${esc(check.problem)}.</p><a class="btn" href="/watches/${encodeURIComponent(w.id)}">Fix</a></div>`:''}
  <dl><div><dt>Last check</dt><dd>${count}</dd></div>
- <div><dt>Schedule</dt><dd>${esc(cadence(w))}<small>${esc(timing(w))}</small></dd></div>
+ <div><dt>Schedule</dt><dd>${esc(cadence(w))}${timing(w)?`<small>${esc(timing(w))}</small>`:''}</dd></div>
  <div><dt>Tells you about</dt><dd>${esc(alertSummary(w))}${deals?`<small><a class="link" href="/?tab=deals">${deals} matching now</a></small>`:''}</dd></div></dl>
  <div class="line actions"><a class="btn" href="/watches/${encodeURIComponent(w.id)}">Edit<span class="sr"> ${esc(w.name)}</span></a>
  ${btn('check:'+esc(w.id),'Check now<span class="sr"> '+esc(w.name)+'</span>')}
@@ -226,7 +226,6 @@ function mount(open=false){
  <small class="wide" id="price-note">Vehicles outside this price range are not collected. Deals are then judged against those vehicles alone. To keep the whole market for comparison, leave this empty and set a price under “When should we tell you?”.</small>
  </div>
  <details class="preferences more" ${open?'open':''}><summary><span>More filters</span></summary><div class="grid">${moreFilters(f,bike)}</div></details>
- <div class="line try"><button type="button" id="try">See what this finds</button><div id="found" role="status"></div></div>
  </section>
 
  <section class="panel block"><h2>When should we tell you?</h2>
@@ -249,7 +248,7 @@ function mount(open=false){
 
  <section class="panel block"><label>Name<input type="text" name="name" maxlength="80" value="${esc(draft.name)}" autocomplete="off"></label></section>
  <div class="error" role="alert"></div>
- <div class="save">${original?btn('delete-watch','Delete','','danger'):''}<a class="btn" href="/watches">Cancel</a>${submit(original?'Save changes':'Create watch')}</div>
+ <div class="save">${original?btn('delete-watch','Delete','','danger'):''}<div class="try"><button type="button" id="try">See what this finds</button><div id="found" role="status"></div></div><a class="btn" href="/watches">Cancel</a>${submit(original?'Save changes':'Create watch')}</div>
  </form>`
  const form=$('#watch-form')
  routes(a.channels||[])
@@ -258,6 +257,8 @@ function mount(open=false){
  form.addEventListener('input',e=>{
   if(e.target.id==='paste')return
   dirty=true
+  // A result only describes the search it was made for.
+  if($('#found').search!==searchOf(form))$('#found').textContent=''
   refreshForm(form)
  })
  form.addEventListener('change',e=>{
@@ -385,13 +386,15 @@ function defaultName(form){
 }
 
 const asSearch=w=>({...w.filter,name:w.name})
+const searchOf=form=>JSON.stringify(read(form).filter)
 async function tryIt(form){
  const box=$('#found'),button=$('#try'),value=read(form)
+ const search=box.search=searchOf(form)
  button.disabled=true
  box.textContent='Asking Trade Me…'
  try{
   const [{urls},{problems,found}]=await Promise.all([api('search-preview',asSearch(value)),api('search-check',asSearch(value))])
-  if(!form.isConnected)return
+  if(!form.isConnected||search!==searchOf(form))return
   const links=urls.map((url,i)=>`<a class="link" target="_blank" rel="noopener noreferrer" href="${esc(url)}">${urls.length>1?'Open search '+(i+1):'Open on Trade Me'}</a>`).join(' ')
   box.innerHTML=(problems.length?`<span class="saving">${esc(problems.join(' '))}</span>`:found==null?'Trade Me did not answer. Try again shortly.':`<b>${num(found)}</b> ${found===1?'vehicle':'vehicles'} on Trade Me now`)+' '+links
  }catch(e){box.textContent=e.message}

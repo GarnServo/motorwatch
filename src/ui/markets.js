@@ -230,6 +230,25 @@ const marketPeek=(()=>{
  window.addEventListener('resize',hide)
  return {bind,hide,reset,visible:()=>!pop.hidden}
 })()
+// The strip is one stop for Tab. Arrow keys move between its cards.
+function current(card){
+ const strip=card.parentElement
+ for(const part of strip.querySelectorAll('h2 button,.track'))part.tabIndex=card.contains(part)?0:-1
+ strip.currentCard=card
+}
+document.addEventListener('focusin',e=>{
+ const card=e.target.closest('.market')
+ if(card&&card.parentElement.currentCard!==card)current(card)
+})
+document.addEventListener('keydown',e=>{
+ const card=e.target.closest('.market h2 button')?.closest('.market')
+ if(!card||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return
+ const strip=card.parentElement
+ const next={ArrowLeft:card.previousElementSibling,ArrowRight:card.nextElementSibling,Home:strip.firstElementChild,End:strip.lastElementChild}[e.key]
+ if(next===undefined)return
+ e.preventDefault()
+ next?.querySelector('h2 button').focus()
+})
 function market(markets,order){
  const summary=$('#summary')
  if(order&&order.length===summary.childElementCount&&order.every((key,i)=>summary.children[i].marketKey===key))return
@@ -267,6 +286,8 @@ function market(markets,order){
   if(card===cursor)cursor=cursor.nextElementSibling
   else placeBefore(summary,card,cursor)
  }
+ const card=summary.contains(summary.currentCard)?summary.currentCard:summary.firstElementChild
+ if(card)current(card)
 }
 
 export { market, marketPeek }

@@ -69,7 +69,7 @@ function list(){
   <div class="vehicle-types" role="group" aria-label="Vehicle type">${Object.entries(vehicleTypes).map(([key,label])=>`<button type="button" data-type="${key}">${label}<span></span></button>`).join('')}</div>
   <div class="listing-tools">
   <select id="statusFilter" aria-label="Listing status"></select>
-  <label class="search">${icon('searches')}<input type="search" aria-label="Search vehicles" placeholder="Search vehicles" value="${esc(listingState.q)}"></label>
+  <label class="search">${icon('searches')}<input type="search" aria-label="Search vehicles" placeholder="Search vehicles" value="${esc(listingState.q)}"><kbd aria-hidden="true" title="Press ? for all shortcuts">/</kbd></label>
   ${btn('filter','Filters','settings')}
   <label class="mobile-sort">Sort<select id="sort" aria-label="Sort listings">${keys.flatMap(([k,v])=>[1,-1].map(d=>`<option value="${k}:${d}">${v} ${d===1?'↑':'↓'}</option>`)).join('')}</select></label>
   </div></div><div id="chips"></div>

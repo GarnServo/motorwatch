@@ -33,8 +33,8 @@ export async function integration(container){
    <p>Let an assistant on this computer look up vehicles and manage your <a class="link" href="/watches">watches</a>. Turning this off leaves your watches running.</p>
    <p role="status" id="aiFeedback"></p>
   </div>
-  <div class="block">
-   <h3>Permissions</h3>
+  <details class="block preferences" id="permissions">
+   <summary>Permissions</summary>
    <fieldset id="policy" disabled>
     <label class="line"><input type="checkbox" id="readOnly" role="switch"> Read only for all clients</label>
     <p>Read listings, view settings and preview watches. With write access, clients can also run searches and schedule deliveries to enabled notification channels.</p>
@@ -50,7 +50,7 @@ export async function integration(container){
    <div id="issued" hidden><p>Save this token now. Motorwatch only shows it once.</p>
     <pre id="token"></pre><div class="line"><button type="button" data-copy="token">Copy token</button><button type="button" id="hideToken">Dismiss</button></div></div>
    <p role="status" id="policyFeedback"></p>
-  </div>
+  </details>
   <div class="block" id="connect">
    <h3>Connect a client</h3>
    <div class="setup"><div class="tools" role="group" aria-label="Assistant">${Object.keys(tools).map(name=>`<button type="button" data-tool="${name}">${name}</button>`).join('')}</div>
@@ -84,6 +84,7 @@ export async function integration(container){
   $('#ready').textContent=enabled.checked?'Enabled':'Off'
   $('#ready').classList.toggle('good',enabled.checked)
   $('#connect').hidden=!enabled.checked
+  $('#permissions').open=enabled.checked
  }
  refresh()
  guide()

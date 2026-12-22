@@ -940,7 +940,7 @@ async function verify(dark,measure,reduced,fallback){
  check(card('Test alert').textContent.includes('Mazda MX-5')&&card('Test alert').textContent.includes('120'),'watch card shows its vehicle and last count')
  check(card('Test alert').textContent.includes('Next check'),'watch card shows its next check')
  check(card('Daily').querySelector('.problem').textContent.includes('Trade Me stopped'),'watch card shows a problem')
- check(!card('Daily').querySelector('[data-act^="pause:"]')&&card('Daily').textContent.includes('only when you ask'),'manual watch cannot pause')
+ check(!card('Daily').querySelector('[data-act^="pause:"]')&&card('Daily').textContent.includes('Only when I ask'),'manual watch cannot pause')
 
  // The schedule follows Auckland clocks, including the hour that is skipped.
  const at=text=>Temporal.ZonedDateTime.from(text+'[Pacific/Auckland]')

@@ -46,6 +46,7 @@ pub(super) static SITE: LazyLock<Site> = LazyLock::new(|| {
         "ui/markets.js",
         "ui/navigation.js",
         "ui/settings.js",
+        "ui/shortcuts.js",
         "ui/watches.js",
         "ui/places.js",
         "ui/activity.js",
