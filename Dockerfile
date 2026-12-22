@@ -8,7 +8,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
     && cargo build --frozen --release && cp target/release/motors /motors
 
 FROM debian:bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends chromium-headless-shell ca-certificates tzdata fonts-liberation \
+RUN apt-get update && apt-get install -y --no-install-recommends chromium-headless-shell ca-certificates tzdata fonts-liberation tini \
  && cd /tmp && apt-get download chromium-driver="$(dpkg-query -W -f='${Version}' chromium-headless-shell)" \
  && dpkg-deb -x chromium-driver*.deb /tmp/driver && cp /tmp/driver/usr/bin/chromedriver /usr/local/bin/ \
  && rm -rf /tmp/driver /tmp/chromium-driver*.deb /var/lib/apt/lists/*
@@ -23,4 +23,5 @@ USER motors
 
 FROM runtime
 COPY --from=build /motors /usr/local/bin/
-ENTRYPOINT ["motors"]
+# Collects the browser's leftover processes and passes on a stop.
+ENTRYPOINT ["tini", "--", "motors"]

@@ -21,7 +21,8 @@ for (const file of ['docker-compose.yml', 'docker-compose.local.yml']) {
   assert.equal(String(port.published), '5000')
   assert.equal(port.target, 5000)
   assert.equal(port.protocol, 'tcp')
-  assert.equal(service.init, true)
+  assert.equal(service.container_name, 'motorwatch')
+  assert.deepEqual(service.volumes.map(volume => volume.target), ['/data', '/keys'])
   if (file === 'docker-compose.yml') {
     assert.equal(service.image, 'imgarnservo/motorwatch:latest')
     assert.equal(service.build, undefined)
@@ -37,13 +38,12 @@ if (process.env.GITHUB_SHA) assert.equal(revision, process.env.GITHUB_SHA)
 const image = docker(['build', '--quiet', '--label', `org.opencontainers.image.revision=${revision}`, '.'])
 assert.match(image, /^sha256:[a-f0-9]{64}$/)
 const script = readFileSync('tests/runtime.sh', 'utf8').replaceAll('\r\n', '\n')
-const isolated = ['run', '--rm', '--init', '--network', 'none', '--shm-size', '256m',
-  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-  '--tmpfs', '/tmp:size=256m,mode=1777']
+const isolated = ['run', '--rm', '--network', 'none',
+  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true']
 for (const mode of ['standard', 'restricted']) {
   const args = [...isolated]
   if (mode === 'restricted') {
-    args.push('--read-only')
+    args.push('--read-only', '--tmpfs', '/tmp')
     for (const dir of ['/data', '/keys', '/home/motors']) {
       args.push('--tmpfs', dir + ':uid=1000,gid=1000,mode=0700')
     }

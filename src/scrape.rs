@@ -107,7 +107,9 @@ impl Browser {
             "--window-size=1280,900",
         ];
         if env::var("CONTAINER_BROWSER").is_ok() {
-            args.push("--no-sandbox")
+            args.push("--no-sandbox");
+            // Docker gives /dev/shm only 64 MB.
+            args.push("--disable-dev-shm-usage");
         }
         let mut options =
             json!({"args":args,"prefs":{"profile.managed_default_content_settings.images":2}});

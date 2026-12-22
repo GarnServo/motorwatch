@@ -44,9 +44,8 @@ Repeat the second command after editing the source. Use `docker compose -f docke
 For the public image, run the following command. For a local build, first run `docker build -t motorwatch:local .` from the project root, then replace `imgarnservo/motorwatch:latest` with `motorwatch:local`.
 
 ```sh
-docker run -d --name motorwatch --init --restart unless-stopped \
+docker run -d --name motorwatch --restart unless-stopped \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  --shm-size 256m --tmpfs /tmp:size=256m,mode=1777 \
   -p 127.0.0.1:5000:5000 \
   -v motorwatch-data:/data -v motorwatch-key:/keys \
   imgarnservo/motorwatch:latest
@@ -252,7 +251,7 @@ The Docker build runs the Rust tests. To test Chromium and SQLite with a local f
 
 ```sh
 docker build -t motorwatch-check .
-docker run --rm --init motorwatch-check --smoke
+docker run --rm motorwatch-check --smoke
 ```
 
 The smoke test prints `Browser to SQLite passed` on success. To deploy local changes, run `docker compose -f docker-compose.local.yml up -d --build`.

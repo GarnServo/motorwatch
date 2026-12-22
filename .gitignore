@@ -1,7 +1,6 @@
-# Local state and generated previews
+# Local state
 /data/
 /keys/
-/mail-preview/
 .motorwatch/
 .env
 .env.*
@@ -28,11 +27,3 @@ schedule.json*
 /.vscode/
 .DS_Store
 Thumbs.db
-
-# Local performance and audit notes
-/PERFORMANCE.md
-/OPTIMISATION.md
-/CONTAINER-AUDIT.md
-/RUNTIME-RESULTS.md
-/MOTORWATCH-SWARM.md
-/DASHBOARD-RESULTS.md
