@@ -1,14 +1,23 @@
 import { marketPeek } from './markets.js'
-import { $, btn, comparison, dialog, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, timestamp } from './view.js'
-import { alertState, appState, scope } from './state.js'
+import { $, btn, comparison, dialog, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, photoURL, timestamp } from './view.js'
+import { alertState, appState, browseQuery, listingState, scope } from './state.js'
+import { prose } from './description.js'
+import { openVehicleId, replaceVehicle } from './navigation.js'
 import { api } from './api.js'
-import { ruleEvidence } from './alerts.js'
+import { reviewing, ruleEvidence } from './alerts.js'
 
-let disposeGallery,detailRequest
+let disposeGallery,detailRequest,closing
+// Only the last vehicle shown decides where closing returns to.
+function left(){
+ closing?.abort()
+ closing=new AbortController()
+ return closing.signal
+}
 // `look` is 'compact' for a short question.
 function openSheet(title,body,actions='',submit,look=''){
  detailRequest?.abort()
  detailRequest=null
+ closing?.abort()
  disposeGallery?.()
  disposeGallery=null
  marketPeek.hide()
@@ -50,7 +59,10 @@ function openSheet(title,body,actions='',submit,look=''){
  initial.focus({preventScroll:true})
 }
 
-function vehicleDetails(c){
+// Trade Me writes "37,465km" and "1499cc".
+const measured=value=>String(value).replace(/^([\d,]+)\s*(km|cc)$/i,(_,n,unit)=>num(+n.replaceAll(',',''))+' '+unit.toLowerCase())
+// `partial` holds what a list row knows, until the details arrive.
+function vehicleDetails(c,partial){
  const specs=c.specs||{}
  const bike=c.vehicle_type==='motorcycle'||(!c.vehicle_type&&c.url?.startsWith('https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/'))
  const fields=new Map([
@@ -63,16 +75,102 @@ function vehicleDetails(c){
  ])
  for(const [key,value] of Object.entries(specs))fields.set(key,value)
  if(bike&&c.canonical_model&&c.canonical_model!==c.model)fields.set('Model used for comparisons',c.canonical_model)
- const cells=items=>[...items].map(([label,value,isTime])=>`<div><dt>${esc(label)}</dt><dd>${isTime?timestamp(value,true):value?esc(value):'<span>Not listed</span>'}</dd></div>`).join('')
+ const cells=items=>[...items].map(([label,value,isTime])=>`<div><dt>${esc(label)}</dt><dd>${isTime?timestamp(value,true):value?esc(measured(value)):`<span>${partial?'…':'Not listed'}</span>`}</dd></div>`).join('')
  const listing=[['Location',c.location],['Type',c.listed_as==='auctions'?'Auction':c.listed_as==='classifieds'?'Classified':null],['Status',c.expired_at?'Expired':'Active'],['First seen',c.date_scraped,true],['Last seen',c.last_seen||c.date_scraped,true]]
- return `<h3>Vehicle details</h3><dl class="specifications">${cells(fields)}</dl>
- <h3>Listing history</h3><dl class="specifications">${cells(listing)}</dl>`
+ const details=`<h3>Vehicle details</h3><dl class="specifications">${cells(fields)}</dl>`
+ return partial?details:details+`<h3>Listing history</h3><dl class="specifications">${cells(listing)}</dl>`
 }
-async function vehicle(id,withAlert=false){
+// The list that a vehicle was opened from, for its neighbours.
+let around
+function currentList(){
+ if(reviewing()){
+  const {items,near=[]}=alertState.deals,rows=items.length?items:near
+  return {rows,start:0,total:rows.length}
+ }
+ const {rows,page,size,listingTotal}=listingState
+ return {rows,start:page*size,total:listingTotal,query:browseQuery()}
+}
+const position=id=>around.start+around.rows.findIndex(r=>r.listing_id===id)
+export async function stepVehicle(delta){
+ const id=openVehicleId(),list=around
+ if(!dialog.classList.contains('wide-view')||!list?.rows.some(r=>r.listing_id===id))return
+ const target=position(id)+delta
+ if(target<0||target>=list.total)return
+ if(!list.rows[target-list.start]){
+  const {size}=list.query,page=Math.floor(target/size)
+  const data=await api('browse',{...list.query,page})
+  // Another step or a closed dialog makes this answer useless.
+  if(around!==list||openVehicleId()!==id)return
+  around={...list,rows:data.rows,start:page*size,total:data.total}
+ }
+ const next=around.rows[target-around.start]
+ if(!next)return
+ replaceVehicle(next.listing_id)
+ return vehicle(next.listing_id,reviewing(),delta)
+}
+dialog.addEventListener('keydown',e=>{
+ if(!['ArrowLeft','ArrowRight'].includes(e.key)||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.target.closest('.gallery,input,select,textarea'))return
+ if(!dialog.classList.contains('wide-view'))return
+ e.preventDefault()
+ stepVehicle(e.key==='ArrowRight'?1:-1).catch(error)
+})
+function neighbours(id){
+ const at=around.rows.some(r=>r.listing_id===id)?position(id):-1
+ if(at<0||around.total<2)return ''
+ const step=(delta,label,name)=>`<button type="button" class="icon" data-act="step:${delta}" aria-label="${label} vehicle" title="${label} vehicle" ${at+delta<0||at+delta>=around.total?'disabled':''}>${icon(name)}</button>`
+ return `<div class="steps">${step(-1,'Previous','previous')}<span>${num(at+1)} of ${num(around.total)}</span>${step(1,'Next','next')}</div>`
+}
+
+function describeSeller(c){
+ const box=$('#sheet .description')
+ if(c.description){
+  const text=prose(c.description)
+  box.innerHTML='<h3>Description</h3>'
+  box.append(text)
+  box.hidden=false
+  text.classList.add('folded')
+  if(text.scrollHeight>text.clientHeight+60)box.insertAdjacentHTML('beforeend','<button type="button" data-act="more" aria-expanded="false">Show more</button>')
+  else text.classList.remove('folded')
+ }else if(c.description==null&&!c.expired_at){
+  box.innerHTML='<h3>Description</h3><p>The next check of this vehicle collects it.</p>'
+  box.hidden=false
+ }
+}
+export function foldDescription(){
+ const folded=$('#sheet .prose').classList.toggle('folded'),button=$('#sheet [data-act=more]')
+ button.textContent=folded?'Show more':'Show less'
+ button.setAttribute('aria-expanded',String(!folded))
+ if(folded)button.scrollIntoView({block:'nearest'})
+}
+
+// `stepped` is the direction when another vehicle was already open.
+const market=c=>`<b>Active ${esc(modelLabel(c))} market</b>${comparison(c)}
+ ${Number.isFinite(c.delta)&&c.priced?`<p>${num(c.priced)} priced listings, including this vehicle. Watches exclude it and may use a different group.</p>`:''}`
+function overview(c,partial,withAlert){
+ const id=c.listing_id,thumb=/^\d+\.jpg$/.test(c.photo)?` style="--thumb:url(${photoURL(c.photo)})"`:''
+ // A deal's median is that of its watch, so it waits for the market's own.
+ const evidence=partial&&!('delta' in c)?'<b>…</b><small>…</small>':partial?'<b>Active market</b>'+comparison(c):market(c)
+ return `<div class="vehicle-view"><div class="overview"><div class="gallery"${thumb}></div><div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
+ ${withAlert?'<div class="alert-evidence"><b>Your watch</b><div role="status">Loading the comparison…</div></div>':''}
+ <div class="detail-evidence">${evidence}</div><section class="description" aria-label="Description" hidden></section><p>Trade Me #${esc(id)}</p><div class="history">${partial?'':historyLinks(c)}</div></div>
+ <div class="facts">${vehicleDetails(partial?{...c,specs:{...(c.transmission&&{Transmission:c.transmission})}}:c,partial)}</div></div>`
+}
+async function vehicle(id,withAlert=false,stepped=0){
+ if(!stepped)around=currentList()
  // The closest vehicles on an empty Deals page match no watch.
  if(alertState.deals.near?.some(d=>d.listing_id===id))withAlert=false
- openSheet('Vehicle details','<p role="status">Loading vehicle details…</p>')
+ const row=around.rows.find(r=>r.listing_id===id)
+ openSheet(row?.title||'Vehicle details',row?overview(row,true,withAlert):'<p role="status">Loading vehicle details…</p>')
  dialog.classList.add('wide-view')
+ $('#sheet .icon').insertAdjacentHTML('beforebegin',neighbours(id))
+ if(stepped){
+  const button=$(`#sheet [data-act="step:${stepped}"]:enabled`)
+  button?.focus({preventScroll:true})
+  // Closing returns to the vehicle last shown, when the list shows it.
+  dialog.addEventListener('close',()=>{
+   if(!dialog.open)$('#content [data-id="'+CSS.escape(id)+'"] .title')?.focus({preventScroll:true})
+  },{once:true,signal:left()})
+ }
  ++appState.detailToken
  const request=new AbortController()
  detailRequest=request
@@ -94,18 +192,21 @@ async function vehicle(id,withAlert=false){
   return
  }
  if(!active()){request.abort();return}
- const explanation=withAlert?'<div class="alert-evidence"><b>Your watch</b><div role="status">Loading the comparison…</div></div>':''
  const link=/^https:\/\/www\.trademe\.co\.nz\//.test(c.url)?c.url:'https://www.trademe.co.nz/a/motors/cars/listing/'+encodeURIComponent(id)
- const gallery=[c.photo,...(Array.isArray(c.photos)?c.photos:[])].some(f=>typeof f==='string'&&/^\d+\.jpg$/.test(f))
  sheet.querySelector('h2').textContent=c.title
- sheet.querySelector('form .block').innerHTML=`<div class="vehicle-view"><div class="overview">${gallery?'<div class="gallery"></div>':''}<div class="line"><b class="price">${money(c.price)}</b>${mark(id)}</div>
- ${explanation}
- <div class="detail-evidence"><b>Active ${esc(modelLabel(c))} market</b>${comparison(c)}
- ${Number.isFinite(c.delta)&&c.priced?`<p>${num(c.priced)} priced listings, including this vehicle. Watches exclude it and may use a different group.</p>`:''}</div><p>Trade Me #${esc(id)}</p>${historyLinks(c)}</div>
- <div class="facts">${vehicleDetails(c)}</div></div>`
+ if(row){
+  // Replace only what the row could not know, so nothing blinks.
+  sheet.querySelector('.price').textContent=money(c.price)
+  sheet.querySelector('.detail-evidence').innerHTML=market(c)
+  sheet.querySelector('.history').innerHTML=historyLinks(c)
+  sheet.querySelector('.facts').innerHTML=vehicleDetails(c)
+ }else sheet.querySelector('form .block').innerHTML=overview(c,false,withAlert)
+ describeSeller(c)
  sheet.querySelector('form .bar').innerHTML=`<a class="btn primary" target="_blank" rel="noopener noreferrer" href="${esc(link)}">View on Trade Me ${icon('open')}</a>`
  const root=sheet.querySelector('.gallery')
- if(root)import('./gallery.js').then(({mountGallery})=>{
+ // The small photo from the list stays until the large one has arrived.
+ root.addEventListener('load',()=>root.style.removeProperty('--thumb'),{capture:true,once:true})
+ import('./gallery.js').then(({mountGallery})=>{
   if(active())disposeGallery=mountGallery(root,c)
  }).catch(()=>{if(active())root.textContent='Photos unavailable'})
  if(preview)preview.then(result=>{

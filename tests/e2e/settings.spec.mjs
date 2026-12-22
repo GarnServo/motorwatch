@@ -56,6 +56,25 @@ suite('watches',{concurrency:2},()=>{
   assert.deepEqual([...(await app.listings()).keys()].sort(),['101','301'])
  })
 
+ test('S-20 vehicles from before an update get their description once',async t=>{
+  const site=await fakeTradeMe(t,[car(101,{about:'<p>One owner</p>'}),car(102)]),app=await startApp(t,{site})
+  await app.addWatch(mx5)
+  await app.run('scraper')
+  await app.stop()
+  const db=new DatabaseSync(join(app.data,'motorwatch.db'))
+  db.exec('UPDATE listings SET description=NULL')
+  db.close()
+  await app.launch()
+  const about=async id=>(await app.post('vehicle',{id,scope:{}})).description
+  assert.equal(await about('101'),null)
+  const before=site.details().length
+  await app.run('scraper')
+  assert.deepEqual([await about('101'),await about('102')],['<p>One owner</p>',''])
+  await app.run('scraper')
+  // Both pages were read again once, also the one without a description.
+  assert.equal(site.details().length,before+2)
+ })
+
  test('C-05 invalid watches are refused with the reason',async t=>{
   const app=await startApp(t)
   await app.addWatch(mx5)

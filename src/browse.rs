@@ -481,6 +481,8 @@ struct ListingRecord<'a> {
     engine: Option<String>,
     photos: Vec<String>,
     specs: V,
+    // Null until its page has been read, then possibly empty.
+    description: Option<String>,
     details_at: Option<i64>,
     relisted_as: Option<String>,
 }
@@ -1893,7 +1895,7 @@ fn stored_vehicle<'a>(
 ) -> Result<(ListingRecord<'a>, Vec<RelatedListing>)> {
     let mut stmt = c.prepare_cached(
             "SELECT title,price,kilometres,year,make,model,url,date_scraped,is_new,listed_as,
-                region_id,expired_at,last_seen,photo,location,fuel,engine,specs,details_at,relisted_as,photos,canonical_model,vehicle_type
+                region_id,expired_at,last_seen,photo,location,fuel,engine,specs,details_at,relisted_as,photos,canonical_model,vehicle_type,description
              FROM listings WHERE listing_id=?",
         )?;
     let listing = stmt.query_row([id], |r| {
@@ -1928,6 +1930,7 @@ fn stored_vehicle<'a>(
                 .ok()
                 .and_then(|raw| serde_json::from_str(raw).ok())
                 .unwrap_or_default(),
+            description: r.get(23)?,
             details_at: r.get(18)?,
             relisted_as: r.get(19)?,
             photos: r

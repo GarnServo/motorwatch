@@ -597,6 +597,84 @@ suite('dashboard',{concurrency:2},()=>{
   assert.match(await page.locator('.near .deal[data-id="104"]').innerText(),/Found more than 3 days ago/)
  })
 
+ test('L-16 the seller’s description is shown with its formatting, and never runs',async t=>{
+  const about=`<p>One owner.<br>Always garaged.</p><p><strong>Extras:</strong></p><ul class="o-list2"><li>Tow bar</li><li><a href="https://example.com">Roof rack</a></li></ul>
+   <p>Recent work:\n- New tyres\n- Cam belt\nCall Sam.</p><h4>FINANCE</h4><p>Ask <em>us</em> &lt;b&gt;today&lt;/b&gt;</p>
+   <img src=x onerror="window.hacked=1"><script>window.hacked=1</script>`
+  const long=Array.from({length:60},(_,i)=>`<p>Paragraph ${i+1}</p>`).join('')
+  const {app}=await collected(t,{cars:[car(101,{about}),car(102,{about:long}),car(103)]}),page=await openPage(t,app)
+  const box=page.getByRole('region',{name:'Description'})
+  // A long one is folded until asked for.
+  await page.goto(app.base+'/?vehicle=102')
+  const height=()=>box.boundingBox().then(b=>Math.round(b.height))
+  await button(box,'Show more').waitFor()
+  const folded=await height()
+  await button(box,'Show more').click()
+  assert.ok(await height()>folded*2)
+  await button(box,'Show less').click()
+  assert.equal(await height(),folded)
+  await page.goto(app.base+'/?vehicle=103')
+  await see(page.getByRole('dialog'),'Listing history')
+  assert.equal(await box.count(),0)
+  await page.goto(app.base+'/?vehicle=101')
+  await see(box,'One owner.')
+  assert.deepEqual(await box.getByRole('listitem').allInnerTexts(),['Tow bar','Roof rack','New tyres','Cam belt'])
+  assert.equal(await box.locator('strong').innerText(),'Extras:')
+  assert.equal(await box.locator('em').innerText(),'us')
+  await see(box,'<b>today</b>')
+  assert.equal(await box.locator('img,script,a,[class^="o-"]').count(),0)
+  assert.equal(await page.evaluate(()=>window.hacked),undefined)
+  assert.equal(await button(box,'Show more').count(),0)
+ })
+
+ test('L-17 the next and previous vehicles open from the vehicle itself',async t=>{
+  const cars=Array.from({length:12},(_,i)=>car(101+i,{price:15000+i*500,km:60000+i}))
+  const {app}=await collected(t,{cars}),page=await openPage(t,app,'/?sort=price.up'),dialog=page.getByRole('dialog')
+  const at=async(id,position)=>{
+   await see(dialog,position)
+   await see(dialog,'Trade Me #'+id)
+   assert.equal(new URL(page.url()).searchParams.get('vehicle'),String(id))
+  }
+  await page.getByRole('link',{name:/listing 109$/}).click()
+  await at(109,'9 of 12')
+  await button(dialog,'Next vehicle').click()
+  await at(110,'10 of 12')
+  // The list shows ten to a page. The next one comes from the second page.
+  await page.keyboard.press('ArrowRight')
+  await at(111,'11 of 12')
+  await page.keyboard.press('ArrowRight')
+  await at(112,'12 of 12')
+  assert.ok(await button(dialog,'Next vehicle').isDisabled())
+  await page.keyboard.press('ArrowLeft')
+  await button(dialog,'Previous vehicle').click()
+  await at(110,'10 of 12')
+  await button(dialog,'Previous vehicle').click()
+  await at(109,'9 of 12')
+  // The photo gallery keeps the arrow keys for itself.
+  await dialog.locator('.gallery .frame').focus()
+  await page.keyboard.press('ArrowRight')
+  await see(dialog,'2 of 2')
+  await at(109,'9 of 12')
+  // Stepping leaves one entry to go back over.
+  await page.goBack()
+  await dialog.waitFor({state:'hidden'})
+  assert.equal(await page.evaluate(()=>location.search),'?sort=price.up')
+ })
+
+ test('L-18 a vehicle opens at full size with what the list already knows',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app),dialog=page.getByRole('dialog')
+  let answer
+  const held=new Promise(done=>{answer=done})
+  await page.route('**/api/vehicle',async route=>{await held;await route.continue()})
+  await page.getByRole('link',{name:/listing 104$/}).first().click()
+  await see(dialog,'$15,000')
+  await see(dialog,'63,000 km')
+  const before=await dialog.boundingBox()
+  answer()
+  await see(dialog,'Listing history')
+  assert.deepEqual(await dialog.boundingBox(),before)
+ })
+
  const axe=readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'),'utf8')
  for(const colorScheme of ['light','dark'])test(`P-01 P-02 P-04 every page fits and is accessible, ${colorScheme}`,async t=>{
   const {app,watch}=await collected(t,{watch:deals,channels:['generic']})

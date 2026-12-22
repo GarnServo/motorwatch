@@ -23,6 +23,13 @@ export function pushVehicle(id){
  writeAddress(url.pathname+url.search,true)
  navigation.updateCurrentEntry({state:{base}})
 }
+// The next vehicle takes the place of the open one, so Back still closes it.
+export function replaceVehicle(id){
+ const url=new URL(location.href),state=navigation.currentEntry?.getState()
+ url.searchParams.set('vehicle',id)
+ writeAddress(url.pathname+url.search)
+ navigation.updateCurrentEntry({state})
+}
 export const settled=()=>returning
 function leaveVehicle(){
  if(dialog.open||!openVehicleId())return

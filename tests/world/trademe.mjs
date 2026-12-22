@@ -18,6 +18,7 @@ const card=car=>`<li class="o-card"><a href="${path(car)}/listing/${car.id}"><di
 const detail=car=>`<h1>${title(car)}</h1>
  ${Object.entries(car.specs).map(([k,v])=>`<tm-vehicle-basic-detail><svg aria-label="${k}"></svg>${v}</tm-vehicle-basic-detail>`).join('')}
  ${car.lams?'<tm-vehicle-basic-detail>LAMS approved</tm-vehicle-basic-detail>':''}
+ <tm-motors-listing-description><h2>Description</h2><tm-markdown><div class="tm-markdown">${car.about??''}</div></tm-markdown></tm-motors-listing-description>
  <tm-listing-photos>${[car.photo??car.id+'1',car.id+'2'].map(photo=>`<img data-src="https://trademe.tmcdn.co.nz/photoserver/full/${photo}.jpg">`).join('')}</tm-listing-photos>`
 
 export const car=(id,values={})=>({id:String(id),make:'mazda',model:'mx-5',year:2016,price:20000,km:60000,

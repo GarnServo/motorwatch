@@ -218,6 +218,7 @@ fn init(c: &Connection) -> Result<()> {
         ("listings", "fuel", "TEXT"),
         ("listings", "engine", "TEXT"),
         ("listings", "specs", "TEXT"),
+        ("listings", "description", "TEXT"),
         ("listings", "details_at", "INTEGER"),
         ("listings", "relisted_as", "TEXT"),
     ] {

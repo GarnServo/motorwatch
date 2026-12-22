@@ -873,15 +873,16 @@ fn upsert(tx: &Connection, cars: &[(&String, &V)], now: &str, hold: bool) -> Res
          AND make IS ?10 AND model IS ?11 AND url IS ?12 AND listed_as IS coalesce(?13,listed_as) AND region_id IS coalesce(?14,region_id)",
         )?;
         let mut insert=tx.prepare("INSERT INTO listings(listing_id,date_scraped,last_seen,is_new,specs,details_at,
-            photo,location,fuel,engine,title,price,kilometres,year,make,model,url,listed_as,region_id,photos,photos_due_at)
+            photo,location,fuel,engine,title,price,kilometres,year,make,model,url,listed_as,region_id,photos,description,photos_due_at)
             SELECT ?16,?15,?15,1,json_patch('{}',?1),CASE WHEN ?1 IS NOT NULL THEN unixepoch() END,
-            ?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?17,
+            ?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?17,?18,
             CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?17 IS NULL THEN 86400 ELSE 604800 END END
             WHERE NOT EXISTS (SELECT 1 FROM listings WHERE listing_id=?16)")?;
         let mut update=tx.prepare("UPDATE listings SET
         photos_due_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?17 IS NULL THEN 86400 ELSE 604800 END
             WHEN photo IS NOT coalesce(?2,photo) THEN 0 ELSE photos_due_at END,
         photos=CASE WHEN photo IS NOT coalesce(?2,photo) THEN ?17 ELSE coalesce(?17,photos) END,
+        description=coalesce(?18,description),
         specs=CASE WHEN ?1 IS NULL THEN specs ELSE json_patch(coalesce(specs,'{}'),?1) END,
         details_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()
             WHEN price IS NOT ?7 OR kilometres IS NOT ?8 THEN NULL ELSE details_at END,
@@ -916,7 +917,8 @@ fn upsert(tx: &Connection, cars: &[(&String, &V)], now: &str, hold: bool) -> Res
                 v["region"].as_i64(),
                 now,
                 id,
-                v["photos"].as_array().map(|_| v["photos"].to_string())
+                v["photos"].as_array().map(|_| v["photos"].to_string()),
+                v["description"].as_str()
             ];
             if seen.execute(&values[..16])? == 0 {
                 if insert.execute(values)? == 1 {
@@ -935,10 +937,11 @@ fn upsert(tx: &Connection, cars: &[(&String, &V)], now: &str, hold: bool) -> Res
     }
     Ok(added)
 }
+// Vehicles stored before descriptions were collected are read once more.
 // Retry missing galleries daily. A confirmed single photo follows the weekly
 // detail cadence. Keep cached specifications available if a gallery refresh fails.
 const DETAIL_CACHE: &str = "SELECT specs,
-    photo IS coalesce(?4,photo) AND coalesce(photos_due_at,details_at+86400)>unixepoch()
+    description IS NOT NULL AND photo IS coalesce(?4,photo) AND coalesce(photos_due_at,details_at+86400)>unixepoch()
     FROM listings WHERE listing_id=?1 AND details_at>unixepoch()-604800 AND price IS ?2 AND kilometres IS ?3";
 // Apply cached specifications to new sightings and return the listings whose
 // details are missing or stale. Run this before saving, while the previous
@@ -1077,6 +1080,10 @@ fn enrich(
                     let card = cars.get_mut(id).unwrap();
                     if let Some(photos) = specs.as_object_mut().and_then(|s| s.remove("_photos")) {
                         card["photos"] = photos;
+                    }
+                    if let Some(text) = specs.as_object_mut().and_then(|s| s.remove("_description"))
+                    {
+                        card["description"] = text;
                     }
                     card["specs"] = specs;
                     card["fresh"] = json!(true);
@@ -1657,6 +1664,7 @@ mod tests {
         v["specs"] = json!({"Seats":"4"});
         v["photo"] = json!("1.jpg");
         v["photos"] = json!(["1.jpg", "2.jpg"]);
+        v["description"] = json!("<p>One owner</p>");
         let submit =
             |c: &mut Connection, v: &V| save(c, HashMap::from([("1".into(), v.clone())]), &[]);
         let current = |c: &Connection, cover: &str| {

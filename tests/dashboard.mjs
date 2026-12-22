@@ -487,7 +487,7 @@ async function verify(dark,measure,reduced,fallback){
   return fetchDashboard(url,options)
  }
  openerBadge.click()
- check(dialog.open&&dialog.textContent.includes('Loading vehicle details'),'immediate detail shell')
+ check(dialog.open&&$('dialog .price').textContent.startsWith('$'),'immediate detail shell')
  const cancelled=new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}))
  dialog.requestClose()
  await cancelled

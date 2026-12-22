@@ -9,7 +9,7 @@ import { createSettings } from './ui/settings.js'
 import { closeEditor, editor, onWatchChange, pause, removeWatch, unsaved, watchList } from './ui/watches.js'
 import { activity, showEarlier } from './ui/activity.js'
 import { closeMenu, currentView, installNavigation, openVehicleId, pushVehicle, settled } from './ui/navigation.js'
-import { openSheet, vehicle } from './ui/dialogs.js'
+import { foldDescription, openSheet, stepVehicle, vehicle } from './ui/dialogs.js'
 import { announce, listen } from './ui/live.js'
 
 const {channelEdit,settings}=createSettings({render})
@@ -257,6 +257,8 @@ document.addEventListener('click',async e=>{
  case 'reset':clearFilters(true);list();$('.search input').focus();break
  case 'retry':if(dialog.open)dialog.close();refresh().catch(error);break
  case 'close':dialog.requestClose();break
+ case 'step':stepVehicle(+v).catch(error);break
+ case 'more':foldDescription();break
  case 'evidence':showVehicle(v,true);break
  case 'car':showVehicle(v,reviewing());break
  case 'save':

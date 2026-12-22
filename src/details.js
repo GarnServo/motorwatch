@@ -87,6 +87,23 @@ for (const gallery of document.querySelectorAll(scope)) {
   // Custom elements can carry an entire gallery in a binding attribute.
   if (photos.size === before && photos.size < 2) collect(gallery.outerHTML);
 }
+// Keep the seller's paragraphs, lists and emphasis, and only the text of
+// anything else. An empty description differs from one that was never read.
+const kept = {P:'p',UL:'ul',OL:'ol',LI:'li',STRONG:'strong',B:'strong',EM:'em',I:'em',H1:'h4',H2:'h4',H3:'h4',H4:'h4',H5:'h4',H6:'h4'};
+let room = 20000;
+function markup(node) {
+  if (node.nodeType === 3) {
+    const text = node.data.slice(0, Math.max(0, room));
+    room -= text.length;
+    return text.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'})[c]);
+  }
+  if (node.nodeType !== 1 || /^(script|style|svg|button|template)$/i.test(node.localName)) return '';
+  if (node.localName === 'br') return '\n';
+  const inner = [...node.childNodes].map(markup).join(''), tag = kept[node.localName.toUpperCase()];
+  return !tag ? inner : inner.trim() ? `<${tag}>${inner}</${tag}>` : '';
+}
+const about = document.querySelector('tm-motors-listing-description .tm-markdown,tm-motors-listing-description tm-markdown');
+if (attributes.size) attributes.set('_description', about ? [...about.childNodes].map(markup).join('').trim() : '');
 // During hydration the cover can arrive before the thumbnails. Let the
 // existing missing-gallery retry handle incomplete results.
 const caption = document.querySelector('tm-gallery-view img[alt^="Photo "]')?.getAttribute('alt');

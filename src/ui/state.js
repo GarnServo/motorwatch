@@ -47,6 +47,7 @@ const listingState={
  modelNames: new Map(),
  request: undefined,
  listingTotal: 0,
+ rows: [],
  searchFrame: undefined,
  ...defaults,
  specFilter: {},

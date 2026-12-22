@@ -136,7 +136,7 @@ A watch holds everything about one kind of vehicle: what to look for, how often 
 
 Each eligible vehicle shows its asking price, the model median, the gap and the number of priced listings. Use **Filters** to narrow the list. Active filters appear above the results and can be removed one by one. The page address holds the filters, the sort order and the open vehicle, so you can bookmark a view, share it between tabs or use the Back button.
 
-Open the title for photos, specifications and history. Swipe or use the arrow keys to browse photos. Select a photo to expand it. Click, double-tap, pinch or scroll to zoom, then drag to pan. Zoom ranges from 25% to 600% and snaps briefly at 100% to fit the image. Press `0` to reset zoom or `F` for browser fullscreen where supported. Swipe down at the fitted size or click outside the photo to return to the listing.
+Open the title for photos, the description from the seller, specifications and history. Use the arrows at the top, or the left and right arrow keys, to go to the next vehicle in the list. In the photo area, swipe or use the same keys to browse photos. Select a photo to expand it. Click, double-tap, pinch or scroll to zoom, then drag to pan. Zoom ranges from 25% to 600% and snaps briefly at 100% to fit the image. Press `0` to reset zoom or `F` for browser fullscreen where supported. Swipe down at the fitted size or click outside the photo to return to the listing.
 
 Select **Matches a watch** on a vehicle to see why it matched next to the active market comparison. If the inventory changed between reads, select **Reload data** to check again.
 
@@ -206,7 +206,7 @@ Each channel receives a listing once at a given price, even when several watches
 
 For example, a $10,000 listing alongside $12,000 and $16,000 listings has an active model median of $12,000. If both other cars qualify for the watch, the deal median is $14,000. When several watches match, the deal names the one supplying the displayed comparison. A channel can receive a different comparison if its first eligible watch differs. Sending rechecks eligibility and previous deliveries.
 
-Motorwatch can reuse vehicle details for seven days when price, mileage and cover photo stay unchanged. A changed cover triggers a refresh. If a detail page supplies specifications without photos, Motorwatch retries on the next scrape after 24 hours and keeps any known gallery for the same cover.
+Motorwatch can reuse vehicle details for seven days when price, mileage and cover photo stay unchanged. Details include the description that the seller wrote. Vehicles collected before descriptions were supported get theirs at the next check that finds them. A changed cover triggers a refresh. If a detail page supplies specifications without photos, Motorwatch retries on the next scrape after 24 hours and keeps any known gallery for the same cover.
 
 A verified, unrestricted market search can close listings that have disappeared. For narrower searches, a price or specification change can also make a listing disappear. Motorwatch checks up to eight missing listings per run and requires two consistent closed or sold status readings before marking one closed. Inconclusive checks wait at least 24 hours before retry. Motorwatch estimates relistings from plate, photo, price, and mileage matches within a vehicle type, make and model.
 

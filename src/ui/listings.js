@@ -191,6 +191,7 @@ async function results(){
   setText(button.querySelector('span'),num(button.dataset.type?counts[button.dataset.type]:counts.car+counts.motorcycle))
  }
  listingState.listingTotal=total
+ listingState.rows=rows
  const filter=$('#statusFilter')
  if(!filter.options.length){
   for(const key of ['Active','Expired','All'])filter.add(new Option(key,key))
