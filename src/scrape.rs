@@ -572,11 +572,8 @@ fn reconcile(
     let mut photos = HashMap::new();
     let mut distances = std::collections::BTreeMap::new();
     for (id, v) in cars {
-        if let Some(p) = v["specs"]["Number plate"].as_str() {
-            plates
-                .entry(p.to_ascii_uppercase())
-                .or_insert_with(Vec::new)
-                .push(id);
+        if let Some(p) = v["specs"]["Number plate"].as_str().and_then(history::plate) {
+            plates.entry(p).or_insert_with(Vec::new).push(id);
         }
         if let Some(p) = v["photo"].as_str() {
             photos.entry(p).or_insert_with(Vec::new).push(id);
@@ -660,17 +657,16 @@ fn reconcile(
             let photo: Option<String> = r.get(5)?;
             let make: String = r.get::<_, Option<String>>(6)?.unwrap_or_default();
             let model: String = r.get::<_, Option<String>>(7)?.unwrap_or_default();
-            let plate: Option<String> = r.get(8)?;
+            let plate = r
+                .get::<_, Option<String>>(8)?
+                .and_then(|p| history::plate(&p));
             let bike = r.get::<_, String>(9)? == "motorcycle";
             let raw_make = r.get_ref(10)?.as_str().unwrap_or("");
             let raw_model = r.get_ref(11)?.as_str().unwrap_or("");
             // Every match must share a plate, photo, or odometer within five km.
             // Deduplicate IDs before the ambiguity check when several keys agree.
             let mut candidates = std::collections::HashSet::new();
-            if let Some(ids) = plate
-                .as_ref()
-                .and_then(|p| plates.get(&p.to_ascii_uppercase()))
-            {
+            if let Some(ids) = plate.as_ref().and_then(|p| plates.get(p)) {
                 candidates.extend(ids.iter().copied());
             }
             if let Some(ids) = photo.as_deref().and_then(|p| photos.get(p)) {
@@ -708,15 +704,9 @@ fn reconcile(
                     {
                         return false;
                     }
-                    if let Some((a, b)) = plate.as_deref().zip(v["specs"]["Number plate"].as_str())
-                        && [a, b].iter().all(|s| {
-                            s.len() >= 3
-                                && s.len() <= 8
-                                && s.chars().all(|c| c.is_ascii_alphanumeric())
-                                && s.chars().any(|c| c.is_ascii_digit())
-                        })
-                    {
-                        return a.eq_ignore_ascii_case(b);
+                    let other = v["specs"]["Number plate"].as_str().and_then(history::plate);
+                    if let Some((a, b)) = plate.as_ref().zip(other) {
+                        return *a == b;
                     }
                     if location
                         .as_deref()
@@ -848,7 +838,9 @@ fn settle(
             [id],
         )?;
     }
-    reconcile(tx, cars, scopes, now, checks)
+    let closed = reconcile(tx, cars, scopes, now, checks)?;
+    history::link_plates(tx)?;
+    Ok(closed)
 }
 
 fn upsert(tx: &Connection, cars: &[(&String, &V)], now: &str, hold: bool) -> Result<usize> {

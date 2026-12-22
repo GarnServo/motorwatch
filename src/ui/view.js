@@ -132,7 +132,7 @@ function field(label,key,value='',type='number',attr=''){
 function historyLinks(c){
  const related=c.related
  if(!related.length)return ''
- return '<div class="history"><h3>Likely relistings</h3><p>Matched by photo or similar mileage and price. Identity is estimated.</p>'+related.map(r=>btn('car:'+esc(r.listing_id),esc('#'+r.listing_id)+' · '+money(r.price)+' · '+timestamp(r.date_scraped))).join('')+'</div>'
+ return '<div class="history"><h3>Likely relistings</h3><p>Matched by number plate, photo, or similar mileage and price. Identity is estimated.</p>'+related.map(r=>btn('car:'+esc(r.listing_id),esc('#'+r.listing_id)+' · '+money(r.price)+' · '+timestamp(r.date_scraped))).join('')+'</div>'
 }
 
 export { $, ago, btn, clock, comparison, content, dialog, drop, empty, error, esc, field, historyLinks, icon, listingFocus, mark, modelLabel, money, num, numericOrder, pages, persist, photo, recent, submit, timestamp }

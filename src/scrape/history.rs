@@ -144,6 +144,91 @@ pub(super) fn check_missing(
     Ok(checks)
 }
 
+// Sellers type plates by hand. Words such as "TBA" are not plates, so one
+// without a digit proves nothing.
+pub(super) fn plate(text: &str) -> Option<String> {
+    let plate: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    ((3..=8).contains(&plate.len())
+        && plate.chars().all(|c| c.is_ascii_alphanumeric())
+        && plate.chars().any(|c| c.is_ascii_digit()))
+    .then_some(plate)
+}
+
+struct Plated {
+    id: String,
+    model: String,
+    year: Option<i64>,
+    km: Option<i64>,
+    started: String,
+}
+impl Plated {
+    // Owners move personalised plates between their cars. A seller can also
+    // correct the model or the year, and then the mileage must agree.
+    fn became(&self, later: &Self) -> bool {
+        let driven = self.km.zip(later.km).map(|(a, b)| b - a);
+        let model = self.model.eq_ignore_ascii_case(&later.model);
+        let year = self.year == later.year;
+        self.started < later.started
+            && if model && year {
+                driven.is_none_or(|km| km >= -1000)
+            } else {
+                (model || year) && driven.is_some_and(|km| (-1000..=5000).contains(&km))
+            }
+    }
+}
+
+// Link closed listings to the open one with the same plate, however long ago
+// they closed. The matcher at closing time sees only the vehicles of that run.
+pub(super) fn link_plates(tx: &Connection) -> Result<()> {
+    let mut st = tx.prepare(
+        "SELECT listing_id,canonical_model,year,kilometres,date_scraped,expired_at IS NULL,
+            vehicle_type,canonical_make,json_extract(specs,'$.\"Number plate\"')
+         FROM listings WHERE (expired_at IS NULL OR relisted_as IS NULL)
+            AND CASE WHEN json_valid(specs) THEN json_type(specs,'$.\"Number plate\"')='text' END
+            AND canonical_make<>'' AND canonical_model<>'' AND date_scraped IS NOT NULL
+         ORDER BY date_scraped,listing_id",
+    )?;
+    let mut rows = st.query([])?;
+    let mut open = HashMap::<_, Vec<Plated>>::new();
+    let mut closed = vec![];
+    while let Some(r) = rows.next()? {
+        let Some(plate) = plate(r.get_ref(8)?.as_str()?) else {
+            continue;
+        };
+        let make = r.get::<_, String>(7)?.to_ascii_lowercase();
+        let key = (r.get::<_, String>(6)?, make, plate);
+        let listing = Plated {
+            id: r.get(0)?,
+            model: r.get(1)?,
+            year: r.get(2)?,
+            km: r.get(3)?,
+            started: r.get(4)?,
+        };
+        if r.get(5)? {
+            open.entry(key).or_default().push(listing);
+        } else {
+            closed.push((key, listing));
+        }
+    }
+    let mut link = tx.prepare("UPDATE listings SET relisted_as=? WHERE listing_id=?")?;
+    let mut inherit =
+        tx.prepare("INSERT OR IGNORE INTO sent SELECT filter,?1,price FROM sent WHERE id=?2")?;
+    for (key, old) in closed {
+        let newest = open
+            .get(&key)
+            .and_then(|all| all.iter().rfind(|new| old.became(new)));
+        if let Some(new) = newest {
+            link.execute([&new.id, &old.id])?;
+            inherit.execute([&new.id, &old.id])?;
+        }
+    }
+    Ok(())
+}
+
 impl Browser {
     pub(super) fn confirmed_closed(&self, id: &str, url: &str) -> Result<bool> {
         self.navigate_detail(url)?;
@@ -168,4 +253,55 @@ impl Browser {
         }
         Ok(false)
     }
+}
+
+#[test]
+fn a_plate_links_the_same_vehicle_and_not_the_next_one_that_wears_it() -> Result<()> {
+    let mut c = Connection::open_in_memory()?;
+    super::super::init(&c)?;
+    init(&mut c)?;
+    // The closed listing, the open one, and whether they are one vehicle.
+    let old = ("ABC123", "mx-5", 2016, Some(60000), "2026-01-01");
+    let cases = [
+        (("abc 123", "mx-5", 2016, Some(60400), "2026-02-01"), true),
+        (("ABC-123", "mx-5", 2016, None, "2026-02-01"), true),
+        (("ABC123", "MX-5", 2017, Some(61000), "2026-02-01"), true),
+        (("ABC123", "cx-5", 2016, Some(61000), "2026-02-01"), true),
+        // Another car that got the plate.
+        (("ABC123", "mx-5", 2016, Some(20000), "2026-02-01"), false),
+        (("ABC123", "mx-5", 2019, Some(90000), "2026-02-01"), false),
+        (("ABC123", "mx-5", 2019, None, "2026-02-01"), false),
+        (("ABC123", "cx-5", 2019, Some(60000), "2026-02-01"), false),
+        // Another plate, and a listing that is older than the closed one.
+        (("ABC124", "mx-5", 2016, Some(60000), "2026-02-01"), false),
+        (("ABC123", "mx-5", 2016, Some(60000), "2025-12-01"), false),
+    ];
+    for (new, same) in cases {
+        c.execute_batch("DELETE FROM listings; DELETE FROM sent; INSERT INTO sent VALUES('digest/email','old',9000)")?;
+        for (id, (plate, model, year, km, started), expired) in
+            [("old", old, Some("2026-01-10")), ("new", new, None)]
+        {
+            c.execute(
+                "INSERT INTO listings(listing_id,make,model,year,kilometres,date_scraped,expired_at,specs)
+                 VALUES(?1,'mazda',?2,?3,?4,?5,?6,?7)",
+                params![id, model, year, km, started, expired, json!({"Number plate":plate}).to_string()],
+            )?;
+        }
+        link_plates(&c)?;
+        let linked: Option<String> = c.query_row(
+            "SELECT relisted_as FROM listings WHERE listing_id='old'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(linked.is_some(), same, "{new:?}");
+        let told: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sent WHERE id='new' AND price=9000)",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(told, same, "{new:?}");
+    }
+    assert_eq!(plate("TBA"), None);
+    assert_eq!(plate("Not listed 1"), None);
+    Ok(())
 }

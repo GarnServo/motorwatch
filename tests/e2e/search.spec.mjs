@@ -178,6 +178,26 @@ suite('searches',{concurrency:2},()=>{
   assert.equal(closed.relisted_as??null,null)
  })
 
+ test('S-22 a number plate links a vehicle that returns after its listing closed',async t=>{
+  const plated=(plate,values)=>({...market()[3],specs:{Transmission:'Manual','Number plate':plate},...values})
+  const {app,site}=await start(t,{channels:['generic'],cars:[...market().slice(0,3),plated('KLM204')],
+   watch:{...mx5,alert:{mode:'deals',min_discount:10,channels:['generic']}}})
+  await app.run('mailer')
+  assert.equal(app.inbox.length,1)
+  site.cars=market().slice(0,3)
+  assert.match(await app.run('scraper'),/^3 listings seen, 0 new, 1 closed/)
+  assert.equal((await vehicle(app,'104')).relisted_as??null,null)
+  await nextSecond()
+  // Another photo, place and mileage. Only the plate is the same.
+  site.cars=[...site.cars,plated('klm 204',{id:'204',km:63400,location:'Nelson, Nelson Bays'})]
+  assert.match(await app.run('scraper'),/^4 listings seen, 1 new, 0 closed/)
+  assert.equal((await vehicle(app,'104')).relisted_as,'204')
+  assert.deepEqual((await vehicle(app,'204')).related.map(r=>r.listing_id),['104'])
+  // Nobody hears about the same vehicle at the same price twice.
+  assert.match(await app.run('mailer'),/^0 digests sent/)
+  assert.equal(app.inbox.length,1)
+ })
+
  test('S-17 each kind of result card is read, and adverts are ignored',async t=>{
   const site=await fakeTradeMe(t,[car(101)]),app=await startApp(t,{site})
   const card=(id,lines,host='')=>`<li class="o-card"><a href="${host}/a/motors/cars/mazda/mx-5/listing/${id}"><div>${lines[0]}</div></a>
