@@ -39,7 +39,8 @@ const defaults={
  vehicleType: '',
  includeOutside: false,
  selectedLocation: '',
- selectedModel: ''
+ selectedModel: '',
+ watch: ''
 }
 const listingState={
  filterChoices: undefined,
@@ -63,7 +64,7 @@ const alertState={
 
 // The address holds everything that decides which vehicles are shown, so a
 // view can be reloaded, bookmarked or reached with the Back button.
-const names={q:'q',selectedModel:'model',selectedLocation:'location',low:'from',high:'to'}
+const names={q:'q',selectedModel:'model',selectedLocation:'location',low:'from',high:'to',watch:'watch'}
 const bikeKeys={style:String,lams:String,engine_size_min:Number,engine_size_max:Number,engine_hours_min:Number,engine_hours_max:Number}
 const sorts=['delta','year','price','kilometres','date_scraped']
 const statuses={expired:'Expired',all:'All'}
@@ -130,7 +131,7 @@ export function changeQuery(patch){
 }
 export function clearFilters(showAll=false){
  changeQuery({
-  specFilter:{},bikeFilters:{},includeOutside:showAll,selectedLocation:'',selectedModel:'',low:'',high:'',
+  specFilter:{},bikeFilters:{},includeOutside:showAll,selectedLocation:'',selectedModel:'',low:'',high:'',watch:'',
   ...(showAll?{q:'',tab:'All',vehicleType:''}:{})
  })
 }
@@ -139,9 +140,9 @@ export function cancelBrowse(){
  listingState.request?.abort()
 }
 export function browseQuery(known){
- const {q,selectedLocation,selectedModel,low,high,section,tab,sort,dir,page,size}=listingState
+ const {q,selectedLocation,selectedModel,low,high,watch,section,tab,sort,dir,page,size}=listingState
  return {known,scope:scope(),saved:[...saved],q:q.trim().toLowerCase(),
-  location:selectedLocation,model:selectedModel,low:+low,high:+high,tab:section==='saved'?'Saved':tab,sort,dir,page,size}
+  location:selectedLocation,model:selectedModel,low:+low,high:+high,watch,tab:section==='saved'?'Saved':tab,sort,dir,page,size}
 }
 const scope=()=>({specs:listingState.specFilter,outside:listingState.includeOutside,vehicle_type:listingState.vehicleType||undefined,...listingState.bikeFilters})
 

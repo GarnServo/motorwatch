@@ -70,11 +70,12 @@ export function noteFound(name,count){fresh.set(name,count)}
 function card(w){
  const check=appState.checks.find(c=>c.watch===w.id)
  const running=appState.busy&&appState.checking===w.id
+ const found='/?watch='+encodeURIComponent(w.id)
  const deals=alertState.deals.watches?.[w.name]||0
- const count=check?`<b>${num(check.vehicles)}</b> found ${esc(ago(check.checked))}`:
+ const count=check?`${check.vehicles?`<a class="link" href="${found}">`:''}<b>${num(check.vehicles)}</b> vehicle${check.vehicles===1?'':'s'}${check.vehicles?'</a>':''} found ${esc(ago(check.checked))}`:
   (fresh.has(w.name)?`<b>${num(fresh.get(w.name))}</b> on Trade Me`:'')+(running?' Checking now…':fresh.has(w.name)?'':'Not checked yet')
  return `<article class="panel watch${w.paused?' paused':''}" data-watch="${esc(w.id)}">
- <div class="line"><div><h2>${esc(w.name)}</h2><p>${esc(vehicleSummary(w))}</p></div>
+ <div class="line"><div><h2>${check?`<a href="${found}">${esc(w.name)}</a>`:esc(w.name)}</h2><p>${esc(vehicleSummary(w))}</p></div>
  ${w.paused?'<span class="tag">Paused</span>':''}</div>
  ${check?.problem?`<div class="problem"><p>${esc(check.problem)}.</p><a class="btn" href="/watches/${encodeURIComponent(w.id)}">Fix</a></div>`:''}
  <dl><div><dt>Last check</dt><dd>${count}</dd></div>

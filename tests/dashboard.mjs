@@ -1103,7 +1103,7 @@ async function verify(dark,measure,reduced,fallback){
  check(document.querySelectorAll('.quiet').length===1&&$('.quiet summary').textContent.includes('2 notification checks'),'fold empty digests')
  const entry=$('.run').textContent
  check(entry.includes('Checked Daily')&&entry.includes('1m 5s')&&entry.includes('Needs attention')&&$('.run li b').textContent==='5'&&$('.run li').textContent.includes('stopped answering'),'activity per watch')
- check($('.run a[href="/watches/b"]')&&document.querySelectorAll('.run')[1].textContent.includes('Sent 2 vehicles in 1 message'),'activity links and digests')
+ check($('.run a[href="/?watch=b"]')&&document.querySelectorAll('.run')[1].textContent.includes('Sent 2 vehicles in 1 message'),'activity links and digests')
  $('.quiet').open=true
  activity()
  check($('.quiet').open,'keep an open group')

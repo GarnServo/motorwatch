@@ -20,6 +20,7 @@ const sections={all:'All',deals:'Deals',saved:'Saved'}
 function activeFilters(){
  const s=listingState,chips=[]
  const add=(label,patch)=>chips.push({label,patch})
+ if(s.watch)add('Found by '+(appState.config.watches.find(w=>w.id===s.watch)?.name||'a deleted watch'),{watch:''})
  if(s.selectedModel)add(s.modelNames.get(s.selectedModel)||modelLabel({marketKey:s.selectedModel}),{selectedModel:''})
  if(s.selectedLocation)add(s.selectedLocation,{selectedLocation:''})
  if(s.low||s.high)add(!s.high?'From '+money(s.low):!s.low?'Up to '+money(s.high):money(s.low)+' to '+money(s.high),{low:'',high:''})
@@ -39,7 +40,7 @@ function activeFilters(){
  return chips
 }
 // Watches that ask for details, such as a manual gearbox, narrow the default list.
-const detailedWatches=()=>appState.config.watches.filter(w=>Object.keys(w.filter?.attributes||{}).length)
+const detailedWatches=()=>appState.config.watches.filter(w=>(!listingState.watch||w.id===listingState.watch)&&Object.keys(w.filter?.attributes||{}).length)
 
 function chips(){
  const filters=activeFilters(),box=$('#chips')
@@ -103,13 +104,23 @@ function list(){
  syncAlertCount()
  $('#deals').hidden=section!=='deals'
  for(const part of ['.vehicle-types','.listing-tools','#chips','#summary','#listing-panel'])$(part).hidden=section==='deals'
- content.toggleAttribute('data-model',!!listingState.selectedModel)
+ content.toggleAttribute('data-model',!!(listingState.selectedModel||listingState.watch))
  if(section==='deals')return dealList()
  const n=chips()
  setText($('.listing-tools [data-act="filter"]').lastChild,n?'Filters · '+n:'Filters')
  const input=$('.search input')
  if(input.value!==listingState.q)input.value=listingState.q
  return results()
+}
+
+// Vehicles and Deals compare differently, so the same car can be "below" on
+// one and missing from the other.
+function dealRule(){
+ const days=[...new Set(appState.config.watches.filter(w=>w.alert?.mode&&w.alert.mode!=='off').map(w=>w.alert.days_back||3))]
+ return 'Deals are vehicles found in the last '+(days.length===1?days[0]===1?'day':days[0]+' days':'few days')+' that cost less than others of a similar year and distance. The All list compares each one with every vehicle of the same model, so more of them show “below”.'
+}
+function closest(near){
+ return near.length?'<div class="near"><h3>Closest to a deal</h3>'+near.map(review).join('')+'</div>':''
 }
 
 function dealList(){
@@ -123,7 +134,7 @@ function dealList(){
  const silent=deals.total&&!Object.values(appState.channels).some(c=>c.enabled)
  box.innerHTML=(silent?'<p class="hint">These are only shown here. <a href="/settings">Set up notifications</a> to get them by email or Discord.</p>':'')+
   (deals.items.map(review).join('')||(appState.config.watches.some(w=>w.alert?.mode)
-   ?'<div class="empty"><h2>No deals right now</h2><p>Matches from the last few days appear here as your watches find them.</p><a class="btn" href="/watches">Review your watches</a></div>'
+   ?'<div class="empty"><h2>No deals right now</h2><p>'+dealRule()+'</p><a class="btn" href="/watches">Review your watches</a></div>'+closest(deals.near||[])
    :'<div class="empty"><h2>No watch is looking for deals</h2><p>Choose when a watch should tell you about a vehicle.</p><a class="btn" href="/watches">Open watches</a></div>'))+
   (deals.total>50?reviewPager():'')
 }
@@ -319,12 +330,13 @@ async function listingFilters(){
  const top=Math.max(options.top,+listingState.low,+listingState.high)
  const step=top<=50000?100:top<=250000?500:1000
  const last=Math.ceil(top/(step*10))*step*10+step
- const outside=detailedWatches().length>0
+ const outside=detailedWatches().length>0,{watches}=appState.config
  const {models,locations}=options
  const bikes=new Set(options.motorcycle_models)
  openSheet('Listing filters',`<div class="grid">
  <label>Model<select name="model"><option value="">All models</option>${[...models].sort().map(([v,label])=>`<option value="${esc(v)}" ${v===listingState.selectedModel?'selected':''}>${esc(label)}</option>`).join('')}</select></label>
  <label>Location<select name="location"><option value="">All locations</option>${locations.map(v=>`<option ${v===listingState.selectedLocation?'selected':''}>${esc(v)}</option>`).join('')}</select></label>
+ ${watches.length?`<label>Found by<select name="watch"><option value="">Any watch</option>${watches.map(w=>`<option value="${esc(w.id)}" ${w.id===listingState.watch?'selected':''}>${esc(w.name)}</option>`).join('')}</select></label>`:''}
  ${bikeFields(options.styles||[])}</div>
  <h3 class="filter-section" id="price-range">Price range</h3>
  <fieldset class="price-range" aria-labelledby="price-range"><div class="bounds">
@@ -341,7 +353,7 @@ async function listingFilters(){
  ${outside?`<label class="line scope"><input type="checkbox" name="outside" ${listingState.includeOutside?'checked':''}> Include vehicles without the details my watches ask for</label>`:''}</details>`,
  btn('clear','Reset filters')+submit('Apply filters'),fd=>{
  changeQuery({
-  selectedModel:fd.get('model'),selectedLocation:fd.get('location'),
+  selectedModel:fd.get('model'),selectedLocation:fd.get('location'),watch:fd.get('watch')||'',
   specFilter:readAttributes(fd),bikeFilters:readBikeFilters(fd),includeOutside:fd.has('outside'),
   low:+floor.value||'',high:+ceiling.value===last?'':+ceiling.value
  })

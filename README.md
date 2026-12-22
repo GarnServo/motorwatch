@@ -132,7 +132,7 @@ A watch holds everything about one kind of vehicle: what to look for, how often 
 2. Paste the address of a Trade Me car or motorcycle search to fill in the form, or enter `mazda` for **Make** and `mx-5` for **Models**.
 3. Open **More filters** and set **Transmission** to `Manual`. Select **See what this finds** to count the vehicles on Trade Me now.
 4. Choose when to be told, how often to check and which channels to use. Select **Create watch**. Motorwatch checks new names with Trade Me, saves the watch and starts its first check.
-5. Open **Vehicles** to see the results. They appear while the check is running, and their details fill in afterwards. **Activity** shows what each watch found and how long the check took.
+5. Open **Vehicles** to see the results. The name of a watch and its vehicle count open only what that watch found. They appear while the check is running, and their details fill in afterwards. **Activity** shows what each watch found and how long the check took.
 
 Each eligible vehicle shows its asking price, the model median, the gap and the number of priced listings. Use **Filters** to narrow the list. Active filters appear above the results and can be removed one by one. The page address holds the filters, the sort order and the open vehicle, so you can bookmark a view, share it between tabs or use the Back button.
 
@@ -170,7 +170,7 @@ In **Vehicles**, switch between **All vehicles**, **Cars** and **Motorcycles**. 
 
 1. Open **Settings** and set up email, Discord or a webhook. **Send test** sends a simulated deal to the saved destination. You can also do this from inside a watch.
 2. In the watch, choose **When one is a good deal** or **For every new listing**, and turn on the channels to use. **How deals are judged** sets the minimum discount and how similar the compared vehicles must be.
-3. Open **Vehicles → Deals** to see every current match. Select **Send now** to deliver waiting matches without waiting for the next check.
+3. Open **Vehicles → Deals** to see every current match. When there are none, it shows the vehicles that came closest and why each one was left out. Select **Send now** to deliver waiting matches without waiting for the next check.
 
 Turn on **Desktop notifications** in **Settings** to be told by the browser while Motorwatch is open in a tab. This setting belongs to that browser and needs no channel.
 

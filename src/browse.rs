@@ -127,6 +127,10 @@ struct BrowseFilter {
     saved: HashSet<String>,
     low: i64,
     high: i64,
+    watch: String,
+    // The vehicles of that watch, read again for every request.
+    #[serde(skip)]
+    found: Option<HashSet<String>>,
 }
 
 fn deserialize_descending<'de, D: serde::Deserializer<'de>>(
@@ -534,12 +538,29 @@ struct ReviewPage<'a> {
     expires: Option<i64>,
     start: usize,
     items: Vec<ReviewRow<'a>>,
+    // When nothing matches, the vehicles that came closest.
+    near: Vec<ReviewRow<'a>>,
     // Matches that have not been sent yet.
     waiting: usize,
     watches: std::collections::BTreeMap<&'a str, usize>,
     channels: &'a BTreeSet<&'static str>,
     revision: &'a str,
     total: usize,
+}
+
+fn review_row<'a>(c: &Connection, item: &'a deals::Item) -> Result<ReviewRow<'a>> {
+    let mut st = c.prepare_cached(
+        "SELECT photo,kilometres,location,date_scraped FROM listings WHERE listing_id=?",
+    )?;
+    Ok(st.query_row([item.id()], |r| {
+        Ok(ReviewRow {
+            item: item.review(),
+            photo: r.get(0)?,
+            kilometres: r.get(1)?,
+            location: r.get(2)?,
+            date_scraped: r.get(3)?,
+        })
+    })?)
 }
 
 struct Preview {
@@ -597,26 +618,16 @@ impl Preview {
             })?);
         }
         let start = args.start.min(self.items.len().saturating_sub(1) / 50 * 50);
-        let items = self
-            .items
-            .iter()
-            .skip(start)
-            .take(if args.summary { 0 } else { 50 })
-            .map(|i| {
-                let mut st = c.prepare_cached(
-                    "SELECT photo,kilometres,location,date_scraped FROM listings WHERE listing_id=?",
-                )?;
-                Ok(st.query_row([i.id()], |r| {
-                    Ok(ReviewRow {
-                        item: i.review(),
-                        photo: r.get(0)?,
-                        kilometres: r.get(1)?,
-                        location: r.get(2)?,
-                        date_scraped: r.get(3)?,
-                    })
-                })?)
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let row = |i| review_row(c, i);
+        let shown = if args.summary { 0 } else { 50 };
+        let items = self.items.iter().skip(start).take(shown).map(row);
+        let items = items.collect::<Result<Vec<_>>>()?;
+        let closest = if self.items.is_empty() && !args.summary {
+            deals::near(c)?
+        } else {
+            Vec::new()
+        };
+        let near = closest.iter().map(row).collect::<Result<Vec<_>>>()?;
         let mut watches = std::collections::BTreeMap::new();
         for rule in self.items.iter().flat_map(deals::Item::rules) {
             *watches.entry(rule.as_str()).or_default() += 1;
@@ -625,6 +636,7 @@ impl Preview {
             expires,
             start,
             items,
+            near,
             waiting: self
                 .items
                 .iter()
@@ -1501,6 +1513,8 @@ impl Index {
             saved,
             low,
             high,
+            watch: _,
+            found,
         } = &args;
         let (mut active, mut expired, mut marked) = (0, 0, 0);
         let finder = memchr::memmem::Finder::new(q.as_bytes());
@@ -1556,6 +1570,9 @@ impl Index {
                 || (*high > 0 && (p == 0 || p > *high))
                 || (!location.is_empty() && self.places[v.place] != *location)
                 || (!model.is_empty() && self.models[v.model].key != *model)
+                || found
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&self.strings[v.start..v.text]))
             {
                 continue;
             }
@@ -1633,7 +1650,30 @@ impl Index {
         self.query = Some(args);
     }
 
-    fn page(&mut self, c: &Connection, query: BrowseQuery) -> Result<String> {
+    // What a watch found, without vehicles that lack the details it asks for.
+    fn found_by(&self, c: &Connection, id: &str) -> Result<HashSet<String>> {
+        let _guard = CONFIG.read().unwrap();
+        let Some(watch) = watch::book()?.watches.into_iter().find(|w| w.id == id) else {
+            return Ok(HashSet::new());
+        };
+        let search = [watch.search()];
+        let outside = self.scope.as_ref().is_some_and(|s| s.outside);
+        let mut ids = watch::vehicles(c, id)?;
+        ids.retain(|id| {
+            self.find_car(id).is_some_and(|car| {
+                let m = &self.models[car.model];
+                let bike = m.vehicle_type == VehicleType::Motorcycle;
+                outside
+                    || filters::tracked(&search, bike, &m.make, &m.model, &self.specs[car.attrs])
+            })
+        });
+        Ok(ids)
+    }
+
+    fn page(&mut self, c: &Connection, mut query: BrowseQuery) -> Result<String> {
+        if !query.filter.watch.is_empty() {
+            query.filter.found = Some(self.found_by(c, &query.filter.watch)?);
+        }
         if self.query.as_ref() != Some(&query.filter) {
             self.select(query.filter);
         }

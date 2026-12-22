@@ -2,6 +2,8 @@
 import {after,suite,test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
 import {createRequire} from 'node:module'
 import {startApp} from '../world/app.mjs'
 import {button,closeBrowser,openPage,see} from '../world/browser.mjs'
@@ -532,6 +534,67 @@ suite('dashboard',{concurrency:2},()=>{
    return ['place','seen'].map(name=>Math.abs(left(document.querySelector('th.'+name))-left(document.querySelector('td.'+name))))
   })
   assert.ok(off.every(px=>px<2),off.join())
+ })
+
+ test('L-15 a watch opens the vehicles it found, from its card and from activity',async t=>{
+  const cars=[...market(),car(301,{make:'toyota',model:'prius'}),car(105,{specs:{Transmission:'Automatic'}})]
+  const {app,watch}=await collected(t,{cars}),prius=await app.addWatch({name:'Prius',filter:{make:'toyota',model:'prius'}})
+  await app.run('scraper',{watch:prius.id})
+  const page=await openPage(t,app,'/watches')
+  await page.getByRole('link',{name:'MX-5',exact:true}).click()
+  const mine=['101','102','103','104','105'],shown=expected=>app.until('vehicles '+expected,10,async()=>String((await ids(page)).sort())===String(expected))
+  await shown(mine)
+  assert.equal(new URL(page.url()).searchParams.get('watch'),watch.id)
+  // The address alone is enough, so it can be bookmarked.
+  await page.reload()
+  await shown(mine)
+  await button(page,'Remove filter Found by MX-5').click()
+  await shown([...mine,'301'])
+  await page.goto(app.base+'/watches')
+  await page.getByRole('link',{name:'1 vehicle',exact:true}).click()
+  await shown(['301'])
+  await page.goto(app.base+'/activity')
+  await page.getByRole('link',{name:'MX-5'}).first().click()
+  await shown(mine)
+  await button(page,/^Filters/).click()
+  await page.getByRole('dialog').getByRole('combobox',{name:'Found by'}).selectOption('Prius')
+  await button(page,'Apply filters').click()
+  await shown(['301'])
+  // Details that a watch asks for narrow its own vehicles too.
+  const manual=await app.addWatch({name:'Manual',filter:{make:'mazda',model:'mx-5',attributes:{Transmission:'Manual'}}})
+  await app.run('scraper',{watch:manual.id})
+  await page.goto(app.base+'/?watch='+manual.id)
+  await shown(mine.slice(0,4))
+  await page.goto(app.base+'/?watch='+watch.id)
+  await shown(mine)
+  await page.goto(app.base+'/?watch=gone')
+  await see(page,'No matching vehicles')
+  await button(page,'Remove filter Found by a deleted watch').click()
+  await shown([...mine,'301'])
+ })
+
+ test('A-08 an empty Deals page says why and shows the closest vehicles',async t=>{
+  const {app}=await collected(t,{watch:{...mx5,alert:{mode:'deals',min_discount:40,channels:[]}}})
+  const page=await openPage(t,app,'/?tab=deals')
+  await see(page,'No deals right now')
+  await see(page,'found in the last 3 days')
+  const near=page.locator('.near .deal')
+  assert.deepEqual(await near.evaluateAll(rows=>rows.map(row=>row.dataset.id)),['104','101'])
+  assert.match(await near.first().innerText(),/28\.6%[^]*MX-5 asks for 40%/)
+  await near.getByRole('link').first().click()
+  await see(page.getByRole('dialog'),'Listing history')
+ })
+
+ test('A-08 a vehicle found too long ago for a deal says so',async t=>{
+  const {app}=await collected(t,{watch:{...mx5,alert:{mode:'deals',min_discount:10,channels:[]}}})
+  await app.stop()
+  const db=new DatabaseSync(join(app.data,'motorwatch.db'))
+  db.exec("UPDATE listings SET date_scraped=datetime('now','-5 days')")
+  db.close()
+  await app.launch()
+  const page=await openPage(t,app,'/?tab=deals')
+  await see(page,'No deals right now')
+  assert.match(await page.locator('.near .deal[data-id="104"]').innerText(),/Found more than 3 days ago/)
  })
 
  const axe=readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'),'utf8')

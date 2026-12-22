@@ -458,13 +458,7 @@ fn queue(
     drop(sent);
     snapshot.commit()?;
     persisted.publish(c)?;
-    items.sort_unstable_by(|a, b| {
-        b.deal
-            .alert
-            .discount()
-            .total_cmp(&a.deal.alert.discount())
-            .then_with(|| a.deal.id.cmp(&b.deal.id))
-    });
+    items.sort_unstable_by(cheapest_first);
     Ok(items)
 }
 pub fn notify(c: &Connection, names: &[String]) -> Result<String> {
@@ -785,6 +779,58 @@ fn comparable_prices_and_repeat_suppression() -> Result<()> {
 pub fn preview(c: &Connection) -> Result<Vec<Item>> {
     Ok(pending(c, None)?.0)
 }
+// The best few that are cheaper than similar vehicles, but not by enough or
+// not found recently enough. These are only shown, never stored or sent.
+pub fn near(c: &Connection) -> Result<Vec<Item>> {
+    let watches = {
+        let _guard = CONFIG.read().unwrap();
+        watch::book()?.watches
+    };
+    let searches: Vec<_> = watches.iter().map(|w| w.search()).collect();
+    let mut cache = Evaluation::default();
+    let mut items = Vec::<Item>::new();
+    for mut rule in watches.iter().filter_map(|w| w.rule()) {
+        if rule.filter.all_matches {
+            continue;
+        }
+        rule.look_up(c, &searches)?;
+        rule.filter.min_discount = None;
+        rule.filter.days_back = Some(u32::MAX);
+        for deal in calculate(
+            c,
+            &rule.filter,
+            &searches,
+            &mut cache,
+            None,
+            materialized::now(),
+        )? {
+            if rule
+                .found
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&deal.id))
+                || items.iter().any(|i| i.deal.id == deal.id)
+            {
+                continue;
+            }
+            items.push(Item {
+                expires: i64::MAX,
+                deal,
+                rules: vec![rule.filter.name.clone()],
+                channels: vec![],
+                sent: false,
+                overrides: vec![],
+            });
+        }
+    }
+    items.sort_by(cheapest_first);
+    items.truncate(5);
+    Ok(items)
+}
+fn cheapest_first(a: &Item, b: &Item) -> std::cmp::Ordering {
+    let (x, y) = (&a.deal, &b.deal);
+    let order = y.alert.discount().total_cmp(&x.alert.discount());
+    order.then_with(|| x.id.cmp(&y.id))
+}
 fn pending(c: &Connection, selected: Option<&[String]>) -> Result<(Vec<Item>, V)> {
     let (watches, cfg) = {
         let _guard = CONFIG.read().unwrap();
@@ -808,13 +854,7 @@ fn pending(c: &Connection, selected: Option<&[String]>) -> Result<(Vec<Item>, V)
         ensure!(!rules.is_empty(), "No watch sends alerts");
     }
     for rule in &mut rules {
-        if let Some(s) = searches.iter().find(|s| s.key() == rule.filter.key()) {
-            rule.found = scrape::found(c, s)?;
-        }
-        // A motorcycle's model is a search phrase. Trade Me decided what fits.
-        if rule.filter.motorcycle() && rule.found.is_some() {
-            rule.filter.model = V::Null;
-        }
+        rule.look_up(c, &searches)?;
     }
     Ok((queue(c, rules, &searches, &cfg, selected.is_none())?, cfg))
 }

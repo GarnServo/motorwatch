@@ -1,6 +1,6 @@
 import { marketPeek } from './markets.js'
 import { $, btn, comparison, dialog, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, timestamp } from './view.js'
-import { appState, scope } from './state.js'
+import { alertState, appState, scope } from './state.js'
 import { api } from './api.js'
 import { ruleEvidence } from './alerts.js'
 
@@ -69,6 +69,8 @@ function vehicleDetails(c){
  <h3>Listing history</h3><dl class="specifications">${cells(listing)}</dl>`
 }
 async function vehicle(id,withAlert=false){
+ // The closest vehicles on an empty Deals page match no watch.
+ if(alertState.deals.near?.some(d=>d.listing_id===id))withAlert=false
  openSheet('Vehicle details','<p role="status">Loading vehicle details…</p>')
  dialog.classList.add('wide-view')
  ++appState.detailToken

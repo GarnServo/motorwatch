@@ -97,13 +97,18 @@ function ruleEvidence(d){
  return `<div class="deal-evidence"><b>${money(d.price)}</b>${evidence?`<span class="saving">${money(d.median-d.price)} below (${d.discount.toFixed(1)}%)</span><span>${money(d.median)} median</span>`:''}</div>
  <small>${evidence?'Compared with '+num(d.comparisons)+' other vehicles · '+esc([rule,describe(attributes)].filter(Boolean).join(' · ')) :d.comparisons===0?'Every new listing · '+esc(rule):'Comparison unavailable'}</small>`
 }
+// Why a vehicle that is cheaper than similar ones is still not a deal.
+function shortfall(d){
+ const {name,alert:a={}}=appState.config.watches.find(w=>w.name===d.comparisonRule)||{}
+ return a.min_discount>d.discount?name+' asks for '+a.min_discount+'%':'Found more than '+(a.days_back||3)+' days ago'
+}
 function review(d){
  const id=esc(d.listing_id)
  const channels=(d.channels||[]).map(k=>channelNames[k]||k).join(' + ')
  const facts=[d.kilometres!=null&&num(d.kilometres)+' km',d.location,d.date_scraped&&'found '+ago(d.date_scraped),d.filter!==d.comparisonRule&&d.filter].filter(Boolean).join(' · ')
  return `<div class="deal" data-id="${id}"><div class="picture">${photo(d)||'<span>No photo</span>'}</div>
  <div><a class="title" href="/?tab=deals&amp;vehicle=${id}" data-act="evidence:${id}">${esc(d.title||d.listing_id)}</a>${facts?`<small>${esc(facts)}</small>`:''}${ruleEvidence(d)}</div>
- <span class="tag ${channels?'good':''}">${channels?'To send · '+esc(channels):d.sent?'Sent':'Not sent'}</span>${mark(d.listing_id)}</div>`
+ ${alertState.deals.total?`<span class="tag ${channels?'good':''}">${channels?'To send · '+esc(channels):d.sent?'Sent':'Not sent'}</span>`:`<span class="missed">${esc(shortfall(d))}</span>`}${mark(d.listing_id)}</div>`
 }
 function reviewPager(){
  const {reviewStart,deals}=alertState

@@ -65,6 +65,18 @@ pub struct Rule {
     // Vehicles its search returned, when only Trade Me can tell what fits.
     pub found: Option<std::collections::HashSet<String>>,
 }
+impl Rule {
+    pub fn look_up(&mut self, c: &Connection, searches: &[Filter]) -> Result<()> {
+        if let Some(s) = searches.iter().find(|s| s.key() == self.filter.key()) {
+            self.found = scrape::found(c, s)?;
+        }
+        // A motorcycle's model is a search phrase. Trade Me decided what fits.
+        if self.filter.motorcycle() && self.found.is_some() {
+            self.filter.model = V::Null;
+        }
+        Ok(())
+    }
+}
 
 impl Watch {
     // A price limit on the alert is not part of the search, so dearer vehicles
@@ -284,6 +296,14 @@ pub fn save(previous: &V, value: Option<Watch>) -> Result<()> {
     let mut next = document()?;
     edit(&mut next, previous, value)?;
     write(&next)
+}
+
+// Every stored vehicle that this watch ever found.
+pub fn vehicles(c: &Connection, id: &str) -> Result<std::collections::HashSet<String>> {
+    let mut st = c.prepare_cached("SELECT listing_id FROM watch_vehicles WHERE watch=?")?;
+    Ok(st
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 // The vehicles that this watch found and no other watch did.

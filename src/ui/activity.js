@@ -36,7 +36,7 @@ function entry(run){
  return `<div class="block run"><div class="line"><h3>${esc(title)} ${failed(run)?'<span class="tag good">Needs attention</span>':''}</h3><small>${timestamp(run.started,true)}${run.finished?' · '+duration(run):''}${run.slot?'':' · started by hand'}</small></div>
  ${rows.length?'<ul>'+rows.map(r=>{
   const exists=r.id&&appState.config.watches.some(w=>w.id===r.id)
-  return `<li><span>${exists?`<a class="link" href="/watches/${encodeURIComponent(r.id)}">${esc(r.name)}</a>`:esc(r.name)}</span><b>${num(r.vehicles)}</b>${r.problems.size?`<small class="saving">${esc([...r.problems].join('. '))}</small>`:''}</li>`
+  return `<li><span>${exists?`<a class="link" href="${r.vehicles?'/?watch=':'/watches/'}${encodeURIComponent(r.id)}">${esc(r.name)}</a>`:esc(r.name)}</span><b>${num(r.vehicles)}</b>${r.problems.size?`<small class="saving">${esc([...r.problems].join('. '))}</small>`:''}</li>`
  }).join('')+'</ul>':''}<p>${esc(outcome(run))}</p></div>`
 }
 export function activity(){
