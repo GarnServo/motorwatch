@@ -701,8 +701,7 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
             reader.get()?;
             let db = reader.0.as_ref().unwrap();
             if query.is_review() {
-                // The isolated review worker can publish derived matches after its read snapshot.
-                db.pragma_update(None, "query_only", false)?;
+                // This opens its own snapshot.
                 return reader.1.read_query(db, query);
             }
             let tx = db.unchecked_transaction()?;

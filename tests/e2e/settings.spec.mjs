@@ -178,6 +178,19 @@ suite('server',{concurrency:2},()=>{
   assert.deepEqual(await app.get('runs'),[])
  })
 
+ test('V-01 unknown addresses and methods are refused with a reason',async t=>{
+  const app=await startApp(t)
+  const refusal=async(path,method)=>{
+   const res=await fetch(app.base+path,{method,headers:{'X-Local-Run':'1'}})
+   assert.equal(res.status,400,path)
+   return (await res.json()).error
+  }
+  assert.equal(await refusal('/api/settings','PUT'),'Invalid method')
+  assert.equal(await refusal('/api/unknown','GET'),'Unknown endpoint')
+  assert.equal(await refusal('/api/unknown','POST'),'Unknown endpoint')
+  assert.equal(await refusal('/api/runs?limit=0','GET'),'Invalid page size')
+ })
+
  test('V-03 a second job is refused while one runs',async t=>{
   const app=await startApp(t,{channels:['generic']})
   app.reply.generic=null
