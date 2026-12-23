@@ -37,6 +37,21 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/browsers TEST_BROWSER=firefox
 RUN node /work/node_modules/playwright-core/cli.js install --with-deps firefox
 USER motors
 
-FROM shipped AS e2e-image
+# The shipped image has no shell. These tools exist only in the test copies.
+FROM runtime AS toolbox
+USER root
+RUN set -eu; mkdir -p /tools/usr/bin /tools/etc/ssl /tools/usr/lib/ssl; \
+ for name in bash awk cat cmp cp grep gzip head id mkdir mktemp openssl rm sed sleep stat test timeout tr; do \
+  file=$(readlink -f "/usr/bin/$name" || true); [ -f "$file" ] || file=$(readlink -f "/bin/$name"); \
+  cp "$file" "/tools/usr/bin/$name"; ldd "$file"; done | grep -oE '/(usr/)?lib/[^ ]+-linux-gnu/[^ ]+' | sort -u \
+  | grep -vE '/(libc|libm|libdl|libpthread|librt|libresolv)\.so' \
+  | while read -r file; do to="/tools/usr${file#/usr}"; mkdir -p "${to%/*}"; cp -L "$file" "$to"; done; \
+ cp /etc/ssl/openssl.cnf /tools/etc/ssl/; cp /etc/ssl/openssl.cnf /tools/usr/lib/ssl/
+
+FROM shipped AS shipped-tools
+COPY --from=toolbox /tools/ /
+COPY --from=toolbox /usr/bin/dash /bin/sh
+
+FROM shipped-tools AS e2e-image
 COPY --from=node /usr/local/bin/node /usr/local/bin/
 COPY --from=packages /packages/node_modules /work/node_modules

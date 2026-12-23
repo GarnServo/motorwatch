@@ -918,6 +918,93 @@ suite('dashboard',{concurrency:2},()=>{
   assert.equal(await page.locator('#found').innerText(),'')
  })
 
+ test('C-21 a check that ends while a watch is being written leaves the form working',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app,'/watches/new')
+  await page.getByLabel('Make',{exact:true}).fill('yamaha')
+  await app.run('scraper')
+  await page.locator('#job',{hasText:'Check complete'}).waitFor()
+  await page.getByText('Motorcycle',{exact:true}).click()
+  await page.getByLabel('Style').waitFor()
+  assert.equal(await page.getByLabel('Make',{exact:true}).inputValue(),'yamaha')
+  // The form still saves, so its buttons are connected.
+  await page.getByRole('radio',{name:/^Never/}).check()
+  await page.getByLabel('Name',{exact:true}).fill('Bikes')
+  await page.getByText('Car',{exact:true}).click()
+  await page.getByLabel('Make',{exact:true}).fill('mazda')
+  await button(page,'Create watch').click()
+  await page.waitForURL('**/watches')
+  assert.deepEqual((await app.watches()).map(w=>w.name),['MX-5','Bikes'])
+ })
+
+ test('C-22 a spelling that cannot be checked yet is not saved in silence',async t=>{
+  const {app,site}=await collected(t),page=await openPage(t,app,'/watches/new')
+  let held
+  site.answer=(url,reply)=>{
+   if(held)return false
+   held=reply
+   return true
+  }
+  await app.post('scraper')
+  await app.until('the running check to ask Trade Me',20,()=>held)
+  await page.getByLabel('Make',{exact:true}).fill('mazda')
+  await page.getByLabel('Models, separated by commas').fill('mx5')
+  await button(page,'See what this finds').click()
+  await page.locator('#found',{hasText:'Another check is running'}).waitFor()
+  await button(page,'Create watch').click()
+  await page.getByRole('alert').filter({hasText:'cannot look up this make and model yet'}).waitFor()
+  assert.equal((await app.watches()).length,1)
+  // A changed name needs its own answer. The same one is saved on request.
+  await page.getByLabel('Models, separated by commas').fill('mx55')
+  await button(page,'Create watch').click()
+  await page.getByRole('alert').filter({hasText:'cannot look up'}).waitFor()
+  assert.equal((await app.watches()).length,1)
+  await button(page,'Create watch').click()
+  await page.waitForURL('**/watches')
+  assert.equal((await app.watches())[1].filter.model,'mx55')
+  held('')
+ })
+
+ test('C-23 creating a watch uses the answer that its preview already has',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app,'/watches/new')
+  let asked=0
+  page.on('request',r=>{if(r.url().endsWith('/api/search-check'))asked++})
+  await page.getByLabel('Make',{exact:true}).fill('mazda')
+  await page.getByLabel('Models, separated by commas').fill('mx-5')
+  await button(page,'See what this finds').click()
+  await page.locator('#found',{hasText:'4 vehicles on Trade Me now'}).waitFor()
+  // Limits do not change whether Trade Me knows the make and model.
+  await page.getByLabel('Latest year').fill('2020')
+  await button(page,'Create watch').click()
+  await page.waitForURL('**/watches')
+  assert.equal(asked,1)
+  assert.equal((await app.watches()).length,2)
+ })
+
+ test('C-24 a misspelling found by the preview is not looked up again',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app,'/watches/new')
+  let asked=0
+  page.on('request',r=>{if(r.url().endsWith('/api/search-check'))asked++})
+  await page.getByLabel('Make',{exact:true}).fill('mazda')
+  await page.getByLabel('Models, separated by commas').fill('mx5')
+  await button(page,'See what this finds').click()
+  await page.locator('#found',{hasText:'Try “mx-5”.'}).waitFor()
+  await button(page,'Create watch').click()
+  await page.getByRole('alert').filter({hasText:'Try “mx-5”.'}).waitFor()
+  assert.equal(asked,1)
+  assert.equal((await app.watches()).length,1)
+ })
+
+ test('C-25 a spelling corrected while its preview still runs is saved',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app,'/watches/new')
+  await page.getByLabel('Make',{exact:true}).fill('mazda')
+  await page.getByLabel('Models, separated by commas').fill('mx5')
+  await button(page,'See what this finds').click()
+  await page.getByLabel('Models, separated by commas').fill('mx-5')
+  await button(page,'Create watch').click()
+  await page.waitForURL('**/watches')
+  assert.equal((await app.watches())[1].filter.model,'mx-5')
+ })
+
  test('C-19 a watch without a schedule says so once',async t=>{
   const {app}=await collected(t),page=await openPage(t,app,'/watches')
   await see(page,'Only when I ask')

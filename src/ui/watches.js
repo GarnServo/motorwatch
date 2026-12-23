@@ -161,7 +161,9 @@ const conditionNames={brandnew:'Brand new',used:'Used',exdemo:'Ex-demo',certifie
 const optionNames={'1':'manual','2|3':'automatic',nznew:'NZ new',stationwagon:'station wagon',suv:'SUV',lpg:'LPG'}
 const sameElsewhere=(key,bike)=>Object.hasOwn(elsewhere,key)&&!(bike&&key==='fuel_type')
 
-let draft,original,dirty=false,mounted
+// `known` holds the makes and details of stored vehicles from when the editor
+// opened. A check that ends meanwhile clears the shared copy.
+let draft,original,dirty=false,mounted,known
 export const unsaved=()=>dirty&&!!$('#watch-form')
 const blank=()=>({name:'',filter:{vehicle_type:listingState.vehicleType||'car'},interval:1440,hour:18,minute:0,
  alert:{mode:'deals',channels:Object.keys(channelNames).filter(k=>appState.channels[k]?.enabled)}})
@@ -175,8 +177,10 @@ export async function editor(id){
  }
  content.innerHTML='<p class="empty" role="status">Loading…</p>'
  mounted=id
- const ready=await loadOptions().catch(e=>{error(e)})
- if(!ready||mounted!==id||location.pathname!=='/watches/'+encodeURIComponent(id))return
+ const options=await loadOptions().catch(e=>{error(e)})
+ if(!options||mounted!==id||location.pathname!=='/watches/'+encodeURIComponent(id))return
+ known=options
+ asked=null
  original=w
  draft=w?structuredClone(w):blank()
  dirty=false
@@ -197,7 +201,7 @@ function moreFilters(f,bike){
  <div id="district">${districtSelect(f.region_id,f.district_id)}</div>
  <div class="wide flags">${flag('Special offers only','opt-special_offer',o.special_offer)}${bike?'':flag('4WD only','opt-four_wheel_drive',o.four_wheel_drive)+flag('Has a background check','opt-background_check',o.background_check)}</div>
  ${bike?'':multiple('Availability of brand new cars','opt-vehicle_availability',{instock:'In stock',intransit:'In transit',availabletoorder:'Available to order'},o.vehicle_availability)+
-  `<div class="wide details-note"><h3>Vehicle details</h3><p>Checked after each vehicle's page is read. Vehicles that do not list a chosen detail are left out.</p></div><div class="wide grid spec-form">${vehicleFields(f.attributes)}</div>`}`
+  `<div class="wide details-note"><h3>Vehicle details</h3><p>Checked after each vehicle's page is read. Vehicles that do not list a chosen detail are left out.</p></div><div class="wide grid spec-form">${vehicleFields(known,f.attributes)}</div>`}`
 }
 function filterCount(){
  const form=$('#watch-form'),more=form.querySelector('.more')
@@ -319,7 +323,7 @@ function suggestedName(form){
 }
 function suggest(form){
  const {make,model}=form.elements,kind=form.elements.vehicle_type.value
- const inventory=listingState.filterChoices.makes?.[kind]||{},defaults=examples[kind]
+ const inventory=known.makes?.[kind]||{},defaults=examples[kind]
  const options=(list,values)=>list.replaceChildren(...[...new Set(values)].sort().map(v=>new Option(v,v)))
  options($('#makes'),[...Object.keys(defaults),...Object.keys(inventory)])
  const own=(table,key)=>Object.hasOwn(table,key)?table[key]:[]
@@ -391,20 +395,38 @@ function defaultName(form){
 
 const asSearch=w=>({...w.filter,name:w.name})
 const searchOf=form=>JSON.stringify(read(form).filter)
+const place=w=>JSON.stringify([w?.filter?.vehicle_type||'car',w?.filter?.category||null,w?.filter?.make||null,w?.filter?.model||null])
+// What Trade Me last said about a search, or is about to say.
+let asked
+function ask(form,value){
+ return asked={search:searchOf(form),place:place(value),reply:api('search-check',asSearch(value))}
+}
+// Limits do not change whether Trade Me knows a make and model, so an answer
+// that found no problem also holds for the same vehicle with other limits.
+async function checkPlace(form,value){
+ const last=asked,search=searchOf(form)
+ // Only one search runs at a time, so a preview must end before another starts.
+ const reply=await last?.reply.catch(()=>null)
+ if(last?.place===place(value)){
+  // A second press looks again, in case Trade Me was wrong.
+  if(reply?.problems?.length){asked=null;return reply}
+  if(reply?.found!=null)return last.search===search?reply:{problems:[]}
+ }
+ return ask(form,value).reply.catch(()=>({problems:[]}))
+}
 async function tryIt(form){
  const box=$('#found'),button=$('#try'),value=read(form)
  const search=box.search=searchOf(form)
  button.disabled=true
  box.textContent='Asking Trade Me…'
  try{
-  const [{urls},{problems,found}]=await Promise.all([api('search-preview',asSearch(value)),api('search-check',asSearch(value))])
+  const [{urls},{problems=[],found,busy}]=await Promise.all([api('search-preview',asSearch(value)),ask(form,value).reply])
   if(!form.isConnected||search!==searchOf(form))return
   const links=urls.map((url,i)=>`<a class="link" target="_blank" rel="noopener noreferrer" href="${esc(url)}">${urls.length>1?'Open search '+(i+1):'Open on Trade Me'}</a>`).join(' ')
-  box.innerHTML=(problems.length?`<span class="saving">${esc(problems.join(' '))}</span>`:found==null?'Trade Me did not answer. Try again shortly.':`<b>${num(found)}</b> ${found===1?'vehicle':'vehicles'} on Trade Me now`)+' '+links
+  box.innerHTML=(problems.length?`<span class="saving">${esc(problems.join(' '))}</span>`:busy?'Another check is running. Try again when it ends.':found==null?'Trade Me did not answer. Try again shortly.':`<b>${num(found)}</b> ${found===1?'vehicle':'vehicles'} on Trade Me now`)+' '+links
  }catch(e){box.textContent=e.message}
  finally{button.disabled=false}
 }
-const place=w=>JSON.stringify([w?.filter?.vehicle_type||'car',w?.filter?.category||null,w?.filter?.make||null,w?.filter?.model||null])
 async function save(form){
  const output=form.querySelector('.error'),button=form.querySelector('.save .primary')
  const fail=message=>{output.textContent=message;output.scrollIntoView({block:'nearest'})}
@@ -422,11 +444,15 @@ async function save(form){
   let found
   // A make or model that Trade Me does not know would find nothing, forever.
   // When Trade Me cannot be reached, the watch is saved unchecked.
-  if(place(value)!==place(original)){
+  if(place(value)!==place(original)&&form.unchecked!==place(value)){
    button.textContent='Checking Trade Me…'
-   const result=await api('search-check',asSearch(value)).catch(()=>null)
-   if(result?.problems?.length)throw Error(result.problems.join(' '))
-   found=result?.found
+   const result=await checkPlace(form,value)
+   if(result.busy){
+    form.unchecked=place(value)
+    throw Error('Another check is running, so Motorwatch cannot look up this make and model yet. Wait for it to end, or press '+label+' again to save without looking.')
+   }
+   if(result.problems.length)throw Error(result.problems.join(' '))
+   found=result.found
   }
   if(!form.isConnected)return
   const config=await api('settings',{key:'watch',previous:original??null,value})

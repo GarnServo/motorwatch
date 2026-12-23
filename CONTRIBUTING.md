@@ -30,6 +30,8 @@ With Node.js 24 and a Chromium browser, you can also run the dashboard fixture d
 
 With Docker and Compose running, use `node tests/deployment.mjs`. The script validates both Compose files, builds the working tree and runs the image offline with disposable storage. It checks Chromium, SQLite, HTTP headers, static assets and recovery under both standard and read-only filesystem settings.
 
+The published image has no shell and no package manager. The checks run in a copy that adds a shell to the same layers. To look inside a running container, use `docker logs` and `docker cp`.
+
 ## How releases work
 
 [Motorwatch CI](.github/workflows/checks.yml) checks each pull request, push to `main` and manual run. Pull requests test GitHub's merge commit. Pushes test the pushed commit. A branch without a pull request is not checked, so open a draft or start a run by hand. The container job runs after the fast checks and the end-to-end scenarios pass, and repeats the scenarios against the image it built.
