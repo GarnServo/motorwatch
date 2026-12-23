@@ -810,7 +810,7 @@ suite('dashboard',{concurrency:2},()=>{
   await see(dialog,'11 of 12')
  })
 
- test('L-28 the large photo starts to load before the details arrive',async t=>{
+ test('L-29 the large photo starts to load before the details arrive',async t=>{
   const {app}=await collected(t),page=await openPage(t,app),dialog=page.getByRole('dialog'),large=[]
   page.on('request',request=>{if(request.url().includes('/1024sq/'))large.push(request.url().split('/').at(-1))})
   let answer
@@ -825,7 +825,7 @@ suite('dashboard',{concurrency:2},()=>{
   assert.equal(large.filter(file=>file==='1041.jpg').length,1)
  })
 
- test('L-29 a vehicle under the pointer stays there when new ones arrive above it',async t=>{
+ test('L-30 a vehicle under the pointer stays there when new ones arrive above it',async t=>{
   const cars=Array.from({length:24},(_,i)=>car(101+i,{price:15000+i*500,km:60000+i}))
   const {app,site}=await collected(t,{cars}),page=await openPage(t,app,'/?sort=price.up')
   const top=id=>page.locator(`#results tr[data-id="${id}"]`).evaluate(row=>Math.round(row.getBoundingClientRect().top))
