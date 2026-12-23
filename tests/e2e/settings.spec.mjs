@@ -66,6 +66,23 @@ suite('watches',{concurrency:2},()=>{
   assert.equal((await app.watches()).length,1)
  })
 
+ test('C-28 a quick change of the same length is never missed',async t=>{
+  const app=await startApp(t)
+  let watch=await app.addWatch({...mx5,alert:{mode:'deals',min_discount:10}})
+  // Many of these saves share one tick of the file clock.
+  for(let i=0;i<200;i++){
+   const min_discount=i%2?10:40
+   watch=(await app.saveWatch(watch,{...watch,alert:{...watch.alert,min_discount}})).watches[0]
+   assert.equal(watch.alert.min_discount,min_discount,`save ${i+1}`)
+  }
+  const email={enabled:true,smtp_host:'mail.invalid',smtp_port:465,starttls:false,smtp_user:'me',email_from:'me@example.invalid',secret:'fixture'}
+  for(let i=0;i<100;i++){
+   const email_to=`person${i%10}@example.invalid`
+   await app.post('channels',{channel:'email',value:{...email,email_to}})
+   assert.equal((await app.get('channels')).email.email_to,email_to,`channel ${i+1}`)
+  }
+ })
+
  test('C-06 the second of two edits to one watch is refused',async t=>{
   const app=await startApp(t),before=await app.addWatch(mx5)
   await app.saveWatch(before,{...before,interval:60})

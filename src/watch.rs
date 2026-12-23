@@ -251,9 +251,7 @@ fn stored(w: &Watch) -> Result<V> {
 }
 
 fn write(document: &V) -> Result<()> {
-    let tmp = path("watches.json.tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(document)?)?;
-    fs::rename(tmp, path(FILE))?;
+    replace_config(FILE, &serde_json::to_vec_pretty(document)?)?;
     browse::SEARCH_EPOCH.fetch_add(1, Ordering::Release);
     browse::EPOCH.fetch_add(1, Ordering::Release);
     Ok(())

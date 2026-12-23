@@ -34,27 +34,34 @@ fn stamp(path: &std::path::Path) -> Result<Stamp> {
         Err(e) => Err(e.into()),
     }
 }
+type Documents = std::collections::BTreeMap<PathBuf, (Stamp, V)>;
+static DOCUMENTS: Mutex<Documents> = Mutex::new(Documents::new());
 // Reading a bind mount costs several times more than checking a timestamp.
 // Take the stamp before the content, so a replacement between them is reread.
 fn config(name: &str) -> Result<V> {
-    type Documents = std::collections::BTreeMap<PathBuf, (Stamp, V)>;
-    static DOCUMENTS: Mutex<Documents> = Mutex::new(Documents::new());
     let path = path(name);
+    let mut documents = DOCUMENTS.lock().unwrap_or_else(|e| e.into_inner());
     let current = stamp(&path)?;
     if current.is_none() {
         return Ok(V::Null);
     }
-    if let Some((known, value)) = DOCUMENTS.lock().unwrap().get(&path)
+    if let Some((known, value)) = documents.get(&path)
         && *known == current
     {
         return Ok(value.clone());
     }
     let value: V = serde_json::from_slice(&fs::read(&path)?).with_context(|| name.to_owned())?;
-    DOCUMENTS
-        .lock()
-        .unwrap()
-        .insert(path, (current, value.clone()));
+    documents.insert(path, (current, value.clone()));
     Ok(value)
+}
+// Two quick saves of the same length share a stamp, so forget the old content.
+fn replace_config(name: &str, content: &[u8]) -> Result<()> {
+    let (tmp, path) = (path(&format!("{name}.tmp")), path(name));
+    fs::write(&tmp, content)?;
+    let mut documents = DOCUMENTS.lock().unwrap_or_else(|e| e.into_inner());
+    fs::rename(tmp, &path)?;
+    documents.remove(&path);
+    Ok(())
 }
 #[derive(Clone, Copy, Default, Deserialize, serde::Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

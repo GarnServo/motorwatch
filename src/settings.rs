@@ -93,13 +93,7 @@ pub fn save(req: &mut tiny_http::Request) -> Result<Settings> {
 
 fn set_mcp(value: bool) -> Result<()> {
     search_index(value)?;
-    let write = || -> Result<()> {
-        let tmp = path("mcp.json.tmp");
-        fs::write(&tmp, serde_json::to_vec(&value)?)?;
-        fs::rename(tmp, path(MCP_FILE))?;
-        Ok(())
-    };
-    if let Err(err) = write() {
+    if let Err(err) = replace_config(MCP_FILE, &serde_json::to_vec(&value)?) {
         search_index(mcp_enabled())?;
         return Err(err);
     }
