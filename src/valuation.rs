@@ -535,14 +535,13 @@ pub fn refresh(c: &Connection) -> Result<bool> {
             .iter()
             .filter_map(|m| dirty.remove_entry(m))
             .collect();
-        any |= store(c, &markets, &done, &rows, values)?;
+        any |= store(c, &done, &rows, values)?;
     }
     Ok(any)
 }
 
 fn store(
     c: &Connection,
-    markets: &[Market],
     done: &[(Market, i64)],
     rows: &[Row],
     values: Vec<Option<Valuation>>,
@@ -599,15 +598,6 @@ fn store(
                 v.factors,
                 v.peers
             ])?;
-        }
-        if any {
-            let mut invalidate = tx.prepare_cached(
-                "INSERT INTO alert_markets SELECT ?1,?2,1 WHERE EXISTS(SELECT 1 FROM alert_results)
-                 ON CONFLICT(make,model) DO UPDATE SET version=version+1",
-            )?;
-            for (_, make, model) in markets {
-                invalidate.execute([make, model])?;
-            }
         }
         // A vehicle that arrived in the meantime raised the version. Keep that mark.
         let mut clear = tx.prepare_cached(

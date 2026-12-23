@@ -1,9 +1,54 @@
 use super::*;
-pub mod materialized;
 
-#[derive(serde::Serialize, Deserialize)]
+pub fn init_matches(c: &Connection) -> Result<()> {
+    c.execute_batch("CREATE INDEX IF NOT EXISTS active_market_price ON listings(
+        vehicle_type,canonical_make COLLATE NOCASE,canonical_model COLLATE NOCASE,coalesce(listed_as,'classifieds'),price,listing_id,year,kilometres,relisted_as)
+        WHERE year IS NOT NULL AND expired_at IS NULL AND price>0;
+        CREATE TABLE IF NOT EXISTS awaiting_match(listing_id TEXT PRIMARY KEY) WITHOUT ROWID;")?;
+    Ok(())
+}
+// New listings wait here while a search runs. Until the search ends, a relisted
+// vehicle would count twice in its market and lack its earlier receipts. Rows
+// left by an interrupted or failed search wait for the next one that succeeds.
+pub fn release<'a>(
+    c: &Connection,
+    ids: impl IntoIterator<Item = &'a String>,
+    now: &str,
+) -> Result<()> {
+    // Start the alert window at release, so a long wait cannot use it up.
+    let mut restart =
+        c.prepare("UPDATE listings SET date_scraped=?2 WHERE listing_id=?1 AND date_scraped<?2")?;
+    let mut remove = c.prepare("DELETE FROM awaiting_match WHERE listing_id=?")?;
+    let mut released = None;
+    for id in ids {
+        if remove.execute([id])? == 1 {
+            restart.execute([id.as_str(), now])?;
+            released = Some(id);
+        }
+    }
+    // One new revision is enough to refresh every alert preview.
+    if let Some(id) = released {
+        c.execute(
+            "INSERT INTO listing_changes(old_id,new_id) VALUES(?1,?1)",
+            [id],
+        )?;
+    }
+    Ok(())
+}
+fn awaiting(c: &Connection) -> Result<std::collections::HashSet<String>> {
+    let mut rows = c.prepare_cached("SELECT listing_id FROM awaiting_match")?;
+    Ok(rows
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+pub fn now() -> i64 {
+    Local::now().naive_local().and_utc().timestamp()
+}
+fn window(f: &Filter) -> i64 {
+    i64::from(f.days_back.unwrap_or(3).min(36500)) * 86400
+}
+
 struct Deal {
-    market: (String, String),
     scraped: i64,
     id: String,
     alert: alert::Alert,
@@ -20,7 +65,7 @@ fn evaluate(
     cache: &mut filters::Eligibility,
 ) -> Result<Vec<Deal>> {
     valuation::refresh(c)?;
-    let mut deals = calculate(c, f, searches, cache, None, materialized::now())?;
+    let mut deals = calculate(c, f, searches, cache)?;
     let mut check =
         c.prepare("SELECT NOT EXISTS(SELECT 1 FROM sent WHERE filter=? AND id=? AND price=?)")?;
     let mut unsent = Vec::new();
@@ -39,23 +84,16 @@ fn calculate(
     f: &Filter,
     searches: &[Filter],
     cache: &mut filters::Eligibility,
-    market: Option<&(String, String)>,
-    now: i64,
 ) -> Result<Vec<Deal>> {
     let eligible = cache.eligible(c, f, searches)?;
-    let awaiting = materialized::awaiting(c)?;
+    let awaiting = awaiting(c)?;
     let allowed =
         |id: &str| !awaiting.contains(id) && eligible.as_ref().is_none_or(|ids| ids.contains(id));
     let models = f.models()?;
     // Broad rules use a sequential pass. Walking the market index to sort
     // sparse candidates causes a random table read for every vehicle.
-    let scan = if market.is_none() && f.make.as_deref().is_none_or(str::is_empty) {
+    let scan = if f.make.as_deref().is_none_or(str::is_empty) {
         "NOT INDEXED"
-    } else {
-        ""
-    };
-    let restrict = if market.is_some() {
-        " AND canonical_make=?9 COLLATE NOCASE AND canonical_model=?10 COLLATE NOCASE"
     } else {
         ""
     };
@@ -86,31 +124,26 @@ fn calculate(
  AND (?4 IS NULL OR price>=?4) AND (?5 IS NULL OR price<=?5)
  AND (?6 IS NULL OR kilometres<=?6) AND (?7 IS NULL OR region_id=?7)
  AND (?8 IS NULL OR listed_as=?8)
- {bids} {conditions} {restrict}",
+ {bids} {conditions}",
         worth = valuation::WORTH,
     ))?;
-    let cutoff = now - materialized::window(f);
+    let cutoff = now() - window(f);
     let make = f
         .make
         .as_deref()
         .filter(|m| !m.is_empty())
         .map(vehicle::compact);
     let kind = f.kind();
-    let mut args: Vec<&dyn rusqlite::ToSql> = vec![
-        &cutoff,
-        &make,
-        &f.year_min,
-        &f.min_price,
-        &f.max_price,
-        &f.max_kms,
-        &f.region_id,
-        &kind,
-    ];
-    if let Some((a, b)) = market {
-        args.push(a);
-        args.push(b);
-    }
-    let mut rows = candidates.query(args.as_slice())?;
+    let mut rows = candidates.query(params![
+        cutoff,
+        make,
+        f.year_min,
+        f.min_price,
+        f.max_price,
+        f.max_kms,
+        f.region_id,
+        kind,
+    ])?;
     let mut out = vec![];
     while let Some(r) = rows.next()? {
         let model: String = r.get(5)?;
@@ -153,7 +186,6 @@ fn calculate(
         out.push(Deal {
             id,
             alert,
-            market: (make.to_ascii_lowercase(), model.to_ascii_lowercase()),
             scraped: r.get(10)?,
         });
     }
@@ -219,9 +251,8 @@ fn queue(
     cfg: &V,
     all: bool,
 ) -> Result<Vec<Item>> {
-    // Keep cached groups and candidates on the same WAL snapshot.
+    // Every rule reads the same WAL snapshot.
     let snapshot = c.unchecked_transaction()?;
-    let mut persisted = materialized::Batch::read(&snapshot)?;
 
     // The candidate SELECT returns each primary key once per rule.
     let multiple = rules.len() > 1;
@@ -258,7 +289,7 @@ fn queue(
             )?;
             routes_with_receipts.push((k, digest, channel, check));
         }
-        let matches = persisted.matches(c, &f, searches, &mut cache)?;
+        let matches = calculate(c, &f, searches, &mut cache)?;
         if !multiple {
             items.reserve(matches.len());
         }
@@ -266,7 +297,7 @@ fn queue(
             if found.as_ref().is_some_and(|ids| !ids.contains(&d.id)) {
                 continue;
             }
-            let expires = d.scraped + materialized::window(&f) + 1;
+            let expires = d.scraped + window(&f) + 1;
             let mut routes = vec![];
             for (k, digest, channel, check) in &routes_with_receipts {
                 if !check
@@ -310,7 +341,6 @@ fn queue(
     }
     drop(sent);
     snapshot.commit()?;
-    persisted.publish(c)?;
     items.sort_unstable_by(cheapest_first);
     Ok(items)
 }
@@ -624,14 +654,7 @@ pub fn near(c: &Connection) -> Result<Vec<Item>> {
         rule.look_up(c, &searches)?;
         rule.filter.min_discount = None;
         rule.filter.days_back = Some(u32::MAX);
-        for deal in calculate(
-            c,
-            &rule.filter,
-            &searches,
-            &mut cache,
-            None,
-            materialized::now(),
-        )? {
+        for deal in calculate(c, &rule.filter, &searches, &mut cache)? {
             if rule
                 .found
                 .as_ref()
@@ -665,17 +688,6 @@ fn pending(c: &Connection, selected: Option<&[String]>) -> Result<(Vec<Item>, V)
     };
     let searches: Vec<_> = watches.iter().map(|w| w.search()).collect();
     let mut rules: Vec<_> = watches.iter().filter_map(|w| w.rule()).collect();
-    // Retire only derived results for deleted rules, never receipts. Check
-    // against the full configuration before applying a scheduled subset.
-    let mut existing = c.prepare_cached("SELECT rule FROM alert_results")?;
-    let stale = existing
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for name in stale {
-        if !rules.iter().any(|rule| rule.filter.key() == name) {
-            c.execute("DELETE FROM alert_results WHERE rule=?", [name])?;
-        }
-    }
     if let Some(ids) = selected {
         rules.retain(|r| ids.is_empty() || ids.iter().any(|id| id == r.filter.key()));
         ensure!(!rules.is_empty(), "No watch sends alerts");
@@ -801,13 +813,11 @@ fn car_alerts_compare_equivalent_codes_only() -> Result<()> {
     Ok(())
 }
 
-// Unsent matches for one rule through the persisted results used by delivery.
+// Unsent matches for one rule.
 #[cfg(test)]
 pub(super) fn pending_matches(c: &Connection, f: &Filter) -> Result<Vec<(String, i64)>> {
     valuation::refresh(c)?;
-    let mut batch = materialized::Batch::read(c)?;
-    let found = batch.matches(c, f, &[], &mut filters::Eligibility::default())?;
-    batch.publish(c)?;
+    let found = calculate(c, f, &[], &mut filters::Eligibility::default())?;
     let mut sent = c.prepare("SELECT count(*) FROM sent WHERE filter=? AND id=? AND price=?")?;
     let mut out = Vec::new();
     for d in found {

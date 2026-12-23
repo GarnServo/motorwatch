@@ -121,17 +121,9 @@ pub fn init(c: &Connection) -> Result<()> {
     let tx = c.unchecked_transaction()?;
     tx.execute_batch(
         "DROP INDEX IF EXISTS active_market_price;
-        DROP INDEX IF EXISTS mcp_active_model;
-        DROP TRIGGER IF EXISTS alert_INSERT_NEW;
-        DROP TRIGGER IF EXISTS alert_DELETE_OLD;
-        DROP TRIGGER IF EXISTS alert_UPDATE_NEW;
-        DROP TRIGGER IF EXISTS alert_UPDATE_OLD;
-        DROP TRIGGER IF EXISTS alert_replace;",
+        DROP INDEX IF EXISTS mcp_active_model;",
     )?;
     valuation::detach(&tx)?;
-    if tx.table_exists(None, "alert_results")? {
-        tx.execute_batch("DELETE FROM alert_results;")?;
-    }
     if upgrade {
         tx.execute_batch("ALTER TABLE listings DROP COLUMN canonical_model;")?;
         if has_column("canonical_make")? {
@@ -184,11 +176,10 @@ pub fn init(c: &Connection) -> Result<()> {
 }
 
 #[test]
-fn migrate_and_refresh_vehicle_fields() -> Result<()> {
+fn vehicle_fields_follow_the_listing() -> Result<()> {
     let c = Connection::open_in_memory()?;
-    c.execute_batch("CREATE TABLE listings(listing_id TEXT PRIMARY KEY,title TEXT,price INTEGER,kilometres INTEGER,year INTEGER,make TEXT,model TEXT,url TEXT,date_scraped TEXT,is_new INTEGER DEFAULT 1,specs TEXT)")?;
-    c.execute("INSERT INTO listings(listing_id,make,model,url,specs) VALUES('1','Yamaha','YZF R3 Matte Black',?,?)",params![format!("{BIKE_ROOT}sports/yamaha/listing/1"),json!({"Engine size":"1,200 cc","Engine hours":"0 hrs","Style":"Sports","LAMS approved":"No"}).to_string()])?;
     super::init(&c)?;
+    c.execute("INSERT INTO listings(listing_id,make,model,url,specs) VALUES('1','Yamaha','YZF R3 Matte Black',?,?)",params![format!("{BIKE_ROOT}sports/yamaha/listing/1"),json!({"Engine size":"1,200 cc","Engine hours":"0 hrs","Style":"Sports","LAMS approved":"No"}).to_string()])?;
     super::init(&c)?;
     assert!(c.query_row("SELECT vehicle_type='motorcycle' AND canonical_model='YZF-R3' AND model='YZF R3 Matte Black' AND engine_cc=1200 AND engine_hours=0 AND style='Sports' AND lams='no' FROM listings",[],|r|r.get::<_,bool>(0))?);
     c.execute_batch("UPDATE listings SET model='YZF R3 ABS',specs='invalid'")?;
@@ -200,11 +191,10 @@ fn migrate_and_refresh_vehicle_fields() -> Result<()> {
 fn upgrade_existing_motorcycle_aliases() -> Result<()> {
     let c = Connection::open_in_memory()?;
     c.execute_batch("CREATE TABLE listings(make TEXT,model TEXT,vehicle_type TEXT,canonical_model TEXT AS (model)); CREATE INDEX active_market_price ON listings(canonical_model);
- CREATE TABLE alert_results(rule TEXT); INSERT INTO alert_results VALUES('old');
  INSERT INTO listings VALUES ('CF MOTO','450 SR-S','motorcycle'),('CF MOTO','450 SR-S','car');")?;
     init(&c)?;
     init(&c)?;
-    assert!(c.query_row("SELECT canonical_make='CFMOTO' AND canonical_model='450SRS' AND model='450 SR-S' AND NOT EXISTS(SELECT 1 FROM alert_results) FROM listings WHERE vehicle_type='motorcycle'",[],|r|r.get::<_,bool>(0))?);
+    assert!(c.query_row("SELECT canonical_make='CFMOTO' AND canonical_model='450SRS' AND model='450 SR-S' FROM listings WHERE vehicle_type='motorcycle'",[],|r|r.get::<_,bool>(0))?);
     assert!(c.query_row("SELECT canonical_make='CFMOTO' AND canonical_model='450SRS' FROM listings WHERE vehicle_type='car'",[],|r|r.get::<_,bool>(0))?);
     for (make, names, expected) in LABELS {
         for name in *names {

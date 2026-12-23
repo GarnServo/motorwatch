@@ -29,17 +29,11 @@ suite('watches',{concurrency:2},()=>{
   assert.equal((await app.listings()).size,4)
  })
 
- test('C-16 vehicles from before an update can be deleted with their watch',async t=>{
+ test('C-16 only vehicles that no other watch found are deleted with a watch',async t=>{
   const site=await fakeTradeMe(t,[...market(),car(301,{make:'toyota',model:'prius'})]),app=await startApp(t,{site,channels:['generic']})
   const all=await app.addWatch(mx5),some=await app.addWatch({name:'Low km',filter:{make:'mazda',model:'mx-5',max_kms:60000}})
   await app.addWatch({name:'Prius',filter:{make:'toyota',model:'prius'}})
   await app.run('scraper')
-  await app.stop()
-  // The version before this one did not note which watch found a vehicle.
-  const db=new DatabaseSync(join(app.data,'motorwatch.db'))
-  db.exec('DELETE FROM watch_vehicles;PRAGMA user_version=1')
-  db.close()
-  await app.launch()
   assert.deepEqual(await app.post('watch-vehicles',{watch:all.id}),{only:3})
   assert.deepEqual(await app.post('watch-vehicles',{watch:some.id}),{only:0})
   const remove={key:'watch',previous:all,value:null,vehicles:true}
@@ -54,25 +48,6 @@ suite('watches',{concurrency:2},()=>{
   // A later check does not bring them back.
   await app.run('scraper')
   assert.deepEqual([...(await app.listings()).keys()].sort(),['101','301'])
- })
-
- test('S-20 vehicles from before an update get their description once',async t=>{
-  const site=await fakeTradeMe(t,[car(101,{about:'<p>One owner</p>'}),car(102)]),app=await startApp(t,{site})
-  await app.addWatch(mx5)
-  await app.run('scraper')
-  await app.stop()
-  const db=new DatabaseSync(join(app.data,'motorwatch.db'))
-  db.exec('UPDATE listings SET description=NULL')
-  db.close()
-  await app.launch()
-  const about=async id=>(await app.post('vehicle',{id,scope:{}})).description
-  assert.equal(await about('101'),null)
-  const before=site.details().length
-  await app.run('scraper')
-  assert.deepEqual([await about('101'),await about('102')],['<p>One owner</p>',''])
-  await app.run('scraper')
-  // Both pages were read again once, also the one without a description.
-  assert.equal(site.details().length,before+2)
  })
 
  test('C-05 invalid watches are refused with the reason',async t=>{
@@ -143,48 +118,29 @@ suite('watches',{concurrency:2},()=>{
  })
 })
 
-// What the version before watches kept in its data folder.
-const old={
- 'searches.json':{max_pages:7,filter_sets:[{name:'Miata',make:'mazda',model:'mx-5',max_price:16000}]},
- 'alerts.json':[{name:'MX-5 deals',make:'mazda',model:'mx-5',min_discount:10}],
- 'schedule.json':{scraper:{rows:[{name:'Miata',interval:1440,hour:3,minute:0}]},
-  mailer:{rows:[{name:'MX-5 deals',interval:1440,hour:3,minute:5,channels:['generic']}]}}
-}
-const converted={id:'MX-5 deals',name:'Miata',interval:1440,hour:3,minute:0,filter:{vehicle_type:'car',make:'mazda',model:'mx-5'},
- alert:{mode:'deals',min_discount:10,max_price:16000,channels:['generic']}}
-suite('conversion',{concurrency:2},()=>{
- test('C-14 C-15 old searches, rules and schedules become one watch, and nothing is sent twice',async t=>{
-  const site=await fakeTradeMe(t,market()),app=await startApp(t,{site,files:old,channels:['generic']})
-  assert.deepEqual(await app.watches(),[converted])
-  assert.equal((await app.get('settings')).max_pages,7)
-  for(const name of Object.keys(old)){
-   assert.ok(!existsSync(join(app.data,name)))
-   assert.deepEqual(JSON.parse(readFileSync(join(app.data,name+'.before-watches'))),old[name])
-  }
-  await app.run('scraper')
-  await app.run('mailer')
-  assert.equal(app.inbox.length,1)
-  // The next start must not convert again.
-  await app.saveWatch(converted,{...converted,name:'Renamed'})
-  await app.stop()
-  await app.launch()
-  assert.equal((await app.watches())[0].name,'Renamed')
-  assert.match(await app.run('mailer'),/^0 digests sent/)
- })
-
- test('C-14 an interrupted save by the old version is undone first',async t=>{
-  const files={...old,'searches.json':{max_pages:1,filter_sets:[]},'watch-rollback.json':{'searches.json':old['searches.json']}}
-  const app=await startApp(t,{files})
-  assert.deepEqual(await app.watches(),[converted])
- })
-
- test('C-14 damaged old files stop the start and are left alone',async t=>{
+suite('old data',{concurrency:2},()=>{
+ test('C-14 files from before watches stop the start and are left alone',async t=>{
   const app=await startApp(t)
   await app.stop()
   rmSync(join(app.data,'watches.json'),{force:true})
-  writeFileSync(join(app.data,'alerts.json'),'[{"name":')
-  await assert.rejects(app.launch(),/Server stopped/)
-  assert.equal(readFileSync(join(app.data,'alerts.json'),'utf8'),'[{"name":')
+  writeFileSync(join(app.data,'alerts.json'),'[{"name":"Miata"}]')
+  await assert.rejects(app.launch(),/older version of Motorwatch/)
+  assert.equal(readFileSync(join(app.data,'alerts.json'),'utf8'),'[{"name":"Miata"}]')
+  assert.ok(!existsSync(join(app.data,'watches.json')))
+ })
+
+ test('C-15 an old database stops the start and is left alone',async t=>{
+  const app=await startApp(t)
+  await app.stop()
+  const file=join(app.data,'motorwatch.db')
+  for(const end of ['','-wal','-shm'])rmSync(file+end,{force:true})
+  const open=()=>new DatabaseSync(file),before=open()
+  before.exec("CREATE TABLE listings(listing_id TEXT PRIMARY KEY,price INTEGER);INSERT INTO listings VALUES('1',5000)")
+  before.close()
+  await assert.rejects(app.launch(),/older version of Motorwatch/)
+  const after=open()
+  assert.deepEqual(after.prepare('SELECT name FROM sqlite_master WHERE sql IS NOT NULL').all().map(r=>r.name),['listings'])
+  after.close()
  })
 })
 
