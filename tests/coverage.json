@@ -38,6 +38,9 @@
   "src/ui/state.js": 91,
   "src/ui/view.js": 82,
   "src/ui/watches.js": 82,
+  "src/valuation.rs": 90,
+  "src/valuation/model.rs": 97,
+  "src/valuation/traits.rs": 90,
   "src/vehicle.rs": 88,
   "src/watch.rs": 89
 }

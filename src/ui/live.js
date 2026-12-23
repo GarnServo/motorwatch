@@ -51,7 +51,7 @@ export async function announce(){
  const [first]=fresh
  const notice=new Notification(fresh.length===1?first.title:fresh.length+' new matches',{
   tag:'motorwatch-deals',
-  body:fresh.length===1?[money(first.price),first.comparisons>=2&&first.discount>0&&first.discount.toFixed(0)+'% below similar vehicles',first.filter].filter(Boolean).join(' · ')
+  body:fresh.length===1?[money(first.price),Number.isFinite(first.discount)&&first.discount.toFixed(0)+'% below similar vehicles',first.filter].filter(Boolean).join(' · ')
    :fresh.slice(0,3).map(item=>item.title+' · '+money(item.price)).join('\n')
  })
  notice.onclick=()=>{

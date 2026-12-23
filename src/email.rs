@@ -56,12 +56,20 @@ fn single(a: &Alert) -> String {
         money(a.price),
         pills(a)
     );
-    if a.is_deal() {
-        html += &format!(
-            r#"<p class="body" style="margin:12px 0 0;color:#57534d;font-size:14px;line-height:1.5">{:.1}% under the {} median of {} similar vehicles.</p>"#,
+    let under = a.bargain().map(|w| {
+        format!(
+            "{:.1}% under its {} estimate from {} similar vehicles.",
             a.discount(),
-            money(a.median.round() as i64),
-            a.comparisons
+            money(w.estimate),
+            w.similar
+        )
+    });
+    let range = a.range().map(|range| format!("{range}."));
+    let lines = [under, range, a.caution().map(str::to_owned)];
+    for (i, line) in lines.into_iter().flatten().enumerate() {
+        let gap = if i == 0 { 12 } else { 2 };
+        html += &format!(
+            r#"<p class="body" style="margin:{gap}px 0 0;color:#57534d;font-size:14px;line-height:1.5">{line}</p>"#
         );
     }
     if let Some(url) = a.link() {
@@ -90,21 +98,17 @@ fn row(a: &Alert) -> String {
                 .into()
         }
     };
-    let median = if a.is_deal() {
+    let range = a.caution().map(str::to_owned).or(a.range()).map_or(String::new(), |text| {
         format!(
-            r#"<div class="muted" style="margin-top:6px;color:#69635d;font-size:13px">Median {} of {} similar</div>"#,
-            money(a.median.round() as i64),
-            a.comparisons
+            r#"<div class="muted" style="margin-top:6px;color:#69635d;font-size:13px">{text}</div>"#
         )
-    } else {
-        String::new()
-    };
+    });
     format!(
         r#"<table role="presentation" class="line" width="100%" cellspacing="0" cellpadding="0" style="border-top:1px solid #e6e4e1"><tr>
 <td class="thumb" width="128" valign="top" style="width:128px;padding:16px 16px 16px 0">{}</td>
 <td valign="top" style="padding:16px 0"><div class="ink" style="color:#1c1917;font-size:16px;line-height:1.35;font-weight:500;letter-spacing:-.2px">{}</div>
 <div class="muted" style="margin:2px 0 8px;color:#69635d;font-size:13px;line-height:1.5">{}</div>
-<div class="ink" style="color:#1c1917;font-size:19px;line-height:1.3;font-weight:500"><span style="margin-right:10px;letter-spacing:-.4px">{}</span>{}</div>{median}</td></tr></table>
+<div class="ink" style="color:#1c1917;font-size:19px;line-height:1.3;font-weight:500"><span style="margin-right:10px;letter-spacing:-.4px">{}</span>{}</div>{range}</td></tr></table>
 "#,
         linked(a, &photo),
         linked(a, &escape(&a.title)),
@@ -185,7 +189,8 @@ fn one_vehicle_shows_its_facts_and_a_test_says_so() {
             "$79,000",
             "$9,250 below",
             "Down $4,000",
-            "10.5% under the $88,250 median of 2",
+            "10.5% under its $88,250 estimate from 12",
+            "ask $80,000 to $97,400",
             "1024sq/123.jpg",
             "View on Trade Me",
             "Found by BMW i8",
@@ -208,14 +213,15 @@ fn a_digest_has_a_row_for_each_vehicle_until_gmail_would_cut_it() {
     };
     let listing = Alert {
         photo: None,
-        comparisons: 0,
+        deal: false,
+        worth: None,
         dropped: None,
         ..deal.clone()
     };
     let html = render("Subject", &[&deal, &listing]);
     assert!(html.contains("1 deal and 1 new vehicle"));
     assert_eq!(html.matches("352x264c/123.jpg").count(), 1);
-    assert_eq!(html.matches("Median $88,250").count(), 1);
+    assert_eq!(html.matches("ask $80,000 to $97,400").count(), 1);
     let html = render("Subject", &[&deal; 100]);
     assert!(html.contains("60 more"));
     assert_eq!(html.matches("2014 BMW i8").count(), 100);

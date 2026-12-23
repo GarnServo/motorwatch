@@ -1,5 +1,5 @@
 import { marketPeek } from './markets.js'
-import { $, btn, comparison, dialog, drop, error, esc, historyLinks, icon, listingFocus, mark, modelLabel, money, num, photoURL, preloadDelay, timestamp } from './view.js'
+import { $, btn, comparison, dialog, drop, error, esc, gap, historyLinks, icon, listingFocus, mark, money, num, photoURL, preloadDelay, ratings, timestamp, usual } from './view.js'
 import { alertState, appState, browseQuery, listingState, scope } from './state.js'
 import { prose } from './description.js'
 import { openVehicleId, replaceVehicle } from './navigation.js'
@@ -66,7 +66,7 @@ function vehicleDetails(c,partial){
  const specs=c.specs||{}
  const bike=c.vehicle_type==='motorcycle'||(!c.vehicle_type&&c.url?.startsWith('https://www.trademe.co.nz/a/motors/motorbikes/motorbikes/'))
  const fields=new Map([
-  ['Kilometres',c.kilometres==null?null:num(c.kilometres)+' km'],
+  ['Kilometres',c.kilometres==null?null:num(c.kilometres)+' km'],['Condition',null],
   ...(bike?[['Style',c.style],['LAMS approved',({yes:'Yes',no:'No'})[c.lams]||'Unknown'],['Engine hours',c.engine_hours==null?null:num(c.engine_hours)]]
    :[['Transmission',null],['Body style',null],['Seats',null],['Doors',null]]),
   ['Fuel type',c.fuel],['Engine size',c.engine],['Number plate',null],['Year',c.year],
@@ -184,17 +184,42 @@ export function foldDescription(){
 }
 
 // `stepped` is the direction when another vehicle was already open.
-const market=c=>`<b>Similar vehicles</b>${comparison(c)}
- ${Number.isFinite(c.delta)?`<p>Compared with ${num(c.similar)} other active listings of the ${esc(modelLabel(c))}, up to two years older or newer. A watch may use a different group.</p>`:''}`
+
+const amount=n=>(n<0?'−':'+')+money(Math.abs(n))
+// Where the price sits within what similar vehicles ask.
+function priceRange(c){
+ const shown=c.price&&c.rating?[c.price]:[]
+ const least=Math.min(c.low,...shown),most=Math.max(c.high,...shown),pad=(most-least)*.08
+ const at=n=>(100*(n-least+pad)/(most-least+2*pad)).toFixed(1)+'%'
+ const text=`Similar vehicles ask ${money(c.low)} to ${money(c.high)}. The estimate is ${money(c.estimate)}.`+(shown.length?` This one asks ${money(c.price)}.`:'')
+ return `<div class="value-range" role="img" aria-label="${esc(text)}"><i class="band" style="left:${at(c.low)};right:calc(100% - ${at(c.high)})"></i><i class="middle" style="left:${at(c.estimate)}"></i>${shown.length?`<i class="pin" style="left:${at(c.price)}"></i>`:''}</div>
+ <div class="value-scale"><span>${money(c.low)}</span><span>Estimate ${money(c.estimate)}</span><span>${money(c.high)}</span></div>`
+}
+function peer(p){
+ const facts=[p.kilometres!=null&&num(p.kilometres)+' km','asks '+money(p.price),p.closed&&'no longer listed'].filter(Boolean).join(' · ')
+ const name=esc(p.title||'#'+p.listing_id)
+ const link=p.listed?btn('car:'+esc(p.listing_id),name,'','link')
+  :/^https:\/\/www\.trademe\.co\.nz\//.test(p.url)?`<a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${name}</a>`:name
+ return `<li><span>${link}<small>${esc(facts)}</small></span><b>${money(p.adjusted)}</b></li>`
+}
+function market(c){
+ const why=c.why
+ if(why?.odd)return '<b>No estimate</b><p>The advert describes a kit car, a damaged vehicle or one for parts. Those have no usual price.</p>'
+ if(!Number.isFinite(c.estimate))return '<b>Similar vehicles</b>'+comparison(c)+'<p>An estimate needs at least two similar vehicles whose prices agree.</p>'
+ const warning=c.rating==='check'?'<p>This is far below the usual price. Look for damage or a mistake in the advert.</p>':''
+ return `<b>${c.rating?ratings[c.rating]+' · '+gap(c):'What similar vehicles ask'}</b>${priceRange(c)}${warning}
+ <p>From ${num(c.similar)} similar vehicles${why?.scope?' ('+esc(why.scope)+')':''}. Four in five are priced inside the range.</p>
+ ${why?.factors.length?`<details class="reasons"><summary>What moves the estimate</summary><p>Compared with the average of those vehicles.</p><ul>${why.factors.map(f=>`<li><span>${esc(f.label)}</span><b>${amount(f.dollars)}</b></li>`).join('')}</ul></details>`:''}
+ ${why?.peers.length?`<details class="reasons"><summary>The closest vehicles</summary><p>The amount on the right is what each would ask with this vehicle's age, distance and trim.</p><ul>${why.peers.map(peer).join('')}</ul></details>`:''}`
+}
 const asking=c=>`<b class="price">${money(c.price)}</b>${drop(c)}`
 function overview(c,partial,withAlert){
  const id=c.listing_id,thumb=/^\d+\.jpg$/.test(c.photo)?` style="--thumb:url(${photoURL(c.photo)})"`:''
- // A deal's median is that of its watch, so it waits for the market's own.
- const evidence=partial&&!('delta' in c)?'<b>…</b><small>…</small>':partial?'<b>Similar vehicles</b>'+comparison(c):market(c)
+ const evidence=partial?'<b>Similar vehicles</b>'+comparison(c):market(c)
  return `<div class="vehicle-view"><div class="overview"><div class="gallery"${thumb}></div><div class="line"><div class="asking">${asking(c)}</div>${mark(id)}</div>
  ${withAlert?'<div class="alert-evidence"><b>Your watch</b><div role="status">Loading the comparison…</div></div>':''}
  <div class="detail-evidence">${evidence}</div><section class="description" aria-label="Description" hidden></section><div class="history">${partial?'':historyLinks(c)}</div></div>
- <div class="facts">${vehicleDetails(partial?{...c,specs:{...(c.transmission&&{Transmission:c.transmission})}}:c,partial)}</div></div>`
+ <div class="facts">${vehicleDetails(partial?{...c,specs:{...(c.transmission&&{Transmission:c.transmission}),...(c.condition&&{Condition:c.condition})}}:c,partial)}</div></div>`
 }
 async function vehicle(id,withAlert=false,stepped=0){
  if(!stepped)around=currentList()

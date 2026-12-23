@@ -11,10 +11,10 @@ function setup(){
  const listings=Array.from({length:121},(_,i)=>({
   revision:String(i+1),listing_id:String(i+1),title:'Car '+(i+1),price:10000+i,
   make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null,
-  inScope:true,median:10059.5,similar:119,delta:i===120?null:i-59.5
+  inScope:true,estimate:10060,low:10010,high:10110,similar:119,delta:i===120?null:i-60,rating:i===120?null:i<10?'great':i<30?'good':i<90?'fair':'above',why:{odd:false,scope:'manual, 2016',factors:[],peers:[]}
  }))
  const fixtures={listings,settings:{mcp:false,max_pages:10,attribute_fields:[],watches:[
-   {id:"a",name:"Test alert",filter:{vehicle_type:"car",make:"mazda",model:"mx-5"},alert:{mode:"deals",max_price:20000,min_discount:10,days_back:3,year_window:2,min_comps:2,channels:[]},interval:1440,hour:18,minute:0,paused:false},
+   {id:"a",name:"Test alert",filter:{vehicle_type:"car",make:"mazda",model:"mx-5"},alert:{mode:"deals",max_price:20000,min_discount:10,days_back:3,min_comps:2,channels:[]},interval:1440,hour:18,minute:0,paused:false},
    {id:"b",name:"Daily",filter:{vehicle_type:"motorcycle",make:"yamaha"},alert:{mode:"off"},interval:0,hour:18,minute:0}]},
   channels:{email:{},discord:{},generic:{}},
   checks:[{watch:"a",checked:Date.now()/1000-60,vehicles:120},{watch:"b",checked:Date.now()/1000-60,vehicles:0,problem:"Trade Me stopped answering"}],
@@ -28,7 +28,7 @@ function setup(){
   if(url.startsWith('/api/dashboard'))return reply({runs:fixtures.runs,settings:fixtures.settings,channels:fixtures.channels,checks:fixtures.checks,revision:'1'})
   if(url==='/api/point'){
    window.pointFetches=(window.pointFetches||0)+1
-   return reply(listings.slice(0,120).map((car,rank)=>({...car,rank,total:120,bin:Math.round(rank*1024/119),delta:rank-59.5})))
+   return reply(listings.slice(0,120).map((car,rank)=>({...car,rank,total:120,bin:Math.round(rank*1024/119),delta:rank-60})))
   }
   if(url==='/api/vehicle')return reply({...listings.find(c=>c.listing_id===args.id),related:[]})
   if(url==='/api/deals'&&args.summary)return reply({...fixtures.deals,items:[]})
@@ -362,10 +362,10 @@ async function verify(dark,measure,reduced,fallback){
  }
  check(dialog.closedBy==='any'&&typeof dialog.requestClose==='function','native dialog dismissal')
  check(size===10&&!saved.size&&ids().length===10,'invalid preferences')
- check($('.cost b').textContent==='$10,000'&&$('tbody .cost').textContent.includes('Median $10,060 of 119 similar'),'inline price evidence')
- check(!comparison({inScope:true,price:10,delta:null}).includes('below'),'missing reference')
- const evidence=review({title:'Car',price:50,median:100,discount:50,comparisons:4,filter:'A, B',comparisonRule:'A',channels:['email']})
- check(evidence.includes('4 other vehicles')&&evidence.includes('$50 below')&&evidence.includes('A, B'),'rule evidence')
+ check($('.cost b').textContent==='$10,000'&&$('tbody .cost').textContent.includes('Usual $10,010–$10,110'),'inline price evidence')
+ check(!comparison({price:10,delta:null}).includes('below'),'missing reference')
+ const evidence=review({title:'Car',price:50,estimate:100,low:80,high:120,rating:'great',discount:50,similar:4,filter:'A, B',channels:['email']})
+ check(evidence.includes('4 similar vehicles')&&evidence.includes('$50 below')&&evidence.includes('A, B'),'rule evidence')
  let releaseRows,blockRows
  const blocked=new Promise(resolve=>blockRows=resolve)
  window.fetch=async(url,options)=>{
@@ -543,11 +543,11 @@ async function verify(dark,measure,reduced,fallback){
    await returned
    check(dialog.open&&document.activeElement===gallery.querySelector('.frame'),'return to preview')
   }
-  finishEvidence(Response.json({inventory,item:{listing_id:'1',price:10000,median:12500,comparisons:9,discount:20,comparisonRule:'Daily'}}))
+  finishEvidence(Response.json({inventory,item:{listing_id:'1',price:10000,estimate:12500,low:11000,high:14000,rating:'great',similar:9,discount:20,filter:'Daily'}}))
   await settle()
   check(Boolean($('.alert-evidence .saving'))===(inventory==='current'),'only show current alert evidence')
   if(inventory==='old')check($('.alert-evidence [data-act=retry]'),'stale alert recovery')
-  else check($('.alert-evidence').textContent.includes('9 other vehicles'),'alert excludes listing')
+  else check($('.alert-evidence').textContent.includes('9 similar vehicles'),'alert excludes listing')
   const closed=new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}))
   dialog.requestClose()
   await closed
@@ -737,8 +737,7 @@ async function verify(dark,measure,reduced,fallback){
  opener.click()
  await settle()
  check(document.activeElement===$('#dialog-title')&&$('dialog time'),'vehicle focus and time')
- const compared=$('.detail-evidence').textContent
- check(compared.includes('Compared with 119 other active listings')&&compared.includes('A watch may use a different group'),'model and rule distinction')
+ {const text=$('.detail-evidence').textContent;check(text.includes('From 119 similar vehicles (manual, 2016)')&&text.includes('Four in five'),'model and rule distinction')}
  $('dialog [data-act^="save:"]').click()
  await settle()
  await close()
@@ -866,10 +865,10 @@ async function verify(dark,measure,reduced,fallback){
  check(!location.search.includes('model='),'model chip clears')
 
  // Deals are a tab of the same page.
- const deal={listing_id:'1',title:'Car 1',price:10000,median:12500,discount:20,comparisons:9,filter:'Test alert',comparisonRule:'Test alert',channels:[],sent:false,kilometres:5000,location:'Nelson'}
+ const deal={listing_id:'1',title:'Car 1',price:10000,estimate:12500,low:11000,high:14000,rating:'great',discount:20,similar:9,filter:'Test alert',channels:[],sent:false,kilometres:5000,location:'Nelson'}
  fixtures.deals={total:1,waiting:0,items:[deal],channels:[],revision:'d',start:0,watches:{'Test alert':1}}
  await visit(()=>$('.tabs [data-section=deals]').click(),()=>$('#deals .deal'),'deals tab')
- check(location.search==='?tab=deals'&&!shown('#listing-panel')&&shown('#deals')&&$('#deals .deal').textContent.includes('9 other vehicles')&&$('#deals .deal').textContent.includes('Nelson'),'deal evidence')
+ check(location.search==='?tab=deals'&&!shown('#listing-panel')&&shown('#deals')&&$('#deals .deal').textContent.includes('9 similar vehicles')&&$('#deals .deal').textContent.includes('Nelson'),'deal evidence')
  check($('.tabs [data-section=deals] b').textContent==='1','deal count')
  for(const width of [320,390,1280]){
   await resize(width)
@@ -997,7 +996,7 @@ async function verify(dark,measure,reduced,fallback){
   check(document.documentElement.scrollWidth<=width,'editor overflow '+width)
  }
  form().querySelector('[name=mode][value=all]').click()
- check($('.tuning').matches(':disabled')&&!new FormData(form()).has('km_window')&&!$('#where').hidden,'every listing ignores comparisons')
+ check($('.tuning').matches(':disabled')&&!new FormData(form()).has('min_comps')&&!$('#where').hidden,'every listing ignores comparisons')
  form().querySelector('[name=mode][value=off]').click()
  check($('#where').hidden&&!new FormData(form()).has('days_back'),'no alerts hides channels')
  form().querySelector('[name=mode][value=deals]').click()

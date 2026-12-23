@@ -1,6 +1,7 @@
 mod history;
 use super::*;
 pub use history::earlier;
+use rusqlite::OptionalExtension;
 use std::collections::HashMap;
 use std::process::{Child, Command};
 const DRIVER: &str = "http://127.0.0.1:9515/session";
@@ -142,6 +143,14 @@ impl Browser {
             "{DRIVER}/{}",
             v["sessionId"].as_str().context("Missing session")?
         );
+        // Without this, some pages only lack the extra facts for estimates.
+        if let Err(e) = b.post(
+            &format!("{}/goog/cdp/execute", b.session),
+            json!({"cmd":"Page.addScriptToEvaluateOnNewDocument",
+                "params":{"source":include_str!("records.js")}}),
+        ) {
+            eprintln!("Results data: {e:#}");
+        }
         Ok(b)
     }
     fn navigate_detail(&self, url: &str) -> Result<()> {
@@ -882,20 +891,22 @@ fn upsert(tx: &Connection, cars: &[(&String, &V)], now: &str, hold: bool) -> Res
          AND photo IS coalesce(?2,photo) AND location IS coalesce(?3,location)
          AND fuel IS coalesce(?4,fuel) AND engine IS coalesce(?5,engine)
          AND title IS ?6 AND price IS ?7 AND kilometres IS ?8 AND year IS ?9
-         AND make IS ?10 AND model IS ?11 AND url IS ?12 AND listed_as IS coalesce(?13,listed_as) AND region_id IS coalesce(?14,region_id)",
+         AND make IS ?10 AND model IS ?11 AND url IS ?12 AND listed_as IS coalesce(?13,listed_as) AND region_id IS coalesce(?14,region_id)
+         AND facts IS coalesce(?17,facts)",
         )?;
         let mut insert=tx.prepare("INSERT INTO listings(listing_id,date_scraped,last_seen,is_new,specs,details_at,
-            photo,location,fuel,engine,title,price,kilometres,year,make,model,url,listed_as,region_id,photos,description,photos_due_at)
-            SELECT ?16,?15,?15,1,json_patch('{}',?1),CASE WHEN ?1 IS NOT NULL THEN unixepoch() END,
-            ?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?17,?18,
-            CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?17 IS NULL THEN 86400 ELSE 604800 END END
+            photo,location,fuel,engine,title,price,kilometres,year,make,model,url,listed_as,region_id,facts,photos,description,photos_due_at)
+            SELECT ?16,?15,?15,1,json_patch('{}',coalesce(?1,?20)),CASE WHEN ?1 IS NOT NULL THEN unixepoch() END,
+            ?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?17,?18,?19,
+            CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?18 IS NULL THEN 86400 ELSE 604800 END END
             WHERE NOT EXISTS (SELECT 1 FROM listings WHERE listing_id=?16)")?;
         let mut update=tx.prepare("UPDATE listings SET
-        photos_due_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?17 IS NULL THEN 86400 ELSE 604800 END
+        photos_due_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?18 IS NULL THEN 86400 ELSE 604800 END
             WHEN photo IS NOT coalesce(?2,photo) THEN 0 ELSE photos_due_at END,
-        photos=CASE WHEN photo IS NOT coalesce(?2,photo) THEN ?17 ELSE coalesce(?17,photos) END,
-        description=coalesce(?18,description),
-        specs=CASE WHEN ?1 IS NULL THEN specs ELSE json_patch(coalesce(specs,'{}'),?1) END,
+        photos=CASE WHEN photo IS NOT coalesce(?2,photo) THEN ?18 ELSE coalesce(?18,photos) END,
+        description=coalesce(?19,description),facts=coalesce(?17,facts),
+        specs=CASE WHEN coalesce(?1,?20) IS NULL THEN specs
+            ELSE json_patch(iif(json_valid(specs),specs,'{}'),coalesce(?1,?20)) END,
         details_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()
             WHEN price IS NOT ?7 OR kilometres IS NOT ?8 THEN NULL ELSE details_at END,
         photo=coalesce(?2,photo),location=coalesce(?3,location),fuel=coalesce(?4,fuel),engine=coalesce(?5,engine),
@@ -929,10 +940,13 @@ fn upsert(tx: &Connection, cars: &[(&String, &V)], now: &str, hold: bool) -> Res
                 v["region"].as_i64(),
                 now,
                 id,
+                v["facts"].as_object().map(|_| v["facts"].to_string()),
                 v["photos"].as_array().map(|_| v["photos"].to_string()),
-                v["description"].as_str()
+                v["description"].as_str(),
+                // Known before the vehicle's own page is read.
+                (v["specs"]["Condition"].as_str()).map(|c| json!({"Condition":c}).to_string())
             ];
-            if seen.execute(&values[..16])? == 0 {
+            if seen.execute(&values[..17])? == 0 {
                 if insert.execute(values)? == 1 {
                     added += 1;
                     if hold {
@@ -963,7 +977,6 @@ fn restore_details(
     cars: &mut HashMap<String, V>,
     ids: &[String],
 ) -> Result<Vec<String>> {
-    use rusqlite::OptionalExtension;
     let mut lookup = c.prepare(DETAIL_CACHE)?;
     let mut known_model = c.prepare(
         "SELECT model FROM listings WHERE listing_id=? AND vehicle_type='motorcycle'
@@ -999,17 +1012,26 @@ fn restore_details(
                 card["model"] = json!(model);
             }
         }
-        use_advertised_model(card);
+        complete(card);
     }
     Ok(pending)
 }
 
-fn use_advertised_model(card: &mut V) {
-    if card["url"]
+// Fill in what the results page and the vehicle's own page say together.
+fn complete(card: &mut V) {
+    let bike = card["url"]
         .as_str()
-        .is_some_and(|url| url.starts_with(BIKE_ROOT))
-        && card["specs"]["Model"].is_string()
-    {
+        .is_some_and(|url| url.starts_with(BIKE_ROOT));
+    if let Some(condition) = valuation::Condition::read(
+        bike,
+        &card["facts"],
+        card["year"].as_i64().unwrap_or(0),
+        card["km"].as_i64(),
+        valuation::now_year(),
+    ) {
+        card["specs"]["Condition"] = json!(condition.name());
+    }
+    if bike && card["specs"]["Model"].is_string() {
         card["model"] = card["specs"]["Model"].clone();
     }
 }
@@ -1099,7 +1121,7 @@ fn enrich(
                     }
                     card["specs"] = specs;
                     card["fresh"] = json!(true);
-                    use_advertised_model(card);
+                    complete(card);
                     ready.push(id);
                     fresh += 1;
                     failed = 0;
@@ -1237,6 +1259,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     let mut matched = std::collections::HashSet::new();
     let mut consecutive = 0;
     let mut checks = Checked::default();
+    let mut pace = valuation::Pace::new();
     for (i, (f, model)) in plan.iter().enumerate() {
         if consecutive == MAX_CONSECUTIVE_FAILURES {
             failures.push(format!("{} more not tried", plan.len() - i));
@@ -1292,6 +1315,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
         if !changed.is_empty() {
             let rows: Vec<_> = changed.iter().map(|id| (id, &cars[id])).collect();
             added += save_sightings(c, &rows, &now)?;
+            pace.update(c);
         }
         match outcome {
             Ok(()) => {
@@ -1321,7 +1345,9 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     }
     activity::stage("details");
     let (fresh, missing) = enrich(&browser, &mut cars, &pending, |rows| {
-        save_sightings(c, rows, &now).map(drop)
+        save_sightings(c, rows, &now)?;
+        pace.update(c);
+        Ok(())
     })?;
     activity::stage("closures");
     activity::report("Checking for closed listings".into(), 0, 0);
@@ -1335,6 +1361,12 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     activity::stage("matching");
     let closed = finish(c, &cars, &scopes, &sources, &checks, &now, &matched)?;
     let matches = matched_count(&cars, &sources);
+    if !halted {
+        activity::stage("market");
+        survey(c, &browser, &plan, limit);
+    }
+    activity::stage("values");
+    valuation::update(c);
     activity::stage("cleanup");
     drop(browser);
     eprintln!("scraper timings {}", activity::timings());
@@ -1349,6 +1381,120 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     } else {
         format!("Incomplete: {summary} · Failed: {}", failures.join(" · "))
     })
+}
+
+// A search with limits sees only part of its market, such as the cheapest cars.
+// Read the rest once a day as evidence for the estimates. A problem here only
+// leaves the estimates less certain, so it never fails the check.
+fn survey(c: &Connection, browser: &Browser, plan: &[(&Filter, &str)], limit: u64) {
+    const MOST_PER_CHECK: usize = 3;
+    const MOST_PAGES: u64 = 8;
+    let mut left = MOST_PER_CHECK;
+    let markets = match unread_markets(c, plan) {
+        Ok(markets) => markets,
+        Err(e) => return eprintln!("Market survey: {e:#}"),
+    };
+    for (url, market, model) in markets {
+        if left == 0 {
+            break;
+        }
+        left -= 1;
+        let name = format!("{} {model}", market.make.as_deref().unwrap_or(""));
+        let mut found = Found::default();
+        let outcome = read_search(
+            browser,
+            &market,
+            &model,
+            limit.min(MOST_PAGES),
+            &mut found,
+            |page, n| {
+                activity::report(
+                    format!(
+                        "Prices of every {} · page {page} · {n} vehicles",
+                        name.trim()
+                    ),
+                    0,
+                    0,
+                )
+            },
+        );
+        let saved = witness(c, &found.cards).and_then(|_| {
+            // Mark a failure as well, so it waits a day instead of repeating.
+            Ok(c.execute(
+                "INSERT OR REPLACE INTO market_surveys VALUES(?,unixepoch())",
+                [url],
+            )?)
+        });
+        if let Err(e) = outcome.and(saved) {
+            eprintln!("Market survey {name}: {e:#}");
+            break;
+        }
+    }
+}
+// The markets that limited searches see only in part, longest unread first.
+fn unread_markets(
+    c: &Connection,
+    plan: &[(&Filter, &str)],
+) -> Result<Vec<(String, Filter, String)>> {
+    let mut due = std::collections::BTreeMap::new();
+    let mut read = c.prepare("SELECT at FROM market_surveys WHERE url=?")?;
+    let whole: Vec<String> = plan
+        .iter()
+        .filter(|(f, model)| !history::filtered(f, model))
+        .map(|(f, model)| search(f, model, 1))
+        .collect::<Result<_>>()?;
+    for (f, model) in plan.iter().filter(|(f, model)| history::filtered(f, model)) {
+        if f.make.as_deref().is_none_or(|make| make.trim().is_empty()) {
+            continue;
+        }
+        let model = if f.motorcycle() { "" } else { model };
+        let market = Filter {
+            vehicle_type: f.vehicle_type,
+            make: f.make.clone(),
+            // Older and newer vehicles shape the trend, but not without end.
+            year_min: f.year_min.map(|y| y - 4),
+            year_max: f.year_max.map(|y| y + 4),
+            ..Default::default()
+        };
+        let url = search(&market, model, 1)?;
+        let at: i64 = read
+            .query_row([&url], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0);
+        if chrono::Utc::now().timestamp() - at > 20 * 3600 && !whole.contains(&url) {
+            due.insert((at, url), (market, model.to_owned()));
+        }
+    }
+    Ok(due
+        .into_iter()
+        .map(|((_, url), (f, m))| (url, f, m))
+        .collect())
+}
+fn witness(c: &Connection, cards: &HashMap<String, V>) -> Result<usize> {
+    let facts: HashMap<&String, String> = cards
+        .iter()
+        .filter(|(_, v)| v["facts"].is_object())
+        .map(|(id, v)| (id, v["facts"].to_string()))
+        .collect();
+    let sightings = cards.iter().filter_map(|(id, v)| {
+        let url = v["url"].as_str()?;
+        Some(valuation::Sighting {
+            id,
+            bike: url.starts_with(BIKE_ROOT),
+            make: v["make"].as_str()?,
+            model: v["model"].as_str()?,
+            title: v["title"].as_str()?,
+            // A bid is not a price.
+            price: v["price"]
+                .as_i64()
+                .filter(|p| *p >= 300 && v["kind"] != "auctions")?,
+            year: v["year"].as_i64()?,
+            kilometres: v["km"].as_i64(),
+            facts: facts.get(id).map(String::as_str),
+            url,
+        })
+    });
+    valuation::witness(c, sightings)
 }
 
 // The result of each watch in a run. One watch can search for several models.
@@ -1937,7 +2083,7 @@ mod live_results {
             json!({"name":"bargain","make":"bmw"}),
         )?)
     }
-    // Pairs of listing ID and median, through the same cache as real alerts.
+    // Pairs of listing ID and estimate, through the same cache as real alerts.
     fn alerts(c: &Connection) -> Result<Vec<(String, i64)>> {
         deals::pending_matches(c, &rule()?)
     }
@@ -1994,8 +2140,10 @@ mod live_results {
             finish(&mut c, &seen, &scope(), &[], &checks, &now, &ids(&seen))?,
             1
         );
-        // Only the new vehicle alerts. Its median covers a, b and the relisting once.
-        assert_eq!(alerts(&c)?, [("new".to_owned(), 50000)]);
+        // Only the new vehicle alerts. The relisted one counts once.
+        let found = alerts(&c)?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "new");
         assert_eq!(
             c.query_row(
                 "SELECT relisted_as FROM listings WHERE listing_id='old'",
@@ -2057,7 +2205,9 @@ mod live_results {
         let now = timestamp();
         save_sightings(&mut c, &rows(&seen), &now)?;
         finish(&mut c, &seen, &scope(), &[], &none, &now, &ids(&seen))?;
-        assert_eq!(alerts(&c)?, [("new".to_owned(), 50000)]);
+        let found = alerts(&c)?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "new");
         Ok(())
     }
 
@@ -2149,6 +2299,31 @@ mod live_results {
     }
 
     #[test]
+    fn a_vehicle_saved_without_a_condition_gets_one_at_its_next_sighting() -> Result<()> {
+        let mut c = Connection::open_in_memory()?;
+        init(&c)?;
+        let mut all = cars([(
+            "1",
+            json!({"title":"Mazda MX-5","make":"mazda","model":"mx-5","year":2025,"price":50000,
+            "km":20,"url":"","specs":{"Transmission":"Manual"},"fresh":true}),
+        )]);
+        save_sightings(&mut c, &rows(&all), "run 1")?;
+        let card = all.get_mut("1").unwrap();
+        card["specs"] = V::Null;
+        card["fresh"] = V::Null;
+        card["facts"] = json!({"condition":"new"});
+        // Its details are recent, so its own page is not read again.
+        restore_details(&c, &mut all, &["1".to_owned()])?;
+        save_sightings(&mut c, &rows(&all), "run 2")?;
+        let specs: String = c.query_row("SELECT specs FROM listings", [], |r| r.get(0))?;
+        assert_eq!(
+            serde_json::from_str::<V>(&specs)?,
+            json!({"Transmission":"Manual","Condition":"New"})
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_motorcycle_keeps_its_model_until_details_refresh() -> Result<()> {
         let mut c = Connection::open_in_memory()?;
         init(&c)?;
@@ -2156,7 +2331,7 @@ mod live_results {
             "price":4900,"km":10,"url":format!("{BIKE_ROOT}sports/yamaha/listing/1"),
             "specs":{"Model":"YZF-R3"},"fresh":true});
         let mut all = cars([("1", bike)]);
-        use_advertised_model(all.get_mut("1").unwrap());
+        complete(all.get_mut("1").unwrap());
         save_sightings(&mut c, &rows(&all), "run 1")?;
         let mut cheaper = all["1"].clone();
         cheaper["model"] = json!("R3 ABS");

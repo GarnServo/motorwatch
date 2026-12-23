@@ -53,14 +53,16 @@ fn facts(a: &Alert, heading: &str) -> String {
         lines.push(format!("-# {specs}"));
     }
     lines.push(price(a));
-    if a.is_deal() {
+    if let Some(w) = a.bargain() {
         lines.push(format!(
-            "**{} below** · median {} of {} similar",
+            "**{} below** · estimate {} from {} similar",
             money(a.saving()),
-            money(a.median.round() as i64),
-            a.comparisons
+            money(w.estimate),
+            w.similar
         ));
     }
+    lines.extend(a.range().map(|range| format!("-# {range}")));
+    lines.extend(a.caution().map(|text| format!("-# {text}")));
     lines.join("\n")
 }
 fn line(a: &Alert) -> String {

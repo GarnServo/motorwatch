@@ -1,8 +1,10 @@
 use super::*;
+use crate::valuation::Condition;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub type Attributes = BTreeMap<String, String>;
-pub const FIELDS: [&str; 10] = [
+pub const FIELDS: [&str; 11] = [
+    "Condition",
     "Transmission",
     "Body style",
     "Fuel type",
@@ -92,6 +94,22 @@ pub fn normalized(values: RawAttributes<'_>) -> Attributes {
 }
 
 impl Filter {
+    /// The conditions Trade Me was asked for, as listings name them. A watch
+    /// also sees what other watches found, so its alerts check this again.
+    pub fn conditions(&self) -> Vec<&'static str> {
+        let mut names: Vec<_> = (self.options.vehicle_condition.iter())
+            .filter_map(|v| match v.as_str() {
+                "brandnew" => Some(Condition::New),
+                "exdemo" => Some(Condition::Demo),
+                // Both are kinds of used car, which listings do not tell apart.
+                "used" | "classic" | "certifiedpreowned" => Some(Condition::Used),
+                _ => None,
+            })
+            .map(Condition::name)
+            .collect();
+        names.dedup();
+        names
+    }
     pub fn check_attributes(&self) -> Result<()> {
         for (key, value) in &self.attributes {
             ensure!(

@@ -195,9 +195,9 @@ fn tools() -> Vec<V> {
     let number = json!({"type":"integer","minimum":0});
     let mut filters = json!({"make":string,"model":string,"vehicle_type":{"type":"string","enum":["car","motorcycle"]},
         "min_price":number,"max_price":number,"max_kms":number,"year_min":number,"region_id":number,
-        "classifieds":{"type":"boolean"},"attributes":{"type":"object","description":"Exact specs, e.g. Transmission = Manual","additionalProperties":{"type":"string"}}});
+        "classifieds":{"type":"boolean"},"attributes":{"type":"object","description":"Exact specs, e.g. Transmission = Manual. Condition is New, Ex-demo or Used","additionalProperties":{"type":"string"}}});
     let summary = filters.clone();
-    let fields = json!({"type":"array","items":{"type":"string","enum":["id","title","make","model","year","price","kilometres","location","url","transmission","expired_at","scraped"]}});
+    let fields = json!({"type":"array","items":{"type":"string","enum":["id","title","make","model","year","price","kilometres","location","url","transmission","condition","expired_at","scraped"]}});
     filters["fields"] = fields.clone();
     filters["after"] = string.clone();
     filters["include_expired"] = json!({"type":"boolean"});
@@ -231,7 +231,7 @@ fn tools() -> Vec<V> {
     vec![
         tool(
             "watch_vehicle",
-            "Create a named watch that checks Trade Me on a schedule and sends alerts to a channel. Use URL slugs for make and model, and attributes such as Transmission = Manual. Prices and km are inclusive. Prices limit alerts, not what is collected, so medians stay accurate. If the user limited the search itself in the dashboard, update_watch changes that limit. Interval in minutes, daily defaults to 18:00. Omit channel to collect without alerts. Omit min_discount to report all matches. run_now starts a check only on creation. Identical retries are safe.",
+            "Create a named watch that checks Trade Me on a schedule and sends alerts to a channel. Use URL slugs for make and model, and attributes such as Transmission = Manual or Condition = Used. Prices and km are inclusive. Prices limit alerts, not what is collected, so estimates stay accurate. If the user limited the search itself in the dashboard, update_watch changes that limit. Interval in minutes, daily defaults to 18:00. Omit channel to collect without alerts. Omit min_discount to report all matches. run_now starts a check only on creation. Identical retries are safe.",
             watch.clone(),
             required,
         ),

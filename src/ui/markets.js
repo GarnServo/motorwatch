@@ -57,7 +57,7 @@ const marketPeek=(()=>{
   point=c
   open.dataset.act='car:'+c.listing_id
   const details=[c.kilometres!=null?num(c.kilometres)+' km':'',c.transmission,c.location].filter(Boolean).join(' · ')
-  const delta=!Number.isFinite(c.delta)?'Too few similar to compare':c.delta===0?'At median of similar':money(Math.abs(c.delta))+(c.delta<0?' below':' above')+' similar'
+  const delta=!Number.isFinite(c.delta)?'Too few similar to compare':c.delta===0?'At its estimate':money(Math.abs(c.delta))+(c.delta<0?' below':' above')+' its estimate'
   name.textContent=c.title||'Listing #'+c.listing_id
   specs.textContent=details
   price.textContent=money(c.price)

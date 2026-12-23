@@ -1,7 +1,7 @@
 import { alertState, appState, listingState } from './state.js'
 import { $, ago, btn, clock, content, empty, error, esc, field, held, icon, modelLabel, money, num, submit } from './view.js'
 import { channelNames } from './alerts.js'
-import { describe, loadOptions, readAttributes, vehicleFields } from './filters.js'
+import { conditionField, describe, loadOptions, readAttributes, vehicleFields } from './filters.js'
 import { regions } from './places.js'
 import { api } from './api.js'
 import { openSheet } from './dialogs.js'
@@ -32,6 +32,7 @@ function vehicleSummary({filter:f={},alert:a={}}){
  const between=(lo,hi,unit)=>lo&&hi?num(lo)+' to '+num(hi)+unit:lo?'from '+num(lo)+unit:hi?'up to '+num(hi)+unit:''
  const year=f.year_min&&f.year_max?f.year_min+' to '+f.year_max:f.year_min?f.year_min+' or newer':f.year_max?f.year_max+' or older':''
  return [f.vehicle_type==='motorcycle'?'Motorcycles':'Cars',styles[f.category]||f.category,vehicleName(f),
+  (f.options?.vehicle_condition||[]).map(v=>conditionNames[v]||v).join(' or '),
   f.options?.keywords&&'“'+f.options.keywords+'”',year,between(f.options?.odometer_min,f.max_kms,' km'),
   between(f.engine_size_min,f.engine_size_max,' cc'),f.lams_approved&&'LAMS approved',region(f.region_id)?.[1],
   priceRange(f)||(a.mode&&a.mode!=='off'?priceRange(a):''),
@@ -39,7 +40,7 @@ function vehicleSummary({filter:f={},alert:a={}}){
 }
 function alertSummary({alert:a={}}){
  if(!a.mode||a.mode==='off')return 'Collects vehicles without alerts'
- const what=a.mode==='all'?'Every new listing':a.min_discount?a.min_discount+'% or more below similar vehicles':'Below the price of similar vehicles'
+ const what=a.mode==='all'?'Every new listing':a.min_discount?'Good deals, '+a.min_discount+'% or more below their estimate':'Good deals'
  const where=(a.channels||[]).map(k=>channelNames[k]+(appState.channels[k]?.enabled?'':' (off)'))
  return what+' → '+(where.join(', ')||'shown under Deals')
 }
@@ -156,6 +157,7 @@ const multiple=(label,key,choices,current=[])=>`<fieldset class="search-choices 
 // Details that also exist as attributes are offered only once, as attributes.
 // Those already set on Trade Me's side stay, and can be removed.
 const elsewhere={transmission:'Transmission',import_history:'Import history',body_style:'Body style',fuel_type:'Fuel type',colour:'Colour',seats_min:'Seats from',seats_max:'Seats up to',doors_min:'Doors from',doors_max:'Doors up to'}
+const conditionNames={brandnew:'Brand new',used:'Used',exdemo:'Ex-demo',certifiedpreowned:'Certified pre-owned',classic:'Classic'}
 const optionNames={'1':'manual','2|3':'automatic',nznew:'NZ new',stationwagon:'station wagon',suv:'SUV',lpg:'LPG'}
 const sameElsewhere=(key,bike)=>Object.hasOwn(elsewhere,key)&&!(bike&&key==='fuel_type')
 
@@ -194,9 +196,8 @@ function moreFilters(f,bike){
  <label>Sold as<select name="classifieds"><option value="">Classified or auction</option><option value="true" ${f.classifieds===true?'selected':''}>Classified only</option><option value="false" ${f.classifieds===false?'selected':''}>Auction only</option></select></label>
  <div id="district">${districtSelect(f.region_id,f.district_id)}</div>
  <div class="wide flags">${flag('Special offers only','opt-special_offer',o.special_offer)}${bike?'':flag('4WD only','opt-four_wheel_drive',o.four_wheel_drive)+flag('Has a background check','opt-background_check',o.background_check)}</div>
- ${bike?'':multiple('Condition','opt-vehicle_condition',{brandnew:'Brand new',used:'Used',classic:'Classic',exdemo:'Ex-demo',certifiedpreowned:'Certified pre-owned'},o.vehicle_condition)+
-  multiple('Availability of brand new cars','opt-vehicle_availability',{instock:'In stock',intransit:'In transit',availabletoorder:'Available to order'},o.vehicle_availability)+
-  `<div class="wide details-note"><h3>Vehicle details</h3><p>Checked after each vehicle's page is read. Vehicles that do not list a chosen detail are left out, also from price comparisons.</p></div><div class="wide grid spec-form">${vehicleFields(f.attributes)}</div>`}`
+ ${bike?'':multiple('Availability of brand new cars','opt-vehicle_availability',{instock:'In stock',intransit:'In transit',availabletoorder:'Available to order'},o.vehicle_availability)+
+  `<div class="wide details-note"><h3>Vehicle details</h3><p>Checked after each vehicle's page is read. Vehicles that do not list a chosen detail are left out.</p></div><div class="wide grid spec-form">${vehicleFields(f.attributes)}</div>`}`
 }
 function filterCount(){
  const form=$('#watch-form'),more=form.querySelector('.more')
@@ -224,19 +225,20 @@ function mount(open=false){
  ${example('Earliest year','year_min',f.year_min,1999)}${example('Latest year','year_max',f.year_max,2026)}
  ${example('Maximum km','max_kms',f.max_kms,80000)}${locationSelect('Region','region_id',f.region_id,regions,'All of New Zealand')}
  ${example('Minimum price','search_min_price',f.min_price,500)}${example('Maximum price','search_max_price',f.max_price,20000)}
- <small class="wide" id="price-note">Vehicles outside this price range are not collected. Deals are then judged against those vehicles alone. To keep the whole market for comparison, leave this empty and set a price under “When should we tell you?”.</small>
+ ${bike?conditionField(f.attributes?.Condition):multiple('Condition','opt-vehicle_condition',conditionNames,o.vehicle_condition)}
+ <small class="wide" id="price-note">Vehicles outside this price range are not collected. Their prices are still read once a day, so estimates cover the whole market.</small>
  </div>
  <details class="preferences more" ${open?'open':''}><summary><span>More filters</span></summary><div class="grid">${moreFilters(f,bike)}</div></details>
  </section>
 
  <section class="panel block"><h2>When should we tell you?</h2>
  <div class="choices" role="radiogroup" aria-label="When to tell you">
- ${choice('deals','When one is a good deal','Priced below similar vehicles')}${choice('all','For every new listing','No price comparison')}${choice('off','Never','Just collect vehicles and prices')}</div>
+ ${choice('deals','When one is a good deal','Cheaper than most similar vehicles')}${choice('all','For every new listing','Whatever the price')}${choice('off','Never','Just collect vehicles and prices')}</div>
  <fieldset class="alert-price grid">${example('Only tell me from','min_price',a.min_price,500)}${example('Only tell me up to','max_price',a.max_price,20000)}
- <small class="wide">Vehicles outside this range are still collected, so deals are judged against the whole market.</small></fieldset>
- <fieldset class="tuning"><details class="preferences"><summary>How deals are judged</summary><div class="grid">
- ${example('Minimum discount %','min_discount',a.min_discount,10,'number','max="100" step="0.1"')}${field('Year difference ±','year_window',a.year_window??2)}
- ${example('Odometer difference ± km','km_window',a.km_window,10000)}${field('Similar vehicles needed','min_comps',a.min_comps??2,'number','min="2"')}</div></details></fieldset>
+ <small class="wide">Vehicles outside this range are still collected, and estimates cover the whole market.</small></fieldset>
+ <fieldset class="tuning"><details class="preferences"><summary>How deals are judged</summary><p>Each vehicle gets an estimate from others of its generation, age, distance, gearbox, engine and trim. A good deal is cheaper than three in four of them.</p><div class="grid">
+ ${example('Minimum discount %','min_discount',a.min_discount,10,'number','max="100" step="0.1"')}
+ ${field('Similar vehicles needed','min_comps',a.min_comps??2,'number','min="2"')}</div></details></fieldset>
  <fieldset class="window"><label class="narrow">Listed in the last … days${`<input type="number" name="days_back" min="0" value="${esc(a.days_back??3)}">`}</label></fieldset>
  </section>
 
@@ -365,14 +367,15 @@ function read(form){
  if(bike){
   filter.category=text('category')||undefined
   filter.lams_approved=text('lams_approved')==='true'||undefined
-  if(before.attributes)filter.attributes=before.attributes
+  const {Condition:_,...kept}=before.attributes||{},condition=text('spec-Condition')
+  filter.attributes={...kept,...(condition&&{Condition:condition})}
  }else filter.attributes=readAttributes(fd)
  const mode=fd.get('mode'),alert={...draft.alert,mode,channels:fd.getAll('channels')}
  // The two price ranges exclude each other.
  if(filter.min_price!=null||filter.max_price!=null)alert.min_price=alert.max_price=undefined
  else if(mode!=='off')for(const key of ['min_price','max_price'])alert[key]=number(key)
  // Settings that are switched off keep their values for later.
- if(mode==='deals')for(const key of ['min_discount','year_window','km_window','min_comps'])alert[key]=number(key)
+ if(mode==='deals')for(const key of ['min_discount','min_comps'])alert[key]=number(key)
  if(mode!=='off')alert.days_back=number('days_back')
  const [hour,minute]=(text('time')||'18:00').split(':').map(Number)
  return {...draft,name:text('name'),filter,alert,interval:+fd.get('interval'),hour,minute}
