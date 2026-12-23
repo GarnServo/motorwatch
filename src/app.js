@@ -93,9 +93,10 @@ async function refreshJobs(){
  if(appState.loading)await appState.loading.promise
  const latest=await api('runs')
  const previous=appState.runs[0]
- const index=previous?latest.findIndex(r=>r.id===previous.id):latest.length
- const changed=latest.slice(0,index+(previous?.result==='running'?1:0))
- if(index<0||(!previous&&latest.length===20)||changed.some(r=>r.job==='scraper'&&r.result!=='running'))return refresh()
+ const ended=new Set(appState.runs.filter(r=>r.result!=='running').map(r=>r.id))
+ // Messages go out during a check, so an older run can end after a newer one.
+ const changed=latest.filter(r=>!ended.has(r.id))
+ if(previous&&!latest.some(r=>r.id===previous.id)||(!previous&&latest.length===20)||changed.some(r=>r.job==='scraper'&&r.result!=='running'))return refresh()
  if(changed.some(r=>r.job==='mailer')){
   await loadDeals()
  }

@@ -124,6 +124,18 @@ impl Watch {
                 n => minute.is_multiple_of(n),
             }
     }
+    // The latest time before `now` that a daily check should have started.
+    pub fn last_due(&self, now: chrono::NaiveDateTime) -> Option<chrono::NaiveDateTime> {
+        if self.paused || self.interval != 1440 {
+            return None;
+        }
+        let today = now.date().and_hms_opt(self.hour, self.minute, 0)?;
+        Some(if today < now {
+            today
+        } else {
+            today - chrono::Duration::days(1)
+        })
+    }
     pub fn sends(&self) -> bool {
         self.alert.mode != Mode::Off && !self.alert.channels.is_empty()
     }
@@ -551,10 +563,22 @@ pub fn init(c: &Connection) -> Result<()> {
 }
 #[derive(Serialize)]
 pub struct Check {
-    watch: String,
-    checked: String,
+    pub watch: String,
+    // In local time, without an offset.
+    pub checked: String,
     vehicles: i64,
     problem: Option<String>,
+}
+#[cfg(test)]
+impl Check {
+    pub fn at(watch: &str, checked: &str) -> Self {
+        Self {
+            watch: watch.into(),
+            checked: checked.into(),
+            vehicles: 0,
+            problem: None,
+        }
+    }
 }
 pub fn checks(c: &Connection) -> Result<Vec<Check>> {
     let mut st = c.prepare_cached("SELECT watch,checked,vehicles,problem FROM watch_checks")?;
