@@ -41,7 +41,7 @@ suite('dashboard',{concurrency:2},()=>{
   assert.deepEqual(new URL(page.url()).pathname,'/watches')
   const [watch]=await app.watches()
   assert.deepEqual([watch.name,watch.interval,watch.alert.mode,watch.alert.channels],['Mazda MX-5',1440,'deals',['generic']])
-  await page.getByRole('link',{name:'Vehicles'}).click()
+  await page.getByRole('link',{name:'Vehicles',exact:true}).click()
   await shows(app,page,['104','101','102','103'])
  })
 
@@ -87,7 +87,7 @@ suite('dashboard',{concurrency:2},()=>{
   await button(page,'Delete').click()
   await page.getByRole('button',{name:'Delete watch',exact:true}).click()
   await see(page,'Nothing to watch yet')
-  await page.getByRole('link',{name:'Vehicles'}).click()
+  await page.getByRole('link',{name:'Vehicles',exact:true}).click()
   await shows(app,page,['104','101','102','103'])
  })
 
@@ -414,7 +414,7 @@ suite('dashboard',{concurrency:2},()=>{
   assert.equal(await page.locator('#health').textContent(),'Disconnected')
   await page.unroute('**/api/events')
   await page.locator('#health',{hasText:'Server online'}).waitFor()
-  await page.getByRole('link',{name:'Vehicles'}).click()
+  await page.getByRole('link',{name:'Vehicles',exact:true}).click()
   await app.run('scraper')
   await shows(app,page,['104','101','102','103'])
  })
@@ -498,7 +498,7 @@ suite('dashboard',{concurrency:2},()=>{
   await page.getByRole('heading',{name:'Watches',level:1}).waitFor()
   assert.deepEqual((await app.watches()).map(w=>w.id),[kept.id])
   assert.deepEqual([...(await app.listings()).keys()],['101'])
-  await page.getByRole('link',{name:'Vehicles'}).click()
+  await page.getByRole('link',{name:'Vehicles',exact:true}).click()
   await shows(app,page,['101'])
  })
 
@@ -1076,7 +1076,7 @@ suite('dashboard',{concurrency:2},()=>{
   // Saving starts the first check. One motorcycle does not say that it is new.
   await page.locator('.watch dd b',{hasText:'2'}).waitFor()
   await app.idle()
-  await page.getByRole('link',{name:'Vehicles'}).click()
+  await page.getByRole('link',{name:'Vehicles',exact:true}).click()
   await shows(app,page,['951'])
   await page.getByRole('link',{name:'Watches'}).click()
   await page.getByRole('link',{name:/^Edit/}).click()
