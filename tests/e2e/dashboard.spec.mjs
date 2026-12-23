@@ -134,6 +134,33 @@ suite('dashboard',{concurrency:2},()=>{
   await shows(app,page,['101'])
  })
 
+ test('L-28 the listing status sits inside the search bar and filters with or without a search',async t=>{
+  const cars=market(),{app,site}=await collected(t,{cars}),page=await openPage(t,app)
+  site.cars=cars.filter(c=>!['101','102'].includes(String(c.id)))
+  await app.run('scraper')
+  const status=page.getByLabel('Listing status'),search=page.getByLabel('Search vehicles')
+  await shows(app,page,['104','103'])
+  for(const width of [1280,810,600,390,320]){
+   await page.setViewportSize({width,height:844})
+   const [bar,left,right]=await Promise.all([page.locator('.search'),status,search].map(part=>part.boundingBox()))
+   assert.ok(left.x>=bar.x&&left.x-bar.x<3&&left.x+left.width<=right.x+1,'the status does not lead the search at '+width)
+   assert.ok(left.y>=bar.y&&left.y+left.height<=bar.y+bar.height&&Math.abs(left.y-right.y)<2,'the status leaves the search bar at '+width)
+   assert.ok(right.width>=150,'the search has '+right.width+' px at '+width)
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'the page scrolls sideways at '+width)
+  }
+  const expired=()=>app.until('expired vehicles',10,async()=>String((await ids(page)).sort())==='101,102')
+  await status.selectOption('Expired')
+  await expired()
+  await search.fill('nothing like this')
+  await see(page,'No matching vehicles')
+  await search.fill('')
+  await expired()
+  assert.equal(await status.inputValue(),'Expired')
+  // The icon belongs to the search, not to the status.
+  await page.locator('.search svg').click()
+  assert.ok(await search.evaluate(input=>input===document.activeElement),'the icon does not focus the search')
+ })
+
  test('L-04 a bookmark survives a reload and leaves with a click',async t=>{
   const {app}=await collected(t),page=await openPage(t,app)
   await button(page,'Save listing 102').click()
