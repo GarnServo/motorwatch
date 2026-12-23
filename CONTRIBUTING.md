@@ -32,7 +32,7 @@ With Docker and Compose running, use `node tests/deployment.mjs`. The script val
 
 ## How releases work
 
-[Motorwatch CI](.github/workflows/checks.yml) checks each push, pull request and manual run. Pull requests test GitHub's merge commit. Pushes test the pushed commit. The container job runs after the fast checks and the end-to-end scenarios pass, and repeats the scenarios against the image it built.
+[Motorwatch CI](.github/workflows/checks.yml) checks each pull request, push to `main` and manual run. Pull requests test GitHub's merge commit. Pushes test the pushed commit. A branch without a pull request is not checked, so open a draft or start a run by hand. The container job runs after the fast checks and the end-to-end scenarios pass, and repeats the scenarios against the image it built.
 
 Only a push to the upstream `main` branch can publish. The job checks that the tested commit still heads the branch and pushes the tested image under its full Git commit SHA and `latest`. Maintainers configure `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` in GitHub Actions secrets. Manual runs only verify the code.
 
