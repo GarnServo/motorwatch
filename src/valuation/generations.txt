@@ -1,0 +1,192 @@
+# Which generation a car belongs to, by the year each one first went on sale.
+#
+#   make model model: Name year, Name year
+#
+# Models are written without spaces or hyphens. "3#" is a 3 followed by a digit
+# (320i, 335d) and "cooper*" is anything that starts with cooper. The year that
+# a generation starts is a changeover: both it and the one before were sold.
+# A word before "=" names a line sold alongside the others. It has no year and
+# applies only when the seller wrote one of its words.
+#
+# A model that is missing here still works. Its vehicles are then compared by
+# year alone, so add a line when two generations appeal to different buyers.
+
+alfaromeo giulietta: 940 2010
+astonmartin vantage v8vantage: V8 2005, AMR 2018
+audi a3 s3 rs3: 8L 1996, 8P 2003, 8V 2012, 8Y 2020
+audi a4 s4 rs4: B5 1994, B6 2000, B7 2004, B8 2007, B9 2015
+audi a5 s5 rs5: 8T 2007, F5 2016, B10 2024
+audi a6 s6 rs6: C4 1994, C5 1997, C6 2004, C7 2011, C8 2018
+audi q3: 8U 2011, F3 2018
+audi q5 sq5: 8R 2008, FY 2016
+audi q7 sq7: 4L 2005, 4M 2015
+audi r8: 42 2007, 4S 2015
+audi tt tts ttrs: 8N 1998, 8J 2006, 8S 2014
+bmw m2: F87 2016, G87 2022
+bmw m3: E30 1986, E36 1992, E46 2000, E90 2007, F80 2014, G80 2020
+bmw m4: F82 2014, G82 2020
+bmw m5: E28 1984, E34 1988, E39 1998, E60 2005, F10 2011, F90 2017, G90 2024
+bmw m135i m140i: F20 2011, F40 2019
+bmw 1#: E87 2004, F20 2011, F40 2019
+bmw 2#: F22 2014, G42 2021
+bmw 3#: E21 1975, E30 1982, E36 1991, E46 1998, E90 2005, F30 2012, G20 2019
+bmw 4#: F32 2013, G22 2020
+bmw 5#: E28 1981, E34 1988, E39 1996, E60 2003, F10 2010, G30 2017, G60 2023
+bmw 7#: E32 1986, E38 1994, E65 2001, F01 2008, G11 2015, G70 2022
+bmw x1: E84 2009, F48 2015, U11 2022
+bmw x3 x3m: E83 2003, F25 2010, G01 2017, G45 2024
+bmw x5 x5m: E53 1999, E70 2006, F15 2013, G05 2018
+bmw x6 x6m: E71 2008, F16 2014, G06 2019
+bmw z4: E85 2002, E89 2009, G29 2018
+fiat 500: Classic 1957, 312 2007
+ford escape: ZA 2001, ZG 2016, ZH 2020
+ford everest: UA 2015, UB 2022
+ford falcon: E-series 1988, AU 1998, BA/BF 2002, FG 2008, FG-X 2014
+ford fiesta: WP 2002, WS 2008, WG 2017
+ford focus: LR 1998, LS 2005, LW 2011, SA 2018
+ford kuga: TE 2008, TF 2012, ZH 2020
+ford mondeo: Mk1 1993, Mk3 2000, Mk4 2007, Mk5 2014
+ford mustang: First 1964, Second 1973, Fox 1979, SN95 1993, S197 2004, S550 2014, S650 2023
+ford ranger: PJ 2006, PX 2011, P703 2022
+ford territory: SX 2004, SZ 2011
+holden astra: TS 1998, AH 2004, BK 2016
+holden colorado: RC 2008, RG 2012
+holden commodore: VB-VL 1978, VN-VS 1988, VT-VZ 1997, VE 2006, VF 2013, ZB 2018
+honda accord: CB 1989, CD 1993, CG 1997, CL 2002, CP 2008, CR 2013, CV 2017, CY 2023
+honda civic: EF 1987, EG 1991, EK 1995, ES 2000, FD 2005, FB 2011, FC 2015, FE 2021
+honda crv: RD1 1995, RD5 2001, RE 2006, RM 2011, RW 2016, RS 2022
+honda fit jazz: GD 2001, GE 2007, GK 2013, GR 2020
+honda hrv vezel: GH 1998, RU 2013, RV 2021
+honda integra: DA 1989, DC2 1993, DC5 2001
+honda odyssey: RA1 1994, RA6 1999, RB1 2003, RB3 2008, RC 2013
+honda s2000: AP1 1999, AP2 2004
+honda stream: RN1 2000, RN6 2006
+hyundai i20: PB 2009, GB 2015, BC3 2020
+hyundai i30: FD 2007, GD 2012, PD 2017
+hyundai kona: OS 2017, SX2 2023
+hyundai santafe: SM 2000, CM 2006, DM 2012, TM 2018, MX5 2023
+hyundai tucson: JM 2004, TL 2015, NX4 2021
+isuzu dmax: RA 2002, RT 2012, RG 2020
+isuzu mux: RF 2013, RJ 2021
+jaguar xf: X250 2008, X260 2015
+jaguar xj#: X300 1994, X308 1997, X350 2003, X351 2009
+jeep cherokee: XJ 1984, KJ 2001, KK 2008, KL 2014
+jeep grandcherokee: ZJ 1993, WJ 1999, WK 2005, WK2 2010, WL 2021
+jeep wrangler: YJ 1986, TJ 1996, JK 2006, JL 2018
+kia carnival: VQ 2006, YP 2014, KA4 2020
+kia cerato: LD 2003, TD 2008, YD 2013, BD 2018
+kia niro: DE 2016, SG2 2022
+kia picanto: SA 2004, TA 2011, JA 2017
+kia rio: JB 2005, UB 2011, YB 2016
+kia sorento: BL 2002, XM 2009, UM 2014, MQ4 2020
+kia sportage: JA 1993, KM 2004, SL 2010, QL 2015, NQ5 2021
+landrover defender: Classic 1983, L663 2020
+landrover discovery: D1 1989, D2 1998, D3 2004, D4 2009, D5 2017
+landrover freelander: L314 1997, L359 2006
+landrover rangerover: Classic 1970, P38 1994, L322 2002, L405 2012, L460 2022
+landrover rangeroverevoque: L538 2011, L551 2018
+landrover rangeroversport: L320 2005, L494 2013, L461 2022
+lexus gs#: S160 1997, S190 2005, L10 2012
+lexus is#: XE10 1998, XE20 2005, XE30 2013
+lexus nx#: AZ10 2014, AZ20 2021
+lexus rx#: XU10 1998, XU30 2003, AL10 2008, AL20 2015, ALA10 2022
+maserati ghibli: AM115 1967, AM336 1992, M157 2013
+maserati granturismo: M145 2007, M189 2022
+maserati quattroporte: Mk4 1994, M139 2003, M156 2013
+mazda atenza mazda6 6: GG 2002, GH 2007, GJ 2012
+mazda axela mazda3 3: BK 2003, BL 2009, BM 2013, BP 2019
+mazda bt50: UN 2006, UP 2011, TF 2020
+mazda cx5: KE 2012, KF 2017
+mazda cx9: TB 2007, TC 2016
+mazda demio mazda2 2: DW 1996, DY 2002, DE 2007, DJ 2014
+mazda mpv: LW 1999, LY 2006
+mazda mx5: NA 1989, NB 1998, NC 2005, ND 2015
+mazda premacy: CP 1999, CR 2005, CW 2010
+mazda rx7: SA/FB 1978, FC 1985, FD 1991
+mercedesbenz a#: W168 1997, W169 2004, W176 2012, W177 2018
+mercedesbenz c#: W202 1993, W203 2000, W204 2007, W205 2014, W206 2021
+mercedesbenz e#: W124 1985, W210 1995, W211 2002, W212 2009, W213 2016, W214 2023
+mercedesbenz glc#: X253 2015, X254 2022
+mercedesbenz ml#: W163 1997, W164 2005, W166 2011
+mercedesbenz slk#: R170 1996, R171 2004, R172 2011
+mini cooper* one: R50 2001, R56 2006, F56 2014, F66 2024
+mitsubishi delica: L400 1994, D:5 2007
+mitsubishi lancer: CE 1995, CS 2000, CY 2007
+mitsubishi outlander: ZE 2001, ZG 2005, ZJ 2012, ZM 2021
+mitsubishi pajero: NA 1982, NH 1991, NM 1999, NS 2006
+mitsubishi triton: MK 1996, ML 2005, MQ 2015, MV 2023
+nissan elgrand: E50 1997, E51 2002, E52 2010
+nissan fairladyz: S30 1969, S130 1978, Z31 1983, Z32 1989, Z33 2002, Z34 2008, RZ34 2022
+nissan juke: F15 2010, F16 2019
+nissan leaf: ZE0 2010, ZE1 2017, ZE2 2025
+nissan march: K11 1992, K12 2002, K13 2010
+nissan navara: D21 1986, D22 1997, D40 2005, D23 2014
+nissan note: E11 2004, E12 2012, E13 2020
+nissan patrol: Y60 1987, Y61 1997, Y62 2010
+nissan qashqai: J10 2007, J11 2013, J12 2021
+nissan serena: C25 2005, C26 2010, C27 2016, C28 2022
+nissan silvia: S13 1988, S14 1993, S15 1999
+nissan skyline: R30 1981, R31 1985, R32 1989, R33 1993, R34 1998, V35 2001, V36 2006, V37 2013
+nissan stagea: WC34 1996, M35 2001
+nissan xtrail: T30 2000, T31 2007, T32 2013, T33 2022
+peugeot 208: A9 2012, P21 2019
+peugeot 3008: T84 2009, P84 2016, P64 2024
+peugeot 308: T7 2007, T9 2013, P5 2021
+porsche 911: Classic 1964, 964 1989, 993 1994, 996 1997, 997 2004, 991 2011, 992 2019
+porsche boxster: 986 1996, 987 2004, 981 2012, 982 2016
+porsche cayenne: 955 2002, 958 2010, 9Y0 2017
+porsche cayman: 987 2005, 981 2013, 982 2016
+porsche panamera: 970 2009, 971 2016
+skoda octavia: 1U 1996, 1Z 2004, 5E 2013, NX 2020
+skoda superb: 3T 2008, 3V 2015, B9 2024
+subaru brz: ZC6 2012, ZD8 2021
+subaru forester: SF 1997, SG 2002, SH 2008, SJ 2012, SK 2018, SL 2024
+subaru impreza: GC 1992, GD 2000, GH 2007, GP 2011, GT 2016, GU 2023
+subaru legacy: BC 1989, BD 1993, BE 1998, BL 2003, BM 2009, BN 2014, BW 2020
+subaru levorg: VM 2014, VN 2020
+subaru outback: BG 1994, BH 1998, BP 2003, BR 2009, BS 2014, BT 2020
+subaru wrx: GC 1992, GD 2000, GR 2007, VA 2014, VB 2021
+subaru xv: GP 2011, GT 2017
+suzuki grandvitara: FT 1998, JT 2005
+suzuki jimny: JB23 1998, JB74 2018
+suzuki swift: HT 2000, ZC11 2004, ZC72 2010, ZC83 2017, ZCE 2023
+suzuki vitara: ET 1988, LY 2015
+tesla model3: Original 2017, Highland 2023
+tesla modely: Original 2020, Juniper 2025
+toyota 86 gt86 gr86: ZN6 2012, ZN8 2021
+toyota alphard: H10 2002, H20 2008, H30 2015, H40 2023
+toyota aqua: P10 2011, XP210 2021
+toyota auris: E150 2006, E180 2012, E210 2018
+toyota camry: XV10 1991, XV20 1996, XV30 2001, XV40 2006, XV50 2011, XV70 2017, XV80 2024
+toyota celica: T160 1985, T180 1989, T200 1993, T230 1999
+toyota chr: AX10 2016, AX20 2023
+toyota corolla: E90 1987, E100 1991, E110 1995, E120 2000, E140 2006, E170 2012, E210 2018
+toyota crown: S170 1999, S180 2003, S200 2008, S210 2012, S220 2018, S235 2022
+toyota estima: XR10 1990, XR30 2000, XR50 2006
+toyota harrier: XU10 1997, XU30 2003, XU60 2013, XU80 2020
+toyota hiace: H100 1989, H200 2004, H300 2019
+toyota highlander: XU20 2000, XU40 2007, XU50 2013, XU70 2019
+toyota hilux: N80 1988, N140 1997, N70 2005, N120 2015
+toyota landcruiser: 80 1990, 100 1998, 200 2007, 300 2021, 70=70series/70/lc70/76/78/79/lc76/lc78/lc79/hzj79/vdj79
+toyota landcruiserprado prado: 70 1990, 90 1996, 120 2002, 150 2009, 250 2024
+toyota markx: X120 2004, X130 2009
+toyota mr2: AW11 1984, SW20 1989, ZZW30 1999
+toyota noah voxy: R60 2001, R70 2007, R80 2014, R90 2022
+toyota prius: NHW10 1997, NHW20 2003, ZVW30 2009, ZVW50 2015, ZVW60 2022
+toyota rav4: XA10 1994, XA20 2000, XA30 2005, XA40 2012, XA50 2018
+toyota sienta: XP80 2003, XP170 2015, XP210 2022
+toyota supra: A70 1986, A80 1993, A90 2019
+toyota vellfire: H20 2008, H30 2015, H40 2023
+toyota wish: AE10 2003, AE20 2009
+toyota yaris vitz: XP10 1999, XP90 2005, XP130 2010, XP210 2020
+volkswagen amarok: 2H 2010, NF 2022
+volkswagen beetle: Classic 1945, New 1998, A5 2011
+volkswagen golf: Mk1 1974, Mk2 1983, Mk3 1991, Mk4 1997, Mk5 2003, Mk6 2008, Mk7 2012, Mk8 2019
+volkswagen passat: B5 1996, B6 2005, B7 2010, B8 2014, B9 2023
+volkswagen polo: 9N 2001, 6R 2009, AW 2017
+volkswagen tiguan: 5N 2007, AD 2016, CT 2024
+volkswagen touareg: 7L 2002, 7P 2010, CR 2018
+volkswagen transporter: T4 1990, T5 2003, T6 2015, T7 2024
+volvo v40: VW 1995, M 2012
+volvo xc60: Y20 2008, SPA 2017
+volvo xc90: P2 2002, SPA 2015

@@ -13,8 +13,10 @@ after(closeBrowser)
 const mx5={name:'MX-5',filter:{make:'mazda',model:['mx-5']}}
 const deals={...mx5,alert:{mode:'deals',min_discount:10,channels:['generic']}}
 // An app that has already collected these vehicles.
-async function collected(t,{watch=mx5,cars=market(),...options}={}){
- const site=await fakeTradeMe(t,cars),app=await startApp(t,{site,...options})
+async function collected(t,{watch=mx5,cars=market(),asks=false,...options}={}){
+ const site=await fakeTradeMe(t,cars)
+ site.asks=asks
+ const app=await startApp(t,{site,...options})
  const saved=await app.addWatch(watch)
  await app.run('scraper')
  return {app,site,watch:saved}
@@ -47,7 +49,7 @@ suite('dashboard',{concurrency:2},()=>{
   const app=await startApp(t),page=await openPage(t,app,'/watches/new',{allow:/400/})
   const values={Make:'mazda','Models, separated by commas':'mx-5, axela','Earliest year':'2010','Latest year':'2020','Maximum km':'90000',
    Keywords:'leather','Minimum engine size (cc)':'1500','Maximum engine size (cc)':'2500','Minimum km':'1000',
-   'Only tell me from':'500','Only tell me up to':'20000','Minimum discount %':'12.5','Year difference ±':'3','Odometer difference ± km':'9000',
+   'Only tell me from':'500','Only tell me up to':'20000','Minimum discount %':'12.5',
    'Similar vehicles needed':'4','Listed in the last … days':'5','Time of day':'07:35',Name:'Everything'}
   const choices={Region:'2',District:'13','Safety rating':'8','Sold as':'true','How often':'1440',Transmission:'manual'}
   await page.locator('#watch-form').waitFor()
@@ -56,7 +58,7 @@ suite('dashboard',{concurrency:2},()=>{
   const control=label=>choices[label]?page.getByRole('combobox',{name:label,exact:true}):page.getByLabel(label,{exact:true})
   for(const [label,value] of Object.entries(choices))await control(label).selectOption(value)
   for(const [label,value] of Object.entries(values))await page.getByLabel(label,{exact:true}).fill(value)
-  for(const label of ['Special offers only','4WD only','Has a background check','Used'])await page.getByLabel(label,{exact:true}).check()
+  for(const label of ['Special offers only','4WD only','Has a background check','Used','Ex-demo'])await page.getByLabel(label,{exact:true}).check()
   await button(page,'Create watch').click()
   await page.getByRole('link',{name:/^Edit/}).click()
   await page.reload()
@@ -64,7 +66,7 @@ suite('dashboard',{concurrency:2},()=>{
   await page.evaluate(()=>{for(const d of document.querySelectorAll('#watch-form details'))d.open=true})
   for(const [label,value] of Object.entries({...choices,...values}))
    assert.equal(await control(label).inputValue(),value,label)
-  for(const label of ['Special offers only','4WD only','Has a background check','Used'])
+  for(const label of ['Special offers only','4WD only','Has a background check','Used','Ex-demo'])
    assert.ok(await page.getByLabel(label,{exact:true}).isChecked(),label)
   // Leaving with an unsaved change asks first.
   await page.getByLabel('Name',{exact:true}).fill('Changed')
@@ -181,7 +183,7 @@ suite('dashboard',{concurrency:2},()=>{
 
  test('A-04 A-09 deals show their evidence and are sent after a confirmation',async t=>{
   const {app}=await collected(t,{watch:deals,channels:['generic']}),page=await openPage(t,app,'/?tab=deals')
-  await see(page,'$6,000 below (28.6%)')
+  await see(page,/(Great|Good) price · \$[\d,]+ below \(2\d\.\d%\)/)
   await see(page,'To send · Webhook')
   await button(page,'Send 1 now').click()
   await see(page.getByRole('dialog'),'Send 1 matching vehicle via Webhook?')
@@ -366,8 +368,9 @@ suite('dashboard',{concurrency:2},()=>{
   await app.run('scraper')
   // Without a reload.
   await shows(app,page,['104','101','102','103'])
-  // The page that waited longest made room, and would reconnect.
-  await others[0].text()
+  // The page that waited longest made room, and would reconnect. These asked
+  // together, so any of them can be that page.
+  await Promise.any(others.map(res=>res.text()))
   stop.abort()
  })
 
@@ -438,14 +441,14 @@ suite('dashboard',{concurrency:2},()=>{
   await page.getByLabel('Only tell me up to',{exact:true}).fill('18000')
   await page.getByLabel('Maximum price',{exact:true}).fill('21000')
   await page.getByLabel('Only tell me up to',{exact:true}).waitFor({state:'hidden'})
-  await see(page,/judged against those vehicles alone/)
+  await see(page,/read once a day, so estimates cover the whole market/)
   await button(page,'Create watch').click()
   await app.until('the first check',30,async()=>(await app.get('dashboard')).checks[0]?.vehicles===3)
   await app.idle()
   await see(page,/up to \$21,000/)
   const [watch]=await app.watches()
   assert.deepEqual([watch.filter.max_price,watch.alert.max_price],[21000,undefined])
-  assert.ok(site.searches().at(-1).includes('price_max=21000'))
+  assert.ok(site.searches().some(url=>url.includes('price_max=21000')))
   assert.deepEqual([...(await app.listings()).keys()].sort(),['101','102','104'])
   await page.getByRole('link',{name:/^Edit/}).click()
   await page.getByLabel('Maximum price',{exact:true}).fill('')
@@ -600,8 +603,8 @@ suite('dashboard',{concurrency:2},()=>{
   await see(page,'No deals right now')
   await see(page,'found in the last 3 days')
   const near=page.locator('.near .deal')
-  assert.deepEqual(await near.evaluateAll(rows=>rows.map(row=>row.dataset.id)),['104','101'])
-  assert.match(await near.first().innerText(),/28\.6%[^]*MX-5 asks for 40%/)
+  assert.deepEqual(await near.evaluateAll(rows=>rows.map(row=>row.dataset.id)),['104'])
+  assert.match(await near.first().innerText(),/2\d\.\d%[^]*MX-5 asks for 40%/)
   await near.getByRole('link').first().click()
   await see(page.getByRole('dialog'),'Listing history')
  })
@@ -937,22 +940,22 @@ suite('dashboard',{concurrency:2},()=>{
   await readOnly.waitFor({state:'hidden'})
  })
 
- test('L-24 each vehicle is compared with others of a similar age',async t=>{
-  const old=(id,price,year=1992)=>car(id,{price,year,km:200000})
-  const {app}=await collected(t,{cars:[...market(),old(201,9000),old(202,10000),old(203,11600,1993),car(301,{price:4000,year:1970})]})
-  const page=await openPage(t,app),cost=id=>page.locator(`#results tr[data-id="${id}"] .cost`)
-  // Cheap for the model, but dearer than the others of its age.
-  await see(cost(203),'$2,100 above')
-  await see(cost(203),'Median $9,500 of 2 similar')
-  await see(cost(104),'$6,000 below')
-  await see(cost(104),'Median $21,000 of 3 similar')
-  await see(cost(301),'Too few similar to compare')
-  // The largest saving comes first. A vehicle without a comparison comes last.
-  await shows(app,page,['104','201','101','202','102','103','203','301'])
-  await page.locator('#results tr[data-id="203"] .title').click()
+ test('L-24 each vehicle is compared with others of its own kind',async t=>{
+  // A manual NB costs more than an automatic one, and an older NA more than both.
+  const kind=(id,year,price,gearbox,n)=>Array.from({length:n},(_,i)=>car(id+i,{year,price:price+i*200,km:150000+i*3000,specs:{Transmission:gearbox}}))
+  const cars=[...kind(201,1991,21000,'Manual',5),...kind(301,2001,11000,'Manual',5),...kind(401,2001,7000,'Automatic',5),car(501,{price:4000,year:1970})]
+  const {app}=await collected(t,{cars}),page=await openPage(t,app,'/?sort=year.up'),cost=id=>page.locator(`#results tr[data-id="${id}"] .cost`)
+  await page.getByLabel('Listings per page').selectOption('20')
+  await see(cost(501),'Too few similar to compare')
+  // Among all of its model, 303 would look dear and 203 dearer still.
+  await see(cost(303),/(Fair|Good) price/)
+  await see(cost(203),/(Fair|Good) price/)
+  await see(cost(403),/(Fair|Good) price/)
+  await see(cost(303),/Usual \$[\d,]+–\$[\d,]+/)
+  await page.locator('#results tr[data-id="303"] .title').click()
   const dialog=page.getByRole('dialog')
-  await see(dialog,'Compared with 2 other active listings')
-  await see(dialog,'$2,100 above')
+  // There are enough manuals, so the cheaper automatics do not count.
+  await see(dialog,'From 4 similar vehicles (NB, manual, 2001)')
   await page.keyboard.press('Escape')
   await dialog.waitFor({state:'hidden'})
   // The chart gives the same answer as the list.
@@ -960,7 +963,146 @@ suite('dashboard',{concurrency:2},()=>{
   await page.keyboard.press('Home')
   await see(page.locator('#market-peek'),'Too few similar to compare')
   await page.keyboard.press('ArrowRight')
-  await see(page.locator('#market-peek'),'$1,800 below similar')
+  await see(page.locator('#market-peek'),/its estimate/)
+ })
+
+ test('E-01 a vehicle shows what similar ones ask, why, and the closest of them',async t=>{
+  // These pages draw their cards from data they ask for.
+  const cars=Array.from({length:12},(_,i)=>car(601+i,{year:2016+i%3,price:26000-i*500+(i%4?0:3500),km:30000+i*9000,trim:i%4?undefined:'Speedster'}))
+  const {app}=await collected(t,{cars,asks:true}),page=await openPage(t,app,'/?vehicle=601'),dialog=page.getByRole('dialog')
+  await see(dialog,/From \d+ similar vehicles \(ND, manual, 2016 to 2018\)/)
+  await dialog.getByRole('img',{name:/^Similar vehicles ask .+ This one asks \$29,500\.$/}).waitFor()
+  await dialog.getByText('What moves the estimate').click()
+  await see(dialog,/Trim: Speedster\s*\+\$[\d,]+/i)
+  await see(dialog,/30,000 km\s*\+\$[\d,]+/)
+  await dialog.getByText('The closest vehicles').click()
+  const closest=dialog.locator('.reasons li button').first(),name=await closest.innerText()
+  await closest.click()
+  await see(dialog.getByRole('heading',{level:2}),name)
+  await page.waitForFunction(()=>!location.search.includes('601'))
+ })
+
+ test('E-02 a kit car has no estimate and an absurd price comes with a warning',async t=>{
+  const cars=[...Array.from({length:8},(_,i)=>car(701+i,{price:20000+i*200})),car(710,{price:9000,title:'2016 Mazda MX-5 Exocet'}),car(711,{price:6000}),
+   car(712,{price:20500,about:'Previously de-registered and re-certified in 2017.'})]
+  const {app}=await collected(t,{cars}),page=await openPage(t,app,'/?vehicle=710'),dialog=page.getByRole('dialog')
+  await see(dialog,'The advert describes a kit car')
+  const absurd=(await openPage(t,app,'/?vehicle=711')).getByRole('dialog')
+  await see(absurd,'Unusually cheap')
+  await see(absurd,'Look for damage or a mistake')
+  // A car that was put back on the road is an ordinary one.
+  await see((await openPage(t,app,'/?vehicle=712')).getByRole('dialog'),'Fair price')
+ })
+
+ test('E-03 a price limit on the search still reads the whole market once a day',async t=>{
+  const cars=Array.from({length:8},(_,i)=>car(801+i,{price:15000+i*1000,km:60000}))
+  const {app,site}=await collected(t,{cars,watch:{...mx5,filter:{...mx5.filter,max_price:16000}}})
+  const page=await openPage(t,app)
+  await shows(app,page,['801','802'])
+  await page.locator('#results tr[data-id="801"] .title').click()
+  const dialog=page.getByRole('dialog')
+  await see(dialog,'From 7 similar vehicles')
+  await dialog.getByText('The closest vehicles').click()
+  await see(dialog.locator('.reasons a[href*="/listing/80"]').first(),'2016 mazda mx-5')
+  const whole=()=>site.searches().filter(url=>!url.includes('price_max')).length,read=whole()
+  assert.ok(read>0)
+  await app.run('scraper')
+  assert.equal(whole(),read)
+ })
+
+ test('E-04 the seller’s words and the kind of engine decide what a vehicle is compared with',async t=>{
+  // Both generations were sold in 2005, so only the advert can tell which it is.
+  const mx=(id,title,year,price,values)=>car(id,{title:`${year} Mazda MX-5 ${title}`,year,price,km:150000,...values})
+  // One seller typed 150 for 150,000 km.
+  const cars=[mx(801,'NB8C',2005,9000),mx(802,'NB',2004,8800,{km:150}),mx(803,'NB 5MT',2003,8600,{specs:{}}),mx(804,'NB',2003,8700),
+   mx(811,'NC1',2005,13000),mx(812,'NC',2006,13400),mx(813,'NC auto',2006,12800,{specs:{}}),mx(814,'NC',2007,13900)]
+  const suv=(id,fuel,price,values)=>car(id,{make:'mitsubishi',model:'outlander',title:'2015 Mitsubishi Outlander 4WD',year:2015,price,km:90000,
+   specs:{Transmission:'Automatic'},fuel,cc:2000,body:'SUV',origin:'NZ new',dealer:true,...values})
+  cars.push(...[0,1,2].flatMap(i=>[suv(821+i,'Plug-in hybrid',25000+i*300),suv(831+i,'Petrol',15000+i*300),suv(841+i,'Diesel',17000+i*300)]),
+   suv(851,'Hybrid',18000),suv(852,'Electric',30000,{cc:0}),
+   suv(853,'Petrol',15900,{cc:0}))
+  const {app}=await collected(t,{cars})
+  await app.addWatch({name:'Outlander',filter:{make:'mitsubishi',model:'outlander'}})
+  await app.run('scraper')
+  const text=async id=>{
+   const dialog=(await openPage(t,app,'/?vehicle='+id)).getByRole('dialog')
+   await see(dialog,/similar vehicles? \(|needs at least two/)
+   return dialog.innerText()
+  }
+  assert.match(await text(801),/From 3 similar vehicles \(NB, manual, 2003 to 2004\)/)
+  assert.match(await text(811),/From 3 similar vehicles \(NC, 2006 to 2007\)/)
+  // An advert without an engine size still gets an estimate.
+  assert.match(await text(853),/From \d similar vehicles \(ZJ, automatic, 2015\)/)
+  // A plug-in is another purchase altogether, and nothing else here runs on electricity alone.
+  assert.match(await text(821),/From 2 similar vehicles \(ZJ, automatic, 2015\)/)
+  assert.match(await text(852),/An estimate needs at least two similar vehicles/)
+ })
+
+ test('C-20 a watch for motorcycles can ask for new ones only',async t=>{
+  const bike=(id,condition)=>car(id,{style:'sports',make:'yamaha',model:'yzf-r3',km:0,year:new Date().getFullYear(),specs:{Model:'YZF-R3'},condition})
+  const site=await fakeTradeMe(t,[bike(951,'new'),bike(952)]),app=await startApp(t,{site}),page=await openPage(t,app,'/watches/new')
+  await page.getByText('Motorcycle',{exact:true}).click()
+  await page.getByLabel('Make',{exact:true}).fill('yamaha')
+  const condition=page.getByRole('combobox',{name:'Condition',exact:true})
+  await condition.selectOption('new')
+  await button(page,'Create watch').click()
+  // Saving starts the first check. One motorcycle does not say that it is new.
+  await page.locator('.watch dd b',{hasText:'2'}).waitFor()
+  await app.idle()
+  await page.getByRole('link',{name:'Vehicles'}).click()
+  await shows(app,page,['951'])
+  await page.getByRole('link',{name:'Watches'}).click()
+  await page.getByRole('link',{name:/^Edit/}).click()
+  await page.reload()
+  await condition.waitFor()
+  assert.equal(await condition.inputValue(),'new')
+  assert.deepEqual((await app.watches())[0].filter.attributes,{Condition:'new'})
+  await condition.selectOption('')
+  await button(page,'Save changes').click()
+  await app.until('no condition',10,async()=>!Object.keys((await app.watches())[0].filter.attributes??{}).length)
+ })
+
+ // The second kind of page writes these names with capitals.
+ for(const asks of [false,true])test(`E-05 L-27 new, ex-demo and used vehicles are shown, filtered and compared apart, from page data ${asks?'asked for':'inside'}`,async t=>{
+  const line=(id,condition,price,km)=>[0,1,2,3].map(i=>car(id+i,{year:2025,price:price+i*300,km:km+i*10,condition,dealer:true}))
+  const bike=(id,values)=>car(id,{style:'sports',make:'cfmoto',model:'675 sr-r',price:12000,km:0,year:new Date().getFullYear(),specs:{Model:'675 SR-R'},...values})
+  const cars=[...line(901,'new',50000,20),...line(911,'demo',46000,2500),...line(921,undefined,40000,15000),
+   car(931,{year:2025,price:41000,km:16000,condition:'certified'}),
+   bike(941,{condition:'new'}),bike(942),bike(943,{year:2015,km:9000})]
+  const {app}=await collected(t,{cars,asks,watch:{name:'Cars',filter:{}}})
+  await app.addWatch({name:'Bikes',filter:{vehicle_type:'motorcycle'}})
+  await app.run('scraper')
+  const page=await openPage(t,app),dialog=page.getByRole('dialog')
+  const listed=async()=>(await ids(page)).toSorted()
+  const pick=async(kind,value,expected)=>{
+   await button(page,/^Filters/).click()
+   if(kind==='car')await dialog.locator('details').evaluate(d=>{d.open=true})
+   await dialog.locator(`.${kind}-specs [name="spec-Condition"]`).selectOption(value)
+   await button(dialog,'Apply filters').click()
+   await app.until(value+' vehicles',10,async()=>String(await listed())===String(expected))
+  }
+  await page.locator('[data-type="car"]').click()
+  await pick('car','new',['901','902','903','904'])
+  await see(page.locator('#results tr[data-id="901"]'),/New/)
+  await pick('car','ex-demo',['911','912','913','914'])
+  await see(page.locator('#results tr[data-id="911"]'),/Ex-demo/)
+  await pick('car','used',['921','922','923','924','931'])
+  await page.reload()
+  await app.until('the filter survives',10,async()=>String(await listed())==='921,922,923,924,931')
+  await page.locator('[data-type="motorcycle"]').click()
+  await pick('bike','new',['941'])
+  // A recent motorcycle that is not marked could be either.
+  await pick('bike','used',['943'])
+  const text=async id=>{
+   const dialog=(await openPage(t,app,'/?vehicle='+id)).getByRole('dialog')
+   await see(dialog,/similar vehicles? \(/)
+   return (await dialog.innerText()).replace(/\s+/g,' ')
+  }
+  const fresh=await text(901),used=await text(921)
+  assert.match(fresh,/From 3 similar vehicles \(ND, manual, new, 2025\)/)
+  assert.match(fresh,/Condition New/)
+  assert.match(used,/From 4 similar vehicles \(ND, manual, 2025\)/)
+  assert.match(used,/Condition Used/)
  })
 
  test('L-25 the page stays still behind an open dialog',async t=>{

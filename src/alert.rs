@@ -1,3 +1,4 @@
+use crate::valuation::{Rating, Worth};
 use serde_json::{Value, json};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -9,8 +10,9 @@ pub struct Alert {
     pub kilometres: Option<i64>,
     pub transmission: Option<String>,
     pub price: i64,
-    pub median: f64,
-    pub comparisons: usize,
+    pub worth: Option<Worth>,
+    // Whether the watch asked for deals, instead of every match.
+    pub deal: bool,
     pub simulated: bool,
     // Why this message comes now. Filled in just before sending.
     #[serde(skip)]
@@ -40,8 +42,13 @@ impl Alert {
             title: "2014 BMW i8".into(),
             photo: None,
             price: 79000,
-            median: 88250.,
-            comparisons: 2,
+            worth: Some(Worth {
+                estimate: 88250,
+                low: 80000,
+                high: 97400,
+                similar: 12,
+            }),
+            deal: true,
             location: Some("Christchurch City, Canterbury".into()),
             kilometres: Some(37465),
             transmission: Some("Automatic".into()),
@@ -52,13 +59,33 @@ impl Alert {
         }
     }
     pub fn discount(&self) -> f64 {
-        100. * (1. - self.price as f64 / self.median)
+        self.worth.as_ref().map_or(0., |w| w.discount(self.price))
+    }
+    pub fn rating(&self) -> Option<Rating> {
+        self.worth.as_ref().map(|w| w.rate(self.price))
+    }
+    /// What a deal is worth, or nothing for a plain match.
+    pub fn bargain(&self) -> Option<&Worth> {
+        self.worth.as_ref().filter(|_| self.deal)
     }
     pub fn saving(&self) -> i64 {
-        (self.median - self.price as f64).round() as i64
+        self.bargain().map_or(0, |w| w.estimate - self.price)
     }
     pub fn is_deal(&self) -> bool {
-        self.comparisons > 0
+        self.bargain().is_some()
+    }
+    // What others ask, for any vehicle that has an estimate.
+    pub fn range(&self) -> Option<String> {
+        let w = self.worth.as_ref()?;
+        Some(format!(
+            "Similar vehicles ask {} to {}",
+            money(w.low),
+            money(w.high)
+        ))
+    }
+    pub fn caution(&self) -> Option<&'static str> {
+        (self.deal && self.rating() == Some(Rating::Check))
+            .then_some("Far below the usual price. Look for damage or a mistake in the advert.")
     }
     // The large photo, or the crop that the dashboard's list uses.
     pub fn image(&self, large: bool) -> Option<String> {
@@ -93,27 +120,43 @@ impl Alert {
                 .unwrap()
                 .push_str(&format!(" (down {})", money(n)));
         }
-        if self.is_deal() {
+        if let Some(w) = self.bargain() {
             lines.push(format!(
-                "{} below ({:.1}%) the {} median of {} similar vehicles",
+                "{} below ({:.1}%) its {} estimate from {} similar vehicles",
                 money(self.saving()),
                 self.discount(),
-                money(self.median.round() as i64),
-                self.comparisons
+                money(w.estimate),
+                w.similar
             ));
         }
+        lines.extend(self.range());
+        lines.extend(self.caution().map(str::to_owned));
         lines.push(self.specs());
         lines.extend(self.link().map(str::to_owned));
         lines.retain(|line| !line.is_empty());
         lines.join("\n")
     }
     pub fn webhook(&self, subject: &str) -> Value {
-        if !self.is_deal() {
-            return json!({"event":"match","title":subject,"message":self.plain(),"vehicle":{"title":self.title,"price_nzd":self.price,"url":self.link(),"image":self.image(true),"kilometres":self.kilometres,"transmission":self.transmission,"location":self.location}});
+        let event = match (self.simulated, self.is_deal()) {
+            (true, _) => "test",
+            (_, true) => "deal",
+            _ => "match",
+        };
+        let mut out = json!({"event":event,"title":subject,"message":self.plain(),
+            "vehicle":{"title":self.title,"price_nzd":self.price,"url":self.link(),"image":self.image(true),"kilometres":self.kilometres,"transmission":self.transmission,"location":self.location}});
+        if let Some(w) = &self.worth {
+            out["estimate_nzd"] = json!(w.estimate);
+            out["low_nzd"] = json!(w.low);
+            out["high_nzd"] = json!(w.high);
+            out["rating"] = json!(self.rating());
         }
-        json!({"event":if self.simulated{"test"}else{"deal"},"title":subject,"message":self.plain(),
- "vehicle":{"title":self.title,"price_nzd":self.price,"url":self.link(),"image":self.image(true),"kilometres":self.kilometres,"transmission":self.transmission,"location":self.location},
- "median_nzd":self.median,"comparisons":self.comparisons,"discount_percent":(self.discount()*10.).round()/10.})
+        if let Some(w) = self.bargain() {
+            // Receivers built before the estimates read these names.
+            out["median_nzd"] = json!(w.estimate);
+            out["comparisons"] = json!(w.similar);
+            out["discount_percent"] = json!((self.discount() * 10.).round() / 10.);
+        }
+        out
     }
 }
 
@@ -198,7 +241,7 @@ pub fn payload(alerts: &[&Alert]) -> Value {
 fn a_message_says_what_and_why() {
     let deal = Alert::sample();
     let listing = Alert {
-        comparisons: 0,
+        deal: false,
         simulated: false,
         dropped: None,
         watches: ["BMW i8", "Coupes", "Hybrids", "Any"]
@@ -227,12 +270,20 @@ fn a_message_says_what_and_why() {
             "Test. This vehicle is made up.",
             "2014 BMW i8",
             "$79,000 (down $4,000)",
-            "$9,250 below (10.5%) the $88,250 median of 2 similar vehicles",
+            "$9,250 below (10.5%) its $88,250 estimate from 12 similar vehicles",
+            "Similar vehicles ask $80,000 to $97,400",
             "37,465 km · Automatic · Christchurch City, Canterbury",
             "https://www.trademe.co.nz/a/motors/cars/bmw/i8/search"
         ]
     );
-    assert!(!listing.plain().contains("median"));
+    // A plain match still says what its kind costs.
+    assert!(!listing.plain().contains("below"));
+    assert!(listing.plain().contains("Similar vehicles ask $80,000"));
+    let cheap = Alert {
+        price: 9_000,
+        ..deal.clone()
+    };
+    assert!(cheap.plain().contains("Look for damage"));
     let events: Vec<_> = [payload(&[&deal]), payload(&[&listing]), payload(&both)]
         .iter()
         .map(|p| p["event"].clone())

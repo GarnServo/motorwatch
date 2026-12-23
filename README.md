@@ -2,7 +2,7 @@
 
 [![Motorwatch CI](https://github.com/GarnServo/motorwatch/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/GarnServo/motorwatch/actions/workflows/checks.yml) · [Docker Hub](https://hub.docker.com/r/imgarnservo/motorwatch) · [Contributing](CONTRIBUTING.md)
 
-Motorwatch tracks vehicles on Trade Me Motors and sends a digest when asking prices fall below the median for similar vehicles. It runs on your computer with a Rust server, SQLite, and a browser interface.
+Motorwatch tracks vehicles on Trade Me Motors and sends a digest when a vehicle asks clearly less than similar ones. It runs on your computer with a Rust server, SQLite, and a browser interface.
 
 [Quick start](#quick-start) · [First watch](#create-your-first-watch) · [Deals](#get-told-about-deals) · [Local data](#local-data-and-backups) · [Development](#development)
 
@@ -119,7 +119,7 @@ Example arguments for `preview_watch` or `watch_vehicle` use inclusive NZD and k
 
 Intervals are in minutes. Daily watches default to 18:00 Auckland time. `run_now` starts the initial scrape after saving. If the worker is busy, the response includes `run_error` and the watch stays saved. Use `run_search` to retry the scrape. Omit `channel` to collect vehicles without messages.
 
-Omit `min_discount` to receive all matching active, priced vehicles with a known year, make and model in the default three-day lookback. Set it to zero or more for below-median deals only. Unchanged listings do not repeat on every run. The page limit and Trade Me availability determine coverage.
+Omit `min_discount` to receive all matching active, priced vehicles with a known year, make and model in the default three-day lookback. Set it to zero or more for good deals only. Unchanged listings do not repeat on every run. The page limit and Trade Me availability determine coverage.
 
 Turning MCP off blocks future requests and drops its active-model index. Existing schedules keep running. The index costs storage and some write work while enabled. Motorwatch adds no AI model, server process, background worker or polling loop.
 
@@ -133,13 +133,13 @@ A watch holds everything about one kind of vehicle: what to look for, how often 
 4. Choose when to be told, how often to check and which channels to use. Select **Create watch**. Motorwatch checks new names with Trade Me, saves the watch and starts its first check.
 5. Open **Vehicles** to see the results. The name of a watch and its vehicle count open only what that watch found. They appear while the check is running, and their details fill in afterwards. **Activity** shows the new vehicles of each day, what each watch found and how long the check took. Checks that found nothing new are folded together.
 
-Each eligible vehicle shows its asking price, the median of similar vehicles, the gap and how many there are. Use **Filters** to narrow the list. Active filters appear above the results and can be removed one by one. The page address holds the filters, the sort order and the open vehicle, so you can bookmark a view, share it between tabs or use the Back button.
+Each vehicle shows its asking price, a rating, the gap to its estimate and what similar vehicles usually ask. Use **Filters** to narrow the list. Active filters appear above the results and can be removed one by one. The page address holds the filters, the sort order and the open vehicle, so you can bookmark a view, share it between tabs or use the Back button.
 
 A vehicle whose seller has lowered the price shows how far it has come down since the price last went up. Motorwatch records price changes from the first check after this feature was installed, except on auctions, where the price is the current bid.
 
 Open the title for photos, the description from the seller, specifications, and price and listing history. Use the arrows at the top, or the left and right arrow keys, to go to the next vehicle in the list. In the photo area, swipe or use the same keys to browse photos. Select a photo to expand it. Click, double-tap, pinch or scroll to zoom, then drag to pan. Zoom ranges from 25% to 600% and snaps briefly at 100% to fit the image. Press `0` to reset zoom or `F` for browser fullscreen where supported. Swipe down at the fitted size or click outside the photo to return to the listing.
 
-Select **Matches a watch** on a vehicle to see why it matched next to the active market comparison. If the inventory changed between reads, select **Reload data** to check again.
+Select **Matches a watch** on a vehicle to see why it matched next to its estimate. If the inventory changed between reads, select **Reload data** to check again.
 
 Hover over the price line on a market card to preview a listing. On a touchscreen, tap the line or slide along it. Use the arrows to browse listings that share a price. Select **View listing** to open the full details. With a keyboard, focus the line and use the arrow keys, Enter, and Escape. Select the model name to show only that model.
 
@@ -151,7 +151,11 @@ Both vehicle types support year, engine size, odometer, region, district and spe
 
 Price limits decide which vehicles you hear about. Motorwatch still collects dearer and cheaper ones, so deals are compared with the whole market.
 
-Choose a make to see model suggestions from the corresponding vehicle type in your inventory. You can also type your own values. For cars, **More filters** has condition, availability, keywords, 4WD, safety rating and background checks, which Trade Me applies. **Vehicle details**, such as transmission, body style and fuel, are matched exactly after Motorwatch reads each vehicle's page. Select **Brand new** to enable availability.
+Choose a make to see model suggestions from the corresponding vehicle type in your inventory. You can also type your own values. For cars, **Condition** searches Trade Me for brand new, used, ex-demo, certified pre-owned or classic vehicles, and alerts follow the same choice. **More filters** has availability, keywords, 4WD, safety rating and background checks, which Trade Me applies. **Vehicle details**, such as transmission, body style and fuel, are matched exactly after Motorwatch reads each vehicle's page. Select **Brand new** to enable availability.
+
+### New, ex-demo and used
+
+Every vehicle shows whether Trade Me lists it as New, Ex-demo or Used. Select **Filters**, then **Vehicle details** to show only one kind. Certified pre-owned and classic cars count as Used. Motorcycle sellers often leave this out, so a recent motorcycle without it matches none of the three. Vehicles found before this was added get theirs at the next check that sees them.
 
 ### Watch for motorcycles
 
@@ -172,7 +176,7 @@ In **Vehicles**, switch between **All vehicles**, **Cars** and **Motorcycles**. 
 ## Get told about deals
 
 1. Open **Settings** and set up email, Discord or a webhook. **Send test** sends a simulated deal to the saved destination. You can also do this from inside a watch.
-2. In the watch, choose **When one is a good deal** or **For every new listing**, and turn on the channels to use. **How deals are judged** sets the minimum discount and how similar the compared vehicles must be.
+2. In the watch, choose **When one is a good deal** or **For every new listing**, and turn on the channels to use. **How deals are judged** sets the minimum discount and how many similar vehicles an estimate needs.
 3. Open **Vehicles → Deals** to see every current match. When there are none, it shows the vehicles that came closest and why each one was left out. Select **Send now** to deliver waiting matches without waiting for the next check.
 
 Turn on **Desktop notifications** in **Settings** to be told by the browser while Motorwatch is open in a tab. This setting belongs to that browser and needs no channel.
@@ -181,7 +185,7 @@ Turn on **Desktop notifications** in **Settings** to be told by the browser whil
 
 A watch checks Trade Me and then sends its matches. Docker uses Auckland time, and intervals start at midnight. Keep Motorwatch running for scheduled checks. **Only when I ask** turns off automatic checks. **Pause** stops checks and messages until you resume.
 
-A watch can limit prices in one of two places. **Only tell me up to** narrows what you are told about, and dearer vehicles still count in the comparison. **Maximum price** narrows the search itself. Dearer vehicles are then never collected, so deals are judged only against vehicles in that range. Use the first to compare against the full market.
+A watch can limit prices in one of two places. **Only tell me up to** narrows what you are told about. **Maximum price** narrows the search itself, so dearer vehicles are never collected. Estimates cover the whole market either way. For a limited car search, Motorwatch also reads the prices of the whole model once a day.
 
 ### Delete a watch
 
@@ -203,11 +207,23 @@ Each channel receives a listing once at a given price, even when several watches
 
 ## How price comparisons work
 
-**Vehicles** compares each vehicle with the other active, priced vehicles of the same make and model, up to two years older or newer. Known auctions are excluded and at least two others are needed. Specification filters change the comparison group. Price and location filters narrow the rows you see. The price cards above the list show the median of the whole model.
+Every vehicle gets an estimate of what one like it usually asks, and a range that holds about four in five similar vehicles. The estimate comes from the other vehicles of its generation. It allows for age, distance, gearbox, engine, body, origin, seller, condition and trim. New, ex-demo and used vehicles are compared among themselves when there are enough of each. The vehicle's own price never counts. Vehicles, Deals, messages and assistant tools all use the same estimate.
 
-**Deals** use the rules of each watch. The watch compares other active listings of the same make, model, and sale type within the selected year and mileage limits. At least two comparisons must qualify. A vehicle missing a required specification cannot match that filter.
+| Rating | Meaning |
+| --- | --- |
+| Great price | Below the range |
+| Good price | Among the cheapest quarter |
+| Fair price | The middle half |
+| Above usual, High price | Among the dearest quarter, above the range |
+| Unusually cheap | So cheap that damage or a mistake is likely |
 
-For example, a $10,000 listing alongside $12,000 and $16,000 listings of a similar year is compared with a median of $14,000. The price card of that model shows $12,000, because it includes all three. When several watches match, the deal names the one supplying the displayed comparison. A channel can receive a different comparison if its first eligible watch differs. Sending rechecks eligibility and previous deliveries.
+**Deals** are recent vehicles rated Good, Great or Unusually cheap that also pass the limits of the watch. Open a vehicle to see what moves its estimate and which vehicles are closest. A vehicle has no estimate when too few are similar, or when the advert describes a kit car, a wreck or one for parts. Auctions show the usual range but no rating, because their price is a bid.
+
+A search with limits sees only part of its market. Once a day Motorwatch reads up to eight result pages of the same models without those limits. It does this for at most three models per check. These vehicles only inform estimates. They never appear in your list or in messages.
+
+Webhook deals contain `estimate_nzd`, `low_nzd`, `high_nzd` and `rating`. The older `median_nzd` now holds the estimate.
+
+Asking prices are not sale prices, and a photo can show what an advert leaves out. [The design](docs/comparison-engine.md) explains the method and how accurate it is.
 
 Motorwatch can reuse vehicle details for seven days when price, mileage and cover photo stay unchanged. Details include the description that the seller wrote. Vehicles collected before descriptions were supported get theirs at the next check that finds them. A changed cover triggers a refresh. If a detail page supplies specifications without photos, Motorwatch retries on the next scrape after 24 hours and keeps any known gallery for the same cover.
 
@@ -242,7 +258,7 @@ If a search fails, Motorwatch keeps the other results and marks the run **Incomp
 | --- | --- |
 | The page fails to load | Run `docker compose ps` and `docker compose logs motorwatch`. Check whether another service uses port 5000. |
 | SQLite reports a read-only database | Check that the container user (UID 1000) can write to both the database and its parent directory. SQLite creates files beside the database. |
-| A cheap vehicle is not a deal | In the watch, check the days since listing, required specifications, minimum comparisons, and enabled channels. |
+| A cheap vehicle is not a deal | In the watch, check the days since listing, required specifications, the number of similar vehicles, and enabled channels. Open the vehicle to see its estimate and the closest vehicles. |
 | A missing listing stays active | Check **Activity** for incomplete searches. Increase **Search depth** in **Settings** if the results exceed it. |
 
 ## Development

@@ -29,6 +29,7 @@ pub(super) fn init(c: &mut Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS search_memberships(
         search_id INTEGER NOT NULL, listing_id TEXT NOT NULL,
         PRIMARY KEY(search_id,listing_id)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS market_surveys(url TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS closure_checks(
         listing_id TEXT PRIMARY KEY, checked_at INTEGER NOT NULL) WITHOUT ROWID;",
     )?;

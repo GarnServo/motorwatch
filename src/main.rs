@@ -19,6 +19,7 @@ mod prices;
 mod schedule;
 mod scrape;
 mod settings;
+mod valuation;
 mod vehicle;
 mod watch;
 
@@ -126,8 +127,6 @@ struct Filter {
     max_kms: Option<i64>,
     region_id: Option<i64>,
     classifieds: Option<bool>,
-    year_window: Option<u32>,
-    km_window: Option<u32>,
     days_back: Option<u32>,
     min_discount: Option<f64>,
     all_matches: bool,
@@ -223,6 +222,7 @@ fn init(c: &Connection) -> Result<()> {
         ("listings", "description", "TEXT"),
         ("listings", "details_at", "INTEGER"),
         ("listings", "relisted_as", "TEXT"),
+        ("listings", "facts", "TEXT"),
     ] {
         if c.query_row(
             "SELECT count(*) FROM pragma_table_info(?) WHERE name=?",
@@ -261,6 +261,7 @@ fn init(c: &Connection) -> Result<()> {
     c.execute_batch("CREATE INDEX IF NOT EXISTS active_search_scope ON listings(make COLLATE NOCASE,model COLLATE NOCASE,vehicle_type) WHERE expired_at IS NULL")?;
     prices::init(c)?;
     deals::materialized::init(c)?;
+    valuation::init(c)?;
     browse::init_changes(c)?;
     for action in ["INSERT", "UPDATE", "DELETE"] {
         c.execute_batch(&format!(
@@ -327,7 +328,11 @@ fn run(job: JobKind, ids: &[String]) -> Result<String> {
             browse::EPOCH.fetch_add(1, Ordering::Release);
             result
         }
-        JobKind::Mailer => deals::notify(&db()?, ids),
+        JobKind::Mailer => {
+            let c = db()?;
+            valuation::update(&c);
+            deals::notify(&c, ids)
+        }
         JobKind::Test(channel) => notify::test(channel.label()),
     }
 }
@@ -769,6 +774,7 @@ fn main() -> Result<()> {
     INVENTORY.store(inventory(&c)?, Ordering::Release);
     drop(c);
     thread::spawn(schedule::worker);
+    thread::spawn(valuation::worker);
     let queue = || {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Queued>(16);
         thread::spawn(move || {

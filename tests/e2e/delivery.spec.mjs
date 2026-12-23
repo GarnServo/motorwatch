@@ -21,9 +21,15 @@ suite('alerts',{concurrency:2},()=>{
   const {app,site}=await start(t,[deal('generic')],{channels:['generic']})
   assert.match(await app.run('mailer'),/^1 digests sent · 1 vehicles/)
   assert.equal(app.inbox.length,1)
-  const {event,vehicle,median_nzd,comparisons,discount_percent}=app.inbox[0].message
-  assert.deepEqual({event,price:vehicle.price_nzd,url:vehicle.url,median_nzd,comparisons,discount_percent},{event:'deal',price:15000,
-   url:'https://www.trademe.co.nz/a/motors/cars/mazda/mx-5/listing/104',median_nzd:21000,comparisons:3,discount_percent:28.6})
+  const {event,vehicle,estimate_nzd,low_nzd,high_nzd,rating,median_nzd,comparisons,discount_percent}=app.inbox[0].message
+  assert.deepEqual({event,price:vehicle.price_nzd,url:vehicle.url,comparisons},{event:'deal',price:15000,
+   url:'https://www.trademe.co.nz/a/motors/cars/mazda/mx-5/listing/104',comparisons:3})
+  assert.ok(estimate_nzd>19500&&estimate_nzd<21500,`estimate ${estimate_nzd}`)
+  assert.ok(low_nzd<estimate_nzd&&high_nzd>estimate_nzd)
+  assert.match(rating,/^(great|good)$/)
+  // Receivers written before the estimates keep working.
+  assert.equal(median_nzd,estimate_nzd)
+  assert.equal(discount_percent,Math.round(1000*(1-15000/estimate_nzd))/10)
   assert.match(await app.run('mailer'),/^0 digests sent/)
   assert.equal(app.inbox.length,1)
   site.cars=site.cars.map(c=>c.id==='104'?{...c,price:14000}:c)
@@ -40,20 +46,31 @@ suite('alerts',{concurrency:2},()=>{
   assert.deepEqual(message.deals.map(d=>d.vehicle.price_nzd).sort(),[15000,20000,21000,22000])
  })
 
- test('A-03 A-11 year, odometer and specification limits choose the comparisons',async t=>{
-  const cars=market().map(c=>c.id==='103'?{...c,year:2014}:c.id==='102'?{...c,specs:{Transmission:'Automatic'}}:c)
-  const {app}=await start(t,[deal('generic')],{cars,channels:['generic']})
+ test('A-03 A-11 the least discount, the similar vehicles needed and the details choose the deals',async t=>{
+  const {app}=await start(t,[deal('generic')],{channels:['generic']})
   const [watch]=await app.watches()
   const deals=async(alert,attributes)=>{
    const [before]=await app.watches()
    await app.saveWatch(before,{...watch,filter:{...watch.filter,...(attributes&&{attributes})},alert:{...watch.alert,days_back:1,...alert}})
-   return (await app.get('deals')).items.map(d=>[d.listing_id,d.comparisons,d.median])
+   return (await app.get('deals')).items.map(d=>d.listing_id)
   }
-  assert.deepEqual(await deals({}),[['104',3,21000]])
-  assert.deepEqual(await deals({year_window:1}),[['104',2,20500]])
-  assert.deepEqual(await deals({km_window:2500}),[['104',2,21500]])
+  assert.deepEqual(await deals({}),['104'])
+  assert.deepEqual(await deals({min_discount:40}),[])
+  // A watch from before the estimates still carries its old limits.
+  assert.deepEqual(await deals({year_window:1,km_window:2500}),['104'])
+  assert.ok(!('year_window' in (await app.watches())[0].alert))
   assert.deepEqual(await deals({min_comps:4}),[])
-  assert.deepEqual(await deals({},{Transmission:'manual'}),[['104',2,21000]])
+  assert.deepEqual(await deals({},{Transmission:'manual'}),['104'])
+  assert.deepEqual(await deals({},{Transmission:'automatic'}),[])
+ })
+
+ test('A-12 a watch for one condition never tells of another',async t=>{
+  const cars=[...market(),...[0,1,2].map(i=>car(201+i,{price:50000+i*100,km:20,year:2025,condition:'new'}))]
+  const {app,site}=await start(t,[{name:'Everything',filter:mx5,alert:{mode:'off'}},
+   {name:'New',filter:{...mx5,options:{vehicle_condition:['brandnew']}},alert:{mode:'all',channels:['generic']}}],{channels:['generic'],cars})
+  assert.ok(site.searches().some(url=>new URL(url).searchParams.get('vehicle_condition')==='brandnew'))
+  assert.match(await app.run('mailer'),/^1 digests sent · 3 vehicles/)
+  assert.deepEqual(app.inbox[0].message.deals.map(d=>d.vehicle.price_nzd).sort(),[50000,50100,50200])
  })
 
  test('A-06 N-04 only the channel that refused a message gets it again',async t=>{
@@ -75,13 +92,13 @@ suite('alerts',{concurrency:2},()=>{
   assert.deepEqual(prices(app,'generic'),[21000])
  })
 
- test('A-11 a price limit applies to the alert and not to the median',async t=>{
+ test('A-11 a price limit applies to the alert and not to the estimate',async t=>{
   const watch=deal('generic')
   watch.alert.max_price=16000
   const {app}=await start(t,[watch],{channels:['generic']})
   await app.run('mailer')
   assert.equal(app.inbox.length,1)
-  assert.deepEqual([app.inbox[0].message.vehicle.price_nzd,app.inbox[0].message.median_nzd],[15000,21000])
+  assert.deepEqual([app.inbox[0].message.vehicle.price_nzd,app.inbox[0].message.comparisons],[15000,3])
  })
 
  test('N-02 Discord receives a linked card and cannot mention anyone',async t=>{
@@ -91,7 +108,7 @@ suite('alerts',{concurrency:2},()=>{
   assert.deepEqual([query,message.flags],['with_components=true',1<<15])
   assert.match(text,/\[.+\]\(https:\/\/www\.trademe\.co\.nz\/a\/motors\/cars\/mazda\/mx-5\/listing\/104\)/)
   assert.match(text,/\*\*\$15,000\*\*/)
-  assert.match(text,/\$6,000 below\*\* · median \$21,000 of 3 similar/)
+  assert.match(text,/\$[\d,]+ below\*\* · estimate \$[\d,]+ from 3 similar\n-# Similar vehicles ask \$[\d,]+ to \$[\d,]+/)
   assert.match(text,/Found by MX-5/)
   assert.deepEqual(message.allowed_mentions,{parse:[]})
  })

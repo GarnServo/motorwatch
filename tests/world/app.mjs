@@ -106,8 +106,11 @@ export async function startApp(t,{site,live,channels=[],files={}}={}){
  }
  t.after(async()=>{
   try{for(const end of app.beforeStop)await end()}
-  finally{await stop()}
-  for(const server of [receiver,proxy]){server.close();server.closeAllConnections()}
+  finally{
+   await stop()
+   // An open server would keep the whole run waiting.
+   for(const server of [receiver,proxy]){server.close();server.closeAllConnections()}
+  }
   if(!t.passed)console.log(`--- ${t.name}\nServer log:\n${log}Trade Me requests:\n${site?.requests.join('\n')??'none'}\nMessages received: ${JSON.stringify(inbox)}`)
  })
  const get=route=>fetch(app.base+'/api/'+route).then(r=>r.json())

@@ -88,9 +88,6 @@ function ago(value){
 
 const empty=t=>'<div class="empty">'+t+'</div>'
 
-function inMarket(c){
- return c.inScope
-}
 
 const modelKey=c=>c.marketKey??=([c.make,c.model].map(s=>(s||'').toUpperCase()).join(' ').trim()||'Unknown model')
 // Market names are stored in capitals. Codes such as BMW, GT-R and MX-5 stay so.
@@ -127,16 +124,20 @@ export function preloadDelay(){
  return network?.effectiveType==='3g'?350:120
 }
 
-function difference(c){return c.delta}
+export const ratings={check:'Unusually cheap',great:'Great price',good:'Good price',fair:'Fair price',above:'Above usual',high:'High price'}
+export const isDeal=c=>['check','great','good'].includes(c.rating)
+export const usual=c=>Number.isFinite(c.estimate)?`Usual ${money(c.low)}–${money(c.high)}`:''
+export function gap(c){
+ const delta=c.price-c.estimate
+ return delta?money(Math.abs(delta))+(delta<0?' below':' above'):'at its estimate'
+}
 function comparison(c){
- const delta=difference(c)
- if(c.expired_at)return '<small>'+ (c.relisted_as?'Likely relisted':'Expired')+'</small>'
- if(!inMarket(c))return '<small>Outside current market</small>'
- if(c.listed_as==='auctions')return '<small>Auction</small>'
- if(!c.price)return '<small>Unpriced</small>'
- if(!Number.isFinite(delta)||!Number.isFinite(c.median))return '<small>Too few similar to compare</small>'
- const gap=delta===0?'At median':money(Math.abs(delta))+(delta<0?' below':' above')
- return `<small class="${delta<0?'saving':''}">${gap}</small><small>Median ${money(c.median)} of ${num(c.similar)} similar</small>`
+ const range=usual(c)?`<small>${usual(c)}</small>`:''
+ if(c.expired_at)return '<small>'+(c.relisted_as?'Likely relisted':'Expired')+'</small>'+range
+ if(c.listed_as==='auctions')return '<small>Auction</small>'+range
+ if(!c.price)return '<small>Unpriced</small>'+range
+ if(!range)return '<small>Too few similar to compare</small>'
+ return `<small class="${isDeal(c)?'saving':''}">${ratings[c.rating]} · ${gap(c)}</small>${range}`
 }
 
 const drop=c=>c.dropped&&!c.expired_at&&c.listed_as!=='auctions'?`<span class="dropped">Down ${money(c.dropped)}</span>`:''

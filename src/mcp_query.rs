@@ -66,6 +66,7 @@ pub fn read(c: &Connection, args: &V, summary: bool) -> Result<V> {
         ("location", "location"),
         ("url", "url"),
         ("transmission", "specs"),
+        ("condition", "specs"),
         ("expired_at", "expired_at"),
         ("scraped", "date_scraped"),
     ]
@@ -160,6 +161,7 @@ pub fn read(c: &Connection, args: &V, summary: bool) -> Result<V> {
             let value = match *key {
                 "year" | "price" | "kilometres" => json!(r.get::<_, Option<i64>>(index)?),
                 "transmission" => specs["Transmission"].clone(),
+                "condition" => specs["Condition"].clone(),
                 _ => json!(text(index)?),
             };
             item.insert((*key).to_owned(), value);

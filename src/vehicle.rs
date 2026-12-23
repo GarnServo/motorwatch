@@ -128,6 +128,7 @@ pub fn init(c: &Connection) -> Result<()> {
         DROP TRIGGER IF EXISTS alert_UPDATE_OLD;
         DROP TRIGGER IF EXISTS alert_replace;",
     )?;
+    valuation::detach(&tx)?;
     if tx.table_exists(None, "alert_results")? {
         tx.execute_batch("DELETE FROM alert_results;")?;
     }

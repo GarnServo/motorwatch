@@ -21,11 +21,15 @@ pub struct Alert {
     min_price: Option<i64>,
     max_price: Option<i64>,
     days_back: Option<u32>,
-    year_window: Option<u32>,
-    km_window: Option<u32>,
     min_discount: Option<f64>,
     min_comps: Option<usize>,
     pub channels: Vec<String>,
+    // Read from older files and dropped at the next save. The comparison
+    // engine now finds the similar vehicles.
+    #[serde(skip_serializing)]
+    year_window: serde::de::IgnoredAny,
+    #[serde(skip_serializing)]
+    km_window: serde::de::IgnoredAny,
 }
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
@@ -80,7 +84,7 @@ impl Rule {
 
 impl Watch {
     // A price limit on the alert is not part of the search, so dearer vehicles
-    // still count towards medians. A limit on the search keeps them out.
+    // still count towards estimates. A limit on the search keeps them out.
     pub fn search(&self) -> Filter {
         Filter {
             id: self.id.clone(),
@@ -95,8 +99,6 @@ impl Watch {
                 min_price: a.min_price.or(self.filter.min_price),
                 max_price: a.max_price.or(self.filter.max_price),
                 days_back: a.days_back,
-                year_window: a.year_window,
-                km_window: a.km_window,
                 min_discount: a.min_discount,
                 min_comps: a.min_comps,
                 all_matches: a.mode == Mode::All,
@@ -350,7 +352,9 @@ pub fn remove_with_vehicles(previous: &V) -> Result<()> {
     }
     drop(unlink);
     save(previous, None)?;
-    scrape::publish(tx)
+    scrape::publish(tx)?;
+    valuation::update(&c);
+    Ok(())
 }
 
 // Forget what deleted watches found. The first start with this record also
@@ -728,8 +732,6 @@ fn converted(searches: &V, alerts: &V, schedule: &V) -> Result<V> {
                 Mode::Deals
             };
             alert.days_back = r.days_back;
-            alert.year_window = r.year_window;
-            alert.km_window = r.km_window;
             alert.min_discount = r.min_discount;
             alert.min_comps = r.min_comps.map(|n| n.max(2));
             // Never start sending something that was only sent by hand.
@@ -752,8 +754,7 @@ fn converted(searches: &V, alerts: &V, schedule: &V) -> Result<V> {
         };
         let mut filter = source.clone();
         (filter.min_price, filter.max_price) = (None, None);
-        (filter.days_back, filter.year_window, filter.km_window) = (None, None, None);
-        (filter.min_discount, filter.min_comps) = (None, None);
+        (filter.days_back, filter.min_discount, filter.min_comps) = (None, None, None);
         filter.all_matches = false;
         let watch = Watch {
             // The rule's name is what its sent history is filed under.
@@ -807,7 +808,7 @@ fn converts_searches_rules_and_schedules() -> Result<()> {
         w[0],
         json!({"id":"BMW i8","name":"BMW i8","interval":1440,"hour":18,"minute":5,
         "filter":{"make":"bmw","model":"i8","max_kms":140000,"year_min":2014,"vehicle_type":"car"},
-        "alert":{"mode":"deals","max_price":90000,"km_window":50000,"min_comps":2,"channels":["email"]}})
+        "alert":{"mode":"deals","max_price":90000,"min_comps":2,"channels":["email"]}})
     );
     // Different names for one vehicle. The id keeps the sent history.
     assert_eq!(w[1]["id"], "Mazda MX-5");
@@ -837,13 +838,15 @@ fn edits_one_watch_and_refuses_a_stale_copy() -> Result<()> {
     let mut book = empty();
     let watch = |v| serde_json::from_value::<Watch>(v).unwrap();
     let new = json!({"name":" i8 ","interval":1440,"filter":{"make":"bmw","model":"i8","classifieds":false},
-        "alert":{"mode":"deals","max_price":9,"min_discount":10}});
+        "alert":{"mode":"deals","max_price":9,"min_discount":10,"year_window":2,"km_window":5000}});
     let id = edit(&mut book, &V::Null, Some(watch(new.clone())))?.unwrap();
     assert!(edit(&mut book.clone(), &V::Null, Some(watch(new.clone()))).is_err());
     let before = book["watches"][0].clone();
     assert_eq!(before["name"], "i8");
     assert_eq!(before["filter"]["classifieds"], false);
     assert_eq!(before["alert"]["min_discount"], json!(10));
+    // An older file still opens, without the limits the engine replaced.
+    assert!(before["alert"].get("year_window").is_none());
     let mut renamed = before.clone();
     renamed["name"] = json!("Coupe");
     edit(&mut book, &before, Some(watch(renamed.clone())))?;

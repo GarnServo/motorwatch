@@ -12,126 +12,14 @@ struct Deal {
 fn matches(c: &Connection, f: &Filter, searches: &[Filter]) -> Result<Vec<Deal>> {
     evaluate(c, f, searches, &mut Default::default())
 }
-struct Comparable {
-    id: String,
-    year: i64,
-    km: Option<i64>,
-    price: f64,
-}
-// Candidates arrive ordered by market, year and odometer. Within a cohort
-// each price enters and leaves the mileage window at most once. The tree
-// stores counts by sorted price rank, including duplicate prices.
-#[derive(Default)]
-struct PriceWindow {
-    prices: Vec<f64>,
-    mileage: Vec<(i64, usize)>,
-    tree: Vec<usize>,
-    lo: usize,
-    hi: usize,
-}
-impl PriceWindow {
-    fn reset(
-        &mut self,
-        market: &[Comparable],
-        year: i64,
-        rule: &Filter,
-        allowed: impl Fn(&str) -> bool,
-    ) {
-        self.prices.clear();
-        self.mileage.clear();
-        self.lo = 0;
-        self.hi = 0;
-        for other in market {
-            if year.abs_diff(other.year) > u64::from(rule.year_window.unwrap_or(2))
-                || !allowed(&other.id)
-            {
-                continue;
-            }
-            if rule.km_window.is_some() {
-                let Some(km) = other.km else { continue };
-                self.mileage.push((km, self.prices.len()));
-            }
-            self.prices.push(other.price);
-        }
-        self.tree.clear();
-        if rule.km_window.is_some() {
-            self.mileage.sort_unstable();
-            self.tree
-                .resize(self.prices.len().next_power_of_two() * 2, 0);
-        }
-    }
-    fn update(&mut self, pos: usize, active: bool) {
-        let mut i = self.tree.len() / 2 + self.mileage[pos].1;
-        self.tree[i] = active as usize;
-        while i > 1 {
-            i /= 2;
-            self.tree[i] = self.tree[2 * i] + self.tree[2 * i + 1];
-        }
-    }
-    fn at(&self, mut rank: usize) -> f64 {
-        if self.tree.is_empty() {
-            return self.prices[rank];
-        }
-        let base = self.tree.len() / 2;
-        let mut i = 1;
-        while i < base {
-            i *= 2;
-            if rank >= self.tree[i] {
-                rank -= self.tree[i];
-                i += 1
-            }
-        }
-        self.prices[i - base]
-    }
-    fn median(
-        &mut self,
-        range: Option<(i64, u32)>,
-        price: f64,
-        included: bool,
-        min: usize,
-    ) -> Option<(usize, f64)> {
-        let count = if let Some((km, r)) = range {
-            let r = i64::from(r);
-            while self.hi < self.mileage.len() && self.mileage[self.hi].0 <= km.saturating_add(r) {
-                self.update(self.hi, true);
-                self.hi += 1
-            }
-            while self.lo < self.hi && self.mileage[self.lo].0 < km.saturating_sub(r) {
-                self.update(self.lo, false);
-                self.lo += 1
-            }
-            self.hi - self.lo
-        } else {
-            self.prices.len()
-        };
-        let n = count.saturating_sub(usize::from(included));
-        if n < min.max(2) {
-            return None;
-        }
-        // Removing any one occurrence of the candidate price gives the same median.
-        let at = |rank| {
-            let v = self.at(rank);
-            if included && v >= price {
-                self.at(rank + 1)
-            } else {
-                v
-            }
-        };
-        Some((n, (at(n / 2) + at((n - 1) / 2)) / 2.))
-    }
-}
-#[derive(Default)]
-struct Evaluation {
-    eligibility: filters::Eligibility,
-    markets: std::collections::HashMap<(String, String, String, bool), Vec<Comparable>>,
-}
 #[cfg(test)]
 fn evaluate(
     c: &Connection,
     f: &Filter,
     searches: &[Filter],
-    cache: &mut Evaluation,
+    cache: &mut filters::Eligibility,
 ) -> Result<Vec<Deal>> {
+    valuation::refresh(c)?;
     let mut deals = calculate(c, f, searches, cache, None, materialized::now())?;
     let mut check =
         c.prepare("SELECT NOT EXISTS(SELECT 1 FROM sent WHERE filter=? AND id=? AND price=?)")?;
@@ -150,11 +38,11 @@ fn calculate(
     c: &Connection,
     f: &Filter,
     searches: &[Filter],
-    cache: &mut Evaluation,
+    cache: &mut filters::Eligibility,
     market: Option<&(String, String)>,
     now: i64,
 ) -> Result<Vec<Deal>> {
-    let eligible = cache.eligibility.eligible(c, f, searches)?;
+    let eligible = cache.eligible(c, f, searches)?;
     let awaiting = materialized::awaiting(c)?;
     let allowed =
         |id: &str| !awaiting.contains(id) && eligible.as_ref().is_none_or(|ids| ids.contains(id));
@@ -171,10 +59,26 @@ fn calculate(
     } else {
         ""
     };
+    // A bid says little about the final price, so only a watch for auctions is
+    // told when one is low.
+    let bids = if f.all_matches || f.classifieds == Some(false) {
+        ""
+    } else {
+        "AND coalesce(listed_as,'classifieds')<>'auctions'"
+    };
+    let conditions = match f.conditions() {
+        names if names.is_empty() => String::new(),
+        // A vehicle last seen before conditions were read still counts.
+        names => format!(
+            "AND coalesce(CASE WHEN json_valid(specs) THEN json_extract(specs,'$.Condition') END IN ('{}'),1)",
+            names.join("','")
+        ),
+    };
     let vehicle = f.vehicle_type.as_str();
     let latest = f.year_max.unwrap_or(i64::MAX);
     let mut candidates = c.prepare(&format!(
-        "SELECT listing_id,title,price,year,kilometres,canonical_make,canonical_model,url,photo,location,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.Transmission') END,coalesce(listed_as,'classifieds'),relisted_as IS NULL,unixepoch(date_scraped) FROM listings l {scan}
+        "SELECT l.listing_id,title,price,kilometres,canonical_make,canonical_model,url,photo,location,CASE WHEN json_valid(specs) THEN json_extract(specs,'$.Transmission') END,unixepoch(date_scraped),{worth}
+ FROM listings l {scan} LEFT JOIN valuations v USING(listing_id)
  WHERE expired_at IS NULL AND price>0 AND year IS NOT NULL AND make<>'' AND model<>''
  AND vehicle_type='{vehicle}'
  AND year<={latest} AND unixepoch(date_scraped)>=?1
@@ -182,8 +86,8 @@ fn calculate(
  AND (?4 IS NULL OR price>=?4) AND (?5 IS NULL OR price<=?5)
  AND (?6 IS NULL OR kilometres<=?6) AND (?7 IS NULL OR region_id=?7)
  AND (?8 IS NULL OR listed_as=?8)
- {restrict}
- ORDER BY canonical_make COLLATE NOCASE,canonical_model COLLATE NOCASE,coalesce(listed_as,'classifieds'),year,kilometres",
+ {bids} {conditions} {restrict}",
+        worth = valuation::WORTH,
     ))?;
     let cutoff = now - materialized::window(f);
     let make = f
@@ -207,14 +111,11 @@ fn calculate(
         args.push(b);
     }
     let mut rows = candidates.query(args.as_slice())?;
-    let mut comps=c.prepare("SELECT listing_id,year,kilometres,price FROM listings WHERE canonical_make=?1 COLLATE NOCASE AND canonical_model=?2 COLLATE NOCASE AND year IS NOT NULL AND relisted_as IS NULL AND expired_at IS NULL AND price>0 AND coalesce(listed_as,'classifieds')=?3 AND vehicle_type=?4 ORDER BY price")?;
-    let mut previous = None;
-    let mut window = PriceWindow::default();
     let mut out = vec![];
     while let Some(r) = rows.next()? {
-        let model: String = r.get(6)?;
-        let make = r.get_ref(5)?.as_str()?;
-        if !models.iter().any(|m| f.matches_model(make, &model, m)) {
+        let model: String = r.get(5)?;
+        let make: String = r.get(4)?;
+        if !models.iter().any(|m| f.matches_model(&make, &model, m)) {
             continue;
         }
         let id: String = r.get(0)?;
@@ -222,77 +123,38 @@ fn calculate(
             continue;
         }
         let price: i64 = r.get(2)?;
-        let key = (
-            make.to_ascii_lowercase(),
-            model.to_ascii_lowercase(),
-            r.get::<_, String>(11)?,
-            f.motorcycle(),
-        );
-        let year: i64 = r.get(3)?;
-        let km: Option<i64> = r.get(4)?;
-        if !f.all_matches && f.km_window.is_some() && km.is_none() {
-            continue;
-        }
-        let cohort = (key, year);
-        if !f.all_matches && previous.as_ref() != Some(&cohort) {
-            let market = match cache.markets.entry(cohort.0.clone()) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    let (make, model, kind, _) = e.key();
-                    let group = comps
-                        .query_map(params![make, model, kind, vehicle], |row| {
-                            Ok(Comparable {
-                                id: row.get(0)?,
-                                year: row.get(1)?,
-                                km: row.get(2)?,
-                                price: row.get(3)?,
-                            })
-                        })?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    e.insert(group)
-                }
-            };
-            window.reset(market, year, f, allowed);
-            previous = Some(cohort.clone());
-        }
-        let (n, median) = if f.all_matches {
-            (0, price as f64)
-        } else {
-            let Some((n, median)) = window.median(
-                km.zip(f.km_window),
-                price as f64,
-                r.get(12)?,
-                f.min_comps.unwrap_or(2),
-            ) else {
-                continue;
-            };
-            let discount = 100. * (1. - price as f64 / median);
-            if discount <= 0. || discount + 1e-9 < f.min_discount.unwrap_or(0.) {
+        let worth = valuation::Worth::read(r, 11)?;
+        let deal = !f.all_matches;
+        if deal {
+            let Some(w) = &worth else { continue };
+            if !w.rate(price).deal()
+                || w.similar < f.min_comps.unwrap_or(2)
+                || w.discount(price) + 1e-9 < f.min_discount.unwrap_or(0.)
+            {
                 continue;
             }
-            (n, median)
-        };
+        }
         let title: String = r.get(1)?;
-        let url: String = r.get(7)?;
+        let url: String = r.get(6)?;
         let alert = alert::Alert {
             simulated: false,
-            transmission: r.get(10)?,
+            transmission: r.get(9)?,
             title,
             url,
-            photo: r.get(8)?,
-            location: r.get(9)?,
-            kilometres: r.get(4)?,
+            photo: r.get(7)?,
+            location: r.get(8)?,
+            kilometres: r.get(3)?,
             price,
-            median,
-            comparisons: n,
+            worth,
+            deal,
             watches: vec![],
             dropped: None,
         };
         out.push(Deal {
             id,
             alert,
-            market: (cohort.0.0.clone(), cohort.0.1.clone()),
-            scraped: r.get(13)?,
+            market: (make.to_ascii_lowercase(), model.to_ascii_lowercase()),
+            scraped: r.get(10)?,
         });
     }
 
@@ -305,8 +167,6 @@ pub struct Item {
     // Channels that have not reported this vehicle at this price.
     channels: Vec<&'static str>,
     sent: bool,
-    // Only later rules can introduce a different comparison for a new route.
-    overrides: Vec<(&'static str, (f64, usize))>,
 }
 
 #[derive(serde::Serialize)]
@@ -317,11 +177,11 @@ pub struct ReviewItem<'a> {
     sent: bool,
     listing_id: &'a str,
     price: i64,
-    discount: f64,
-    median: f64,
-    comparisons: usize,
-    #[serde(rename = "comparisonRule")]
-    comparison_rule: Option<&'a str>,
+    #[serde(flatten)]
+    worth: Option<&'a valuation::Worth>,
+    rating: Option<valuation::Rating>,
+    // Null when the watch reports every match.
+    discount: Option<f64>,
     message: String,
 }
 
@@ -331,13 +191,6 @@ impl Item {
     }
     pub fn channels(&self) -> &[&'static str] {
         &self.channels
-    }
-    fn comparison(&self, channel: &str) -> (f64, usize) {
-        self.overrides
-            .iter()
-            .find(|(k, _)| *k == channel)
-            .map(|(_, value)| *value)
-            .unwrap_or((self.deal.alert.median, self.deal.alert.comparisons))
     }
     pub fn rules(&self) -> &[String] {
         &self.rules
@@ -351,10 +204,9 @@ impl Item {
             sent: self.sent,
             listing_id: &d.id,
             price: d.alert.price,
-            discount: d.alert.discount(),
-            median: d.alert.median,
-            comparisons: d.alert.comparisons,
-            comparison_rule: self.rules.first().map(String::as_str),
+            worth: d.alert.worth.as_ref(),
+            rating: d.alert.rating(),
+            discount: d.alert.deal.then(|| d.alert.discount()),
             message: d.alert.plain(),
         }
     }
@@ -378,7 +230,7 @@ fn queue(
     let mut sent = c.prepare(
         "SELECT EXISTS(SELECT 1 FROM sent WHERE filter IN (?,?,?) AND id=? AND price=?)",
     )?;
-    let mut cache = Evaluation::default();
+    let mut cache = filters::Eligibility::default();
     for watch::Rule {
         filter: f,
         channels,
@@ -435,10 +287,10 @@ fn queue(
                 item.expires = item.expires.min(expires);
                 item.sent |= sent;
                 item.rules.push(f.name.clone());
+                // One watch may want every match and another only deals.
+                item.deal.alert.deal |= d.alert.deal;
                 for k in routes {
                     if !item.channels.contains(&k) {
-                        item.overrides
-                            .push((k, (d.alert.median, d.alert.comparisons)));
                         item.channels.push(k)
                     }
                 }
@@ -453,7 +305,6 @@ fn queue(
                 rules: vec![f.name.clone()],
                 channels: routes,
                 sent,
-                overrides: vec![],
             });
         }
     }
@@ -482,8 +333,7 @@ fn deliver(
     let mut errors = vec![];
     for k in notify::CHANNELS {
         let mut group: Vec<_> = items.iter().filter(|i| i.channels.contains(&k)).collect();
-        let discount = |i: &&Item| 1. - i.deal.alert.price as f64 / i.comparison(k).0;
-        group.sort_by(|a, b| discount(b).total_cmp(&discount(a)));
+        group.sort_by(|a, b| cheapest_first(a, b));
         let key = format!("digest/{k}");
         // Commit each accepted batch before attempting the next. Retries use
         // the same (channel, vehicle, price) history as single digests.
@@ -492,7 +342,6 @@ fn deliver(
                 .iter()
                 .map(|i| {
                     let mut alert = i.deal.alert.clone();
-                    (alert.median, alert.comparisons) = i.comparison(k);
                     alert.watches = i.rules.clone();
                     let history = prices::history(c, &i.deal.id, None)?;
                     alert.dropped = prices::dropped(&history, Some(alert.price));
@@ -542,69 +391,91 @@ fn no_routes_still_validates_rules() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+fn add(c: &Connection, id: &str, year: i64, price: i64) -> Result<()> {
+    c.execute(
+        "INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped)
+        VALUES(?1,'Car','BMW','i8',?2,?3,'link',?4)",
+        params![id, year, price, Local::now().naive_local().to_string()],
+    )?;
+    Ok(())
+}
+
 #[test]
-fn review_and_delivery_keep_their_rule_evidence() -> Result<()> {
+fn review_and_delivery_keep_their_evidence() -> Result<()> {
     let c = Connection::open_in_memory()?;
     init(&c)?;
-    for (id, year, price) in [
-        ("2", 2019, 50),
-        ("10", 2019, 50),
-        ("3", 2019, 100),
-        ("4", 2019, 120),
-        ("5", 2020, 200),
-        ("6", 2020, 220),
-    ] {
-        c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped) VALUES(?1,'Car','BMW','i8',?2,?3,'link',?4)",params![id,year,price,Local::now().naive_local().to_string()])?;
+    for (id, price) in [("2", 60_000), ("10", 60_000), ("99", 110_000)] {
+        add(&c, id, 2019, price)?;
     }
+    for i in 0..9 {
+        add(&c, &format!("3{i}"), 2018 + i % 3, 98_000 + 500 * i)?;
+    }
+    valuation::refresh(&c)?;
     let rules: Vec<Filter> = serde_json::from_value(json!([
-        {"name":"same year","year_window":0,"max_price":50},
-        {"name":"wide","year_window":2,"max_price":50}
+        {"name":"every","all_matches":true,"max_price":60000},
+        {"name":"deals","min_discount":30}
     ]))?;
-    let [narrow, wide] = [
-        routed(rules[0].clone(), &["email"]),
-        routed(rules[1].clone(), &["discord"]),
+    let [every, deals] = [
+        routed(rules[0].clone(), &["discord"]),
+        routed(rules[1].clone(), &["email"]),
     ];
     let cfg = json!({"email":{"enabled":true},"discord":{"enabled":true}});
-    let single = queue(&c, vec![narrow.clone()], &[], &cfg, false)?;
-    let both = queue(&c, vec![narrow.clone(), wide], &[], &cfg, false)?;
+    let single = queue(&c, vec![deals.clone()], &[], &cfg, false)?;
+    let both = queue(&c, vec![every.clone(), deals.clone()], &[], &cfg, false)?;
     // A watch reports only the vehicles its own search returned.
     let elsewhere = watch::Rule {
         found: Some(["10".to_owned()].into()),
-        ..narrow
+        ..deals
     };
     let own = queue(&c, vec![elsewhere], &[], &cfg, false)?;
     assert_eq!(own.iter().map(Item::id).collect::<Vec<_>>(), ["10"]);
     for items in [&single, &both] {
         assert_eq!(items.iter().map(Item::id).collect::<Vec<_>>(), ["10", "2"]);
         let review = serde_json::to_value(items[0].review())?;
-        assert_eq!(review["median"], 100.);
-        assert_eq!(review["comparisons"], 3);
-        assert_eq!(review["comparisonRule"], "same year");
+        let near = |key: &str, from: i64, to: i64| {
+            let value = review[key].as_i64().unwrap();
+            assert!((from..=to).contains(&value), "{key} {value}");
+        };
+        near("estimate", 93_000, 103_000);
+        near("low", 60_000, 95_000);
+        near("high", 101_000, 140_000);
+        assert_eq!(review["similar"], 11);
+        assert!(review["discount"].as_f64().unwrap() > 30.);
+        assert_eq!(review["rating"], "great");
     }
+    // Without a deals watch the estimate stays, but there is nothing to save.
+    let plain = queue(&c, vec![every], &[], &cfg, false)?;
+    let review = serde_json::to_value(plain[0].review())?;
+    assert!(review["discount"].is_null() && review["estimate"].is_number());
     let mut sent = vec![];
     deliver(&c, &both, |channel, batch| {
-        sent.push((channel.to_owned(), batch[0].median, batch[0].comparisons));
+        sent.push((channel.to_owned(), batch.len(), batch[0].is_deal()));
         Ok(())
     })?;
     assert_eq!(
         sent,
-        [("email".into(), 100., 3), ("discord".into(), 120., 5)]
+        [("email".into(), 2, true), ("discord".into(), 2, true)]
     );
     Ok(())
 }
 
 #[test]
-fn motorcycle_comparisons_exclude_cars_and_out_of_range_engines() -> Result<()> {
+fn motorcycles_are_judged_without_cars_or_other_engines() -> Result<()> {
     let c = Connection::open_in_memory()?;
     init(&c)?;
     for (id, price, engine) in [
         ("1", 3000, "321cc"),
         ("2", 4900, "321cc"),
         ("3", 5100, "321cc"),
-        ("4", 9000, "900cc"),
-        ("5", 8000, "321cc"),
+        ("4", 5000, "321cc"),
+        ("5", 4950, "321cc"),
+        ("6", 5050, "321cc"),
+        ("7", 15000, "900cc"),
+        ("8", 15000, "900cc"),
+        ("car", 30000, "321cc"),
     ] {
-        let url = if id == "5" {
+        let url = if id == "car" {
             "car".to_owned()
         } else {
             format!("{BIKE_ROOT}sports/yamaha/listing/{id}")
@@ -621,29 +492,40 @@ fn motorcycle_comparisons_exclude_cars_and_out_of_range_engines() -> Result<()> 
             ],
         )?;
     }
-    let mut cache = Evaluation::default();
+    let mut cache = filters::Eligibility::default();
     assert!(evaluate(&c, &Filter::default(), &[], &mut cache)?.is_empty());
     let mut rule: Filter =
         serde_json::from_value(json!({"vehicle_type":"motorcycle","engine_size_max":750}))?;
-    let found = evaluate(&c, &rule, &[], &mut cache)?;
-    assert_eq!(found[0].id, "1");
-    assert_eq!(found[0].alert.comparisons, 2);
-    assert_eq!(found[0].alert.median, 5000.);
+    let near = |found: &[Deal]| {
+        let alert = &found.iter().find(|d| d.id == "1").unwrap().alert;
+        let estimate = alert.worth.as_ref().unwrap().estimate;
+        assert!((4500..=5400).contains(&estimate), "{estimate}");
+        assert!(alert.is_deal());
+    };
+    near(&evaluate(&c, &rule, &[], &mut cache)?);
     let mut all = rule.clone();
     all.all_matches = true;
-    all.max_price = Some(found[0].alert.price);
+    all.max_price = Some(3000);
     let matched = evaluate(&c, &all, &[], &mut cache)?;
-    assert_eq!(matched[0].alert.comparisons, 0);
-    assert!(!matched[0].alert.plain().contains("median"));
+    assert_eq!(matched.len(), 1);
+    assert!(!matched[0].alert.is_deal());
     rule.engine_size_max = Some(300);
     assert!(evaluate(&c, &rule, &[], &mut cache)?.is_empty());
-    c.execute_batch("UPDATE listings SET model=CASE listing_id WHEN '1' THEN 'YZF R3 Matte Black' WHEN '2' THEN 'YZF R3' WHEN '3' THEN 'YZF-R3' ELSE 'YZF R3 ABS' END")?;
+    // One name with different spellings is one market.
+    c.execute_batch("UPDATE listings SET model=CASE listing_id WHEN '1' THEN 'YZF R3 Matte Black' WHEN '2' THEN 'YZF R3' WHEN '3' THEN 'YZF-R3' ELSE 'YZF R3 ABS' END WHERE listing_id IN ('1','2','3','7')")?;
     rule.model = json!("YZF R3");
     rule.engine_size_max = None;
-    let alias = matches(&c, &rule, &[])?;
-    assert_eq!(alias[0].alert.median, 5000.);
-    assert_eq!(alias[0].alert.comparisons, 2);
+    near(&matches(&c, &rule, &[])?);
     Ok(())
+}
+
+#[cfg(test)]
+fn every() -> Filter {
+    Filter {
+        all_matches: true,
+        max_price: Some(6000),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -653,13 +535,13 @@ fn retry_skips_accepted_batch() -> Result<()> {
     c.execute(
         "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<1500)
  INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped)
- SELECT i,'Car','BMW','i8',2018,CASE WHEN i<=501 THEN 60 ELSE 100 END,'link',? FROM ids",
+ SELECT i,'Car','BMW','i8',2018,CASE WHEN i<=501 THEN 6000 ELSE 10000 END,'link',? FROM ids",
         [Local::now().naive_local().to_string()],
     )?;
     let build = || {
         queue(
             &c,
-            vec![routed(Filter::default(), &["email"])],
+            vec![routed(every(), &["email"])],
             &[],
             &json!({"email":{"enabled":true}}),
             false,
@@ -682,93 +564,42 @@ fn retry_skips_accepted_batch() -> Result<()> {
     Ok(())
 }
 #[test]
-fn cohort_matches_pairwise_reference() -> Result<()> {
+fn a_low_bid_is_a_deal_only_for_a_watch_on_auctions() -> Result<()> {
     let c = Connection::open_in_memory()?;
     init(&c)?;
-    for i in 0..80 {
-        c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped,kilometres,relisted_as) VALUES(?1,'Car','BMW','i8',2018+?1%5,100+?1%9,'link',?2,CASE WHEN ?1%6!=0 THEN ?1 END,CASE WHEN ?1%13=0 THEN 'next' END)",params![i,Local::now().naive_local().to_string()])?;
+    for i in 0..9 {
+        add(&c, &i.to_string(), 2019, 98_000 + 500 * i)?;
     }
-    for window in [None, Some(12)] {
-        let f = Filter {
-            km_window: window,
-            ..Default::default()
-        };
-        let actual = matches(&c, &f, &[])?;
-        let mut expected = 0;
-        for i in 0i32..80 {
-            let mut prices: Vec<_> = (0i32..80)
-                .filter(|&j| {
-                    j != i
-                        && j % 13 != 0
-                        && (i % 5 - j % 5).abs() <= 2
-                        && window.is_none_or(|w| i % 6 != 0 && j % 6 != 0 && i.abs_diff(j) <= w)
-                })
-                .map(|j| f64::from(100 + j % 9))
-                .collect();
-            prices.sort_by(f64::total_cmp);
-            let n = prices.len();
-            if n < 2 {
-                continue;
-            }
-            let median = (prices[n / 2] + prices[(n - 1) / 2]) / 2.;
-            if f64::from(100 + i % 9) < median {
-                expected += 1;
-                let a = &actual.iter().find(|d| d.id == i.to_string()).unwrap().alert;
-                assert_eq!((a.comparisons, a.median), (n, median));
-            }
-        }
-        assert_eq!(actual.len(), expected);
-    }
+    add(&c, "bid", 2019, 60_000)?;
+    c.execute_batch("UPDATE listings SET listed_as='auctions' WHERE listing_id='bid'")?;
+    let mut f = Filter::default();
+    assert!(matches(&c, &f, &[])?.iter().all(|d| d.id != "bid"));
+    f.classifieds = Some(false);
+    let found = matches(&c, &f, &[])?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].alert.worth.as_ref().unwrap().similar, 9);
+    f.min_comps = Some(10);
+    assert!(matches(&c, &f, &[])?.is_empty());
     Ok(())
 }
 
 #[test]
-fn shared_market_respects_each_window() -> Result<()> {
-    let c = Connection::open_in_memory()?;
-    init(&c)?;
-    for (price, km, year, kind) in [
-        (50, 100, 2020, None),
-        (100, 101, 2020, Some("classifieds")),
-        (120, 99, 2021, None),
-        (300, 102, 2020, None),
-        (400, 100, 2022, None),
-        (500, 100, 2020, Some("auctions")),
-    ] {
-        c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped,kilometres,listed_as) VALUES(?1,'Car','BMW','i8',?2,?1,'link',?3,?4,?5)",params![price,year,Local::now().naive_local().to_string(),km,kind])?;
-    }
-    let mut cache = Evaluation::default();
-    for (window, median) in [(1, 110.), (2, 120.)] {
-        let f = Filter {
-            km_window: Some(window),
-            year_window: Some(1),
-            max_price: Some(50),
-            ..Default::default()
-        };
-        let deals = evaluate(&c, &f, &[], &mut cache)?;
-        assert_eq!(deals.len(), 1);
-        assert_eq!(deals[0].alert.median, median);
-    }
-    Ok(())
-}
-
-#[test]
-fn comparable_prices_and_repeat_suppression() -> Result<()> {
+fn a_deal_is_reported_once_and_ignores_other_markets() -> Result<()> {
     let c = Connection::open_in_memory()?;
     init(&c)?;
     init(&c)?;
-    for p in [60, 90, 100, 110, 120] {
-        c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped) VALUES(?1,'Car','BMW','i8',2018,?1,'link',?2)",params![p,Local::now().naive_local().to_string()])?;
+    for p in [60, 98, 99, 100, 101, 102, 103] {
+        add(&c, &p.to_string(), 2018, p * 1000)?;
     }
     c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped) VALUES ('other','Other','Mazda','MX-5',2018,10000,'link',datetime('now'))",[])?;
-    c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped,expired_at) VALUES ('expired','Car','BMW','i8',2018,10000,'link',datetime('now'),datetime('now'))",[])?;
     let f = Filter {
         min_discount: Some(30.),
         ..Default::default()
     };
     let deals = matches(&c, &f, &[])?;
     assert_eq!(deals.len(), 1);
-    assert!(deals[0].alert.plain().contains("$105"));
-    c.execute("INSERT INTO sent VALUES('','60',60)", [])?;
+    assert!(deals[0].alert.plain().contains("estimate from 6 similar"));
+    c.execute("INSERT INTO sent VALUES('','60',60000)", [])?;
     assert!(matches(&c, &f, &[])?.is_empty());
     Ok(())
 }
@@ -784,7 +615,7 @@ pub fn near(c: &Connection) -> Result<Vec<Item>> {
         watch::book()?.watches
     };
     let searches: Vec<_> = watches.iter().map(|w| w.search()).collect();
-    let mut cache = Evaluation::default();
+    let mut cache = filters::Eligibility::default();
     let mut items = Vec::<Item>::new();
     for mut rule in watches.iter().filter_map(|w| w.rule()) {
         if rule.filter.all_matches {
@@ -815,7 +646,6 @@ pub fn near(c: &Connection) -> Result<Vec<Item>> {
                 rules: vec![rule.filter.name.clone()],
                 channels: vec![],
                 sent: false,
-                overrides: vec![],
             });
         }
     }
@@ -856,19 +686,18 @@ fn pending(c: &Connection, selected: Option<&[String]>) -> Result<(Vec<Item>, V)
     Ok((queue(c, rules, &searches, &cfg, selected.is_none())?, cfg))
 }
 #[test]
-fn transmission_is_required_for_candidates_and_every_comparison() -> Result<()> {
+fn a_required_gearbox_limits_the_deals() -> Result<()> {
     let c = Connection::open_in_memory()?;
     init(&c)?;
-    for (id, price, transmission) in [
-        ("m1", 8000, "Manual"),
-        ("m2", 10000, "Manual"),
-        ("m3", 14000, "Manual"),
-        ("a1", 1000, "Automatic"),
-        ("a2", 40000, "Automatic"),
-        ("unknown", 90000, ""),
-    ] {
-        c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,specs,date_scraped) VALUES(?1,'Roadster','Mazda','mx-5',1990,?2,'link',?3,?4)",params![id,price,json!({"Transmission":transmission}).to_string(),Local::now().naive_local().to_string()])?;
+    let add = |id: &str, price: i64, gearbox: &str| {
+        c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,specs,date_scraped) VALUES(?1,'Roadster','Mazda','mx-5',1990,?2,'link',?3,?4)",params![id,price,json!({"Transmission":gearbox}).to_string(),Local::now().naive_local().to_string()])
+    };
+    for i in 0..6 {
+        add(&format!("m{i}"), 14_000 + i * 100, "Manual")?;
+        add(&format!("a{i}"), 9_000 + i * 100, "Automatic")?;
     }
+    add("m9", 9_000, "Manual")?;
+    add("a9", 5_500, "Automatic")?;
     let mut manual: Filter = serde_json::from_value(
         json!({"make":"mazda","model":"MX-5","attributes":{"Transmission":"Manual"}}),
     )?;
@@ -876,29 +705,27 @@ fn transmission_is_required_for_candidates_and_every_comparison() -> Result<()> 
         matches(&c, &manual, &[])?,
         matches(&c, &Filter::default(), std::slice::from_ref(&manual))?,
     ] {
-        assert_eq!(deals.len(), 2);
-        assert_eq!(deals[0].id, "m1");
-        assert_eq!(deals[0].alert.comparisons, 2);
-        assert_eq!(deals[0].alert.median, 12000.);
-        assert!(deals.iter().all(|d| d.id.starts_with('m')));
+        assert_eq!(deals.len(), 1);
+        assert_eq!(deals[0].id, "m9");
+        assert_eq!(deals[0].alert.worth.as_ref().unwrap().similar, 6);
     }
-    let mut cache = Evaluation::default();
-    for (transmission, expected) in [("Manual", 2), ("Automatic", 0), ("Manual", 2)] {
+    let mut cache = filters::Eligibility::default();
+    for (gearbox, expected) in [("Manual", "m9"), ("Automatic", "a9"), ("Manual", "m9")] {
         let mut rule = manual.clone();
         rule.attributes
-            .insert("Transmission".into(), transmission.into());
-        assert_eq!(evaluate(&c, &rule, &[], &mut cache)?.len(), expected);
+            .insert("Transmission".into(), gearbox.into());
+        let found = evaluate(&c, &rule, &[], &mut cache)?;
+        assert_eq!(found.iter().map(|d| &d.id).collect::<Vec<_>>(), [expected]);
     }
-    manual.min_comps = Some(3);
+    manual.min_comps = Some(7);
     assert!(matches(&c, &manual, &[])?.is_empty());
     manual.all_matches = true;
-    manual.km_window = Some(100);
     let all = matches(&c, &manual, &[])?;
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 7);
     assert!(all.iter().all(|d| d.id.starts_with('m')));
-    let alert = &all[0].alert;
-    assert_eq!(alert.webhook("test")["event"], "match");
-    assert!(!alert.webhook("test").to_string().contains("median"));
+    let message = all[0].alert.webhook("test");
+    assert_eq!(message["event"], "match");
+    assert!(message["median_nzd"].is_null() && message["estimate_nzd"].is_number());
     Ok(())
 }
 
@@ -907,30 +734,22 @@ fn retries_only_failed_channel() -> Result<()> {
     let c = Connection::open_in_memory()?;
     init(&c)?;
     for id in 1..=30 {
-        c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped) VALUES(?1,'Car','BMW','i8',2018,?2,'link',?3)",params![id,if id<=12{60}else{100},Local::now().naive_local().to_string()])?;
+        c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped) VALUES(?1,'Car','BMW','i8',2018,?2,'link',?3)",params![id,if id<=12{6000}else{10000},Local::now().naive_local().to_string()])?;
     }
     let cfg = json!({"email":{"enabled":true},"discord":{"enabled":true}});
     let build = || {
         queue(
             &c,
             vec![
-                routed(Filter::default(), &["email", "discord"]),
-                routed(Filter::default(), &["email", "discord"]),
+                routed(every(), &["email", "discord"]),
+                routed(every(), &["email", "discord"]),
             ],
             &[],
             &cfg,
             false,
         )
     };
-    let only = |channels: &[&str], all| {
-        queue(
-            &c,
-            vec![routed(Filter::default(), channels)],
-            &[],
-            &cfg,
-            all,
-        )
-    };
+    let only = |channels: &[&str], all| queue(&c, vec![routed(every(), channels)], &[], &cfg, all);
     let both = only(&["email", "discord"], false)?;
     assert_eq!(both.len(), 12);
     assert_eq!(both[0].channels, ["email", "discord"]);
@@ -968,28 +787,32 @@ fn car_alerts_compare_equivalent_codes_only() -> Result<()> {
         ("1", "Auto Works", "MX5", 3000),
         ("2", "Auto-Works", "MX-5", 4900),
         ("3", "autoworks", "MX 5", 5100),
-        ("4", "Auto Works", "MX5 RF", 20000),
+        ("4", "Auto Works", "MX5", 5000),
+        ("5", "Auto Works", "MX5", 5000),
+        ("6", "Auto Works", "MX5 RF", 20000),
     ] {
         c.execute("INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped) VALUES(?,'Car',?,?,2020,?,'car',?)",params![id,make,model,price,Local::now().naive_local().to_string()])?;
     }
     let rule: Filter = serde_json::from_value(json!({"make":"auto-works","model":"mx 5"}))?;
     let found = matches(&c, &rule, &[])?;
-    assert_eq!(found[0].alert.comparisons, 2);
-    assert_eq!(found[0].alert.median, 5000.);
+    let worth = found[0].alert.worth.as_ref().unwrap();
+    assert_eq!(worth.similar, 4);
+    assert!((4500..5500).contains(&worth.estimate));
     Ok(())
 }
 
 // Unsent matches for one rule through the persisted results used by delivery.
 #[cfg(test)]
 pub(super) fn pending_matches(c: &Connection, f: &Filter) -> Result<Vec<(String, i64)>> {
+    valuation::refresh(c)?;
     let mut batch = materialized::Batch::read(c)?;
-    let found = batch.matches(c, f, &[], &mut Evaluation::default())?;
+    let found = batch.matches(c, f, &[], &mut filters::Eligibility::default())?;
     batch.publish(c)?;
     let mut sent = c.prepare("SELECT count(*) FROM sent WHERE filter=? AND id=? AND price=?")?;
     let mut out = Vec::new();
     for d in found {
         if sent.query_row(params![f.name, d.id, d.alert.price], |r| r.get::<_, i64>(0))? == 0 {
-            out.push((d.id, d.alert.median as i64));
+            out.push((d.id, d.alert.worth.map_or(0, |w| w.estimate)));
         }
     }
     out.sort();

@@ -1,5 +1,5 @@
 import { $, btn, comparison, content, drop, error, esc, icon, mark, modelLabel, money, num, placeBefore, setText, persist, photo, recent, submit, timestamp, held } from './view.js'
-import { describe, loadOptions, readAttributes, specText, vehicleFields } from './filters.js'
+import { conditionField, describe, loadOptions, readAttributes, specText, vehicleFields } from './filters.js'
 import { address, alertState, appState, listingState, pageSizes, saved, browseQuery, cancelBrowse, changeQuery } from './state.js'
 import { applyBadges, review, reviewPager, syncAlertCount } from './alerts.js'
 import { api } from './api.js'
@@ -113,11 +113,9 @@ function list(){
  return results()
 }
 
-// Vehicles and Deals compare differently, so the same car can be "below" on
-// one and missing from the other.
 function dealRule(){
  const days=[...new Set(appState.config.watches.filter(w=>w.alert?.mode&&w.alert.mode!=='off').map(w=>w.alert.days_back||3))]
- return 'Deals are vehicles found in the last '+(days.length===1?days[0]===1?'day':days[0]+' days':'few days')+' that cost less than others of a similar year and distance. The All list compares by year only and includes older finds, so more of them show “below”.'
+ return 'Deals are vehicles found in the last '+(days.length===1?days[0]===1?'day':days[0]+' days':'few days')+' that are cheaper than most similar vehicles. The All list also has older finds.'
 }
 function closest(near){
  return near.length?'<div class="near"><h3>Closest to a deal</h3>'+near.map(review).join('')+'</div>':''
@@ -143,7 +141,7 @@ function row(c,first){
  const id=esc(c.listing_id)
  const specs=(c.vehicle_type==='motorcycle'
   ?[c.engine_cc!=null?num(c.engine_cc)+' cc':c.engine,c.style,lamsLabels[c.lams],c.engine_hours!=null?num(c.engine_hours)+' h':'',c.fuel]
-  :[c.transmission,c.fuel,c.engine]).filter(Boolean).join(' · ')
+  :[c.transmission,c.fuel,c.engine]).concat(c.condition==='Used'?null:c.condition).filter(Boolean).join(' · ')
  return `<tr role="row" data-id="${id}">
  <td role="cell" class="name"><div class="vehicle"><div class="picture">${photo(c,false,first)||'<span>No photo</span>'}</div>
  <div><a class="title" href="/?vehicle=${id}" data-act="car:${id}" aria-label="View ${esc(c.title)}, listing ${id}">${esc(c.title||'Untitled listing')}</a>
@@ -235,7 +233,7 @@ async function results(){
  return `<th role="columnheader" scope="col" class="${cls}" ${active?'aria-sort="'+(listingState.dir===1?'ascending':'descending')+'"':''}><span class="mobile-heading">${label}${secondary?` · ${caption}`:''}</span>${control(key,label)}${secondary?control(secondary,caption):''}</th>`
  }
  if(!output.querySelector('table')){
-  output.innerHTML='<table role="table"><caption class="sr">Vehicle prices in NZ dollars compared to the median of similar active vehicles</caption><thead role="rowgroup"></thead><tbody role="rowgroup"></tbody></table><div class="pager"></div>'
+  output.innerHTML='<table role="table"><caption class="sr">Vehicle prices in NZ dollars beside what similar vehicles ask</caption><thead role="rowgroup"></thead><tbody role="rowgroup"></tbody></table><div class="pager"></div>'
  }
  const head=output.querySelector('thead')
  const order=listingState.sort+':'+listingState.dir
@@ -311,7 +309,8 @@ function bikeFields(styles){
  ${select('style','Style',Object.fromEntries(choices.map(v=>[v,v])))}
  ${select('lams','LAMS status',lamsLabels)}
  ${limits}
- ${select('spec-Fuel type','Fuel type',{petrol:'Petrol',diesel:'Diesel',electric:'Electric'},listingState.specFilter['Fuel type'])}</fieldset>`
+ ${select('spec-Fuel type','Fuel type',{petrol:'Petrol',diesel:'Diesel',electric:'Electric'},listingState.specFilter['Fuel type'])}
+ ${conditionField(listingState.specFilter.Condition)}</fieldset>`
 }
 function readBikeFilters(fd){
  const filters={}
@@ -350,7 +349,7 @@ async function listingFilters(){
  <input type="range" min="0" max="${last}" step="${step}" id="ceiling" value="${+listingState.high||last}">
  </div><div class="scale"><small>$0</small><small>Unlimited</small></div></fieldset>
  <details class="preferences filter-section" ${Object.keys(listingState.specFilter).length||listingState.includeOutside?'open':''}><summary>Vehicle details</summary>
- <p>These also apply to the price comparisons. Vehicles that do not list a chosen detail are left out.</p>
+ <p>Vehicles that do not list a chosen detail are left out.</p>
  <fieldset class="grid spec-form car-specs">${vehicleFields(listingState.specFilter,true)}</fieldset>
  ${outside?`<label class="line scope"><input type="checkbox" name="outside" ${listingState.includeOutside?'checked':''}> Include vehicles without the details my watches ask for</label>`:''}</details>`,
  btn('clear','Reset filters')+submit('Apply filters'),fd=>{

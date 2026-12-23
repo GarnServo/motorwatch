@@ -10,7 +10,9 @@ async function loadOptions(){
  return listingState.filterChoices=data
 }
 
+const conditions=['new','ex-demo','used']
 const suggestions={
+ Condition:conditions,
  Transmission:['manual','automatic','cvt','tiptronic'],
  'Body style':['convertible','coupe','hatchback','sedan','station wagon','suv','ute'],
  'Fuel type':['petrol','diesel','electric','hybrid','plug-in hybrid'],
@@ -25,17 +27,20 @@ function describe(attrs={}){
 }
 const specExamples={'Body style':'sedan','Fuel type':'petrol','Exterior colour':'blue',Seats:5,Doors:4,Cylinders:4,'Engine size':1998,'Number of owners':2}
 function vehicleFields(attrs={},local=false){
- return appState.config.attribute_fields.map((key,i)=>{
+ // A watch asks Trade Me for a condition instead, unless an assistant set this one.
+ return appState.config.attribute_fields.filter(key=>local||key!=='Condition'||attrs[key]).map((key,i)=>{
   const current=attrs[key]||''
   const choices=new Set([...(listingState.filterChoices.attributes[key]||[]),...(suggestions[key]||[]),current].filter(Boolean))
   const options=[...choices].sort(numericOrder.compare).map(v=>`<option value="${esc(v)}" ${v===current?'selected':''}>${esc(pretty(v))}</option>`).join('')
   const name='spec-'+key
-  const control=local||key==='Transmission'||key==='Import history'?
+  const control=local||key==='Condition'||key==='Transmission'||key==='Import history'?
    `<select name="${name}"><option value="">Any</option>${options}</select>`:
    `<input name="${name}" list="suggest-${i}" value="${esc(current)}" placeholder="${specExamples[key]?'e.g. '+specExamples[key]:'Any'}" maxlength="80"><datalist id="suggest-${i}">${options}</datalist>`
   return `<label>${specLabel(key)}${control}</label>`
  }).join('')
 }
+// Trade Me's results say whether a motorcycle is new, but cannot be searched by it.
+const conditionField=(value='')=>`<label>Condition<select name="spec-Condition"><option value="">Any</option>${conditions.map(v=>`<option value="${v}" ${v===value?'selected':''}>${pretty(v)}</option>`).join('')}</select></label>`
 function readAttributes(fd){
  const attrs={}
  for(const key of appState.config.attribute_fields){
@@ -45,4 +50,4 @@ function readAttributes(fd){
  return attrs
 }
 
-export { describe, loadOptions, readAttributes, specText, vehicleFields }
+export { conditionField, describe, loadOptions, readAttributes, specText, vehicleFields }

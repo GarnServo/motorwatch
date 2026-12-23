@@ -153,13 +153,12 @@ impl Batch {
         c: &Connection,
         f: &Filter,
         searches: &[Filter],
-        cache: &mut Evaluation,
+        cache: &mut filters::Eligibility,
     ) -> Result<Vec<Deal>> {
-        // Price ceilings constrain candidates only. Narrowing one cannot change
-        // any comparison median, so reuse the wider set without replacing it.
+        // A price ceiling only leaves vehicles out, so reuse the wider set without replacing it.
         let mut base = f.clone();
         base.max_price = None;
-        let key = serde_json::to_string(&(2, &base, searches))?;
+        let key = serde_json::to_string(&(4, &base, searches))?;
         let previous = load(c, f.key())?.filter(|p| {
             p.key == key
                 && p.as_of <= self.at
@@ -233,14 +232,22 @@ mod tests {
         c.execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<40)
           INSERT INTO listings(listing_id,title,make,model,year,price,url,date_scraped)
-          SELECT i,'Car','BMW',i%2,2019,100+i,'link',datetime('now','localtime') FROM n",
+          SELECT i,'Car','BMW',i%2,2019,CASE WHEN i%9=0 THEN 5000 ELSE 10000+i*10 END,'link',datetime('now','localtime') FROM n",
         )?;
         Ok(())
     }
     fn compare(c: &Connection, rule: &Filter) -> Result<()> {
+        valuation::refresh(c)?;
         let mut batch = Batch::read(c)?;
-        let mut incremental = batch.matches(c, rule, &[], &mut Evaluation::default())?;
-        let mut full = calculate(c, rule, &[], &mut Evaluation::default(), None, batch.at)?;
+        let mut incremental = batch.matches(c, rule, &[], &mut filters::Eligibility::default())?;
+        let mut full = calculate(
+            c,
+            rule,
+            &[],
+            &mut filters::Eligibility::default(),
+            None,
+            batch.at,
+        )?;
         for list in [&mut incremental, &mut full] {
             list.sort_by(|a, b| a.id.cmp(&b.id));
         }
@@ -273,7 +280,7 @@ mod tests {
             0
         );
         let writes = c.total_changes();
-        rule.max_price = Some(108);
+        rule.max_price = Some(5000);
         compare(&c, &rule)?;
         assert_eq!(writes, c.total_changes());
         for sql in [
@@ -298,7 +305,7 @@ mod tests {
         batch.at += window(&rule) + 2;
         assert!(
             batch
-                .matches(&c, &rule, &[], &mut Evaluation::default())?
+                .matches(&c, &rule, &[], &mut filters::Eligibility::default())?
                 .is_empty()
         );
         Ok(())
@@ -316,7 +323,7 @@ mod tests {
             seed(&c)?;
             let tx = c.unchecked_transaction()?;
             let mut batch = Batch::read(&tx)?;
-            batch.matches(&tx, &rule, &[], &mut Evaluation::default())?;
+            batch.matches(&tx, &rule, &[], &mut filters::Eligibility::default())?;
             Connection::open(&path)?
                 .execute_batch("UPDATE listings SET price=2 WHERE listing_id='7'")?;
             tx.commit()?;
