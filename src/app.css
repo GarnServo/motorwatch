@@ -97,9 +97,16 @@ thead th{border-block-start:0}
 .icon:hover{background:var(--wash);color:var(--ink)}
 .bar button,.pager button,header button,.btn,.tag,.match{white-space:nowrap;overflow-wrap:normal;flex-shrink:0}
 .bar,.pager{padding:18px 22px;flex-wrap:wrap}
-.search{margin-inline-end:auto;position:relative;display:flex;align-items:center;flex:1;max-width:360px}
-.search svg{position:absolute;left:15px}
-.search input{border-radius:999px;padding-inline-start:42px}
+.search{display:flex;flex:1;min-width:0;border:1px solid var(--edge);border-radius:999px;background:var(--paper)}
+.search:has(input:focus-visible){outline:3px solid var(--ring);outline-offset:3px}
+.search :is(select,input){border:0;min-height:38px;background:transparent}
+/* A fixed width keeps the search still while the counts load. */
+.search select{flex:none;width:152px;text-overflow:ellipsis;border-start-end-radius:0;border-end-end-radius:0;border-inline-end:1px solid var(--line)}
+.search select:focus-visible{outline-offset:-3px}
+.search option{background:var(--paper)}
+.search label{position:relative;display:flex;align-items:center;flex:1}
+.search svg{position:absolute;left:13px}
+.search input{padding-inline-start:40px;outline:none}
 .bar select{max-width:215px}
 table{width:100%;border-collapse:collapse;text-align:start;table-layout:fixed}
 th,td{text-align:start;padding:14px 12px;border-block:1px solid var(--line);overflow-wrap:anywhere}
@@ -401,7 +408,6 @@ input[role=switch]:checked:before{transform:translateX(14px);background:var(--pa
 .routes label:has(:disabled){text-decoration:line-through}
 .routes input:disabled{opacity:.45}
 .listing-tools{display:flex;align-items:center;gap:10px;flex:1 1 400px}
-.listing-tools .search{margin:0;max-width:none}
 .listing-tools select{padding-inline:12px}
 .mobile-sort{display:none}
 .filter-section{margin:22px 0 12px;border-block-start:1px solid var(--line);padding-block-start:20px}
@@ -420,27 +426,18 @@ th[aria-sort] button span{color:var(--burnt)}
 @media(max-width:809px){
  thead th button{display:none}
  .mobile-heading{display:inline}
- .listing-tools{display:grid;grid-template-columns:auto 1fr auto;gap:8px;flex-basis:100%}
- .listing-tools .search{grid-area:1/1/2/3;max-width:none;width:100%}
- .listing-tools button{grid-area:1/3;padding-inline:12px;justify-content:center}
- .mobile-sort{display:flex;align-items:center;grid-column:2/4;justify-content:flex-end;font-size:13px}
+ .listing-tools{flex-wrap:wrap;gap:8px;flex-basis:100%}
+ .search{flex-basis:100%}
+ .listing-tools button{padding-inline:12px}
+ .mobile-sort{display:flex;align-items:center;margin-inline-start:auto;font-size:13px;overflow-wrap:normal}
  .mobile-sort select{max-width:165px;border-radius:999px}
  .listing-tools select{font-size:14px}
 }
 @media(max-width:445px){
- .listing-tools{grid-template-columns:minmax(0,1fr) 14px minmax(0,.85fr)}
- .listing-tools .search{grid-column:1/3}
- .listing-tools .search input{font-size:14px;padding-inline-end:4px;padding-inline-start:34px}
- .listing-tools .search svg{left:10px}
- .listing-tools button{padding-inline:10px}
+ .search input{font-size:14px;padding-inline:34px 4px}
+ .search svg{left:10px}
+ .search select{width:134px}
  .listing-tools select{padding-inline:8px}
- .mobile-sort{font-size:0;gap:0}
- .mobile-sort select{max-width:none}
- #statusFilter{grid-area:2/1/3/2;padding-inline:5px}
-}
-@media(max-width:365px){
- .listing-tools button svg{display:none}
- .listing-tools select{font-size:13px}
 }
 
 /* The hit area extends above and below the price line. */
