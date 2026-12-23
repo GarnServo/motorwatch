@@ -1,7 +1,9 @@
 name: Motorwatch CI
 
 on:
+  # A branch with a pull request would otherwise run twice for each push.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
