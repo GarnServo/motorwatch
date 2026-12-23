@@ -183,7 +183,7 @@ Turn on **Desktop notifications** in **Settings** to be told by the browser whil
 
 ### When watches run
 
-A watch checks Trade Me and then sends its matches. Docker uses Auckland time, and intervals start at midnight. Keep Motorwatch running for scheduled checks. **Only when I ask** turns off automatic checks. **Pause** stops checks and messages until you resume.
+A watch checks Trade Me and sends its matches as soon as it has read the new vehicles. The same check then refreshes older details and reads the rest of the market. Docker uses Auckland time, and intervals start at midnight. Keep Motorwatch running for scheduled checks. If the app or the computer was off at the time of a daily check, that check runs a minute or two after it is back. **Only when I ask** turns off automatic checks. **Pause** stops checks and messages until you resume.
 
 A watch can limit prices in one of two places. **Only tell me up to** narrows what you are told about. **Maximum price** narrows the search itself, so dearer vehicles are never collected. Estimates cover the whole market either way. For a limited car search, Motorwatch also reads the prices of the whole model once a day.
 
@@ -225,7 +225,7 @@ Webhook deals contain `estimate_nzd`, `low_nzd`, `high_nzd` and `rating`. The ol
 
 Asking prices are not sale prices, and a photo can show what an advert leaves out. [The design](docs/comparison-engine.md) explains the method and how accurate it is.
 
-Motorwatch can reuse vehicle details for seven days when price, mileage and cover photo stay unchanged. Details include the description that the seller wrote. Vehicles collected before descriptions were supported get theirs at the next check that finds them. A changed cover triggers a refresh. If a detail page supplies specifications without photos, Motorwatch retries on the next scrape after 24 hours and keeps any known gallery for the same cover.
+Prices come from the results pages at every check. Motorwatch opens a vehicle's own page when it is new, when its mileage or cover photo changes, and otherwise about once a month. A check refreshes at most 20 known vehicles, or one in twenty when it finds more than 400. An edited description can therefore take a month to show. Details include the description that the seller wrote. Vehicles collected before descriptions were supported get theirs at the next check that finds them. If a detail page supplies specifications without photos, Motorwatch retries on the next scrape after 24 hours and keeps any known gallery for the same cover.
 
 A verified, unrestricted market search can close listings that have disappeared. For narrower searches, a price or specification change can also make a listing disappear. Motorwatch checks up to eight missing listings per run and requires two consistent closed or sold status readings before marking one closed. Inconclusive checks wait at least 24 hours before retry. Motorwatch estimates relistings from plate, photo, price, and mileage matches within a vehicle type, make and model. A number plate also links a vehicle that returns long after its listing closed, or with a corrected model or year when the mileage agrees.
 

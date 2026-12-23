@@ -67,14 +67,11 @@ pub fn timings() -> V {
             .skip(1)
             .map(|(_, at)| *at)
             .chain([Instant::now()]);
-        let stages: serde_json::Map<_, _> = a
-            .stages
-            .iter()
-            .zip(ends)
-            .map(|((name, start), end)| {
-                ((*name).to_owned(), json!((end - *start).as_millis() as u64))
-            })
-            .collect();
+        // A stage can come back, such as details after the messages.
+        let mut stages = std::collections::BTreeMap::<_, u64>::new();
+        for ((name, start), end) in a.stages.iter().zip(ends) {
+            *stages.entry(*name).or_default() += (end - *start).as_millis() as u64;
+        }
         json!({"stages":stages,"saving":a.saving.as_millis() as u64,"searches":a.searches})
     })
 }
