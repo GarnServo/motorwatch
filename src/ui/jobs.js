@@ -41,7 +41,8 @@ async function progress(current){
  const failed=incomplete||run.result.startsWith('Error')||run.result==='interrupted'
  const kind=run.job==='scraper'?'Check':run.job==='mailer'?'Notifications':'Test'
  const state=running?(current||await api('health')):null
- if(appState.follow!==run.id)return
+ // The run may have ended while the answer was on its way.
+ if(appState.follow!==run.id||!appState.runs.includes(run))return
  const mode=running?'working':failed?'failed':'done'
  if(box.dataset.run!==String(run.id)||box.className!==mode||!box.querySelector('button')){
   clearTimeout(toastTimer)

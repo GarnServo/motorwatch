@@ -334,6 +334,25 @@ suite('dashboard',{concurrency:2},()=>{
   }
  })
 
+ test('P-20 a slow progress answer does not replace the result of a check that has ended',async t=>{
+  const {app}=await collected(t,{watch:deals}),page=await openPage(t,app,'/watches'),note=page.locator('#job')
+  const asked=Promise.withResolvers(),held=Promise.withResolvers()
+  await page.route('**/api/health',async route=>{
+   const response=await route.fetch()
+   asked.resolve()
+   await held.promise
+   await route.fulfill({response})
+  })
+  await button(page,/^Check/).first().click()
+  await asked.promise
+  await see(note,'Check complete')
+  const answered=page.waitForResponse('**/api/health')
+  held.resolve()
+  await (await answered).finished()
+  await page.waitForTimeout(300)
+  assert.match(await note.innerText(),/^Check complete/)
+ })
+
  test('L-01 L-10 the buttons that narrow, reset, check and reload the list',async t=>{
   const cars=[...market(),car(301,{make:'toyota',model:'prius'}),car(302,{make:'toyota',model:'prius',price:21000})]
   const {app}=await collected(t,{cars,watch:{name:'Cars',filter:{}}})
