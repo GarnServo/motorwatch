@@ -1,6 +1,5 @@
 mod history;
 use super::*;
-pub use history::earlier;
 use rusqlite::OptionalExtension;
 use std::collections::HashMap;
 use std::process::{Child, Command};
@@ -796,7 +795,7 @@ fn save_checked(
     let now = timestamp();
     let added = upsert(&tx, &cars.iter().collect::<Vec<_>>(), &now, false)?;
     let closed = settle(&tx, &cars, scopes, sources, checks, &now)?;
-    deals::materialized::release(&tx, cars.keys(), &now)?;
+    deals::release(&tx, cars.keys(), &now)?;
     tx.commit()?;
     Ok(format!(
         "{} listings seen, {added} new, {closed} closed · {} searches verified",
@@ -837,7 +836,7 @@ fn finish(
     let started = std::time::Instant::now();
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let closed = settle(&tx, cars, scopes, sources, checks, now)?;
-    deals::materialized::release(&tx, matched, now)?;
+    deals::release(&tx, matched, now)?;
     publish(tx)?;
     activity::saved(started.elapsed());
     Ok(closed)
@@ -898,17 +897,17 @@ fn upsert(tx: &Connection, cars: &[(&String, &V)], now: &str, hold: bool) -> Res
             photo,location,fuel,engine,title,price,kilometres,year,make,model,url,listed_as,region_id,facts,photos,description,photos_due_at)
             SELECT ?16,?15,?15,1,json_patch('{}',coalesce(?1,?20)),CASE WHEN ?1 IS NOT NULL THEN unixepoch() END,
             ?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?17,?18,?19,
-            CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?18 IS NULL THEN 86400 ELSE 604800 END END
+            CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?18 IS NULL THEN 86400 ELSE 2592000 END END
             WHERE NOT EXISTS (SELECT 1 FROM listings WHERE listing_id=?16)")?;
         let mut update=tx.prepare("UPDATE listings SET
-        photos_due_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?18 IS NULL THEN 86400 ELSE 604800 END
+        photos_due_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()+CASE WHEN ?18 IS NULL THEN 86400 ELSE 2592000 END
             WHEN photo IS NOT coalesce(?2,photo) THEN 0 ELSE photos_due_at END,
         photos=CASE WHEN photo IS NOT coalesce(?2,photo) THEN ?18 ELSE coalesce(?18,photos) END,
         description=coalesce(?19,description),facts=coalesce(?17,facts),
         specs=CASE WHEN coalesce(?1,?20) IS NULL THEN specs
             ELSE json_patch(iif(json_valid(specs),specs,'{}'),coalesce(?1,?20)) END,
         details_at=CASE WHEN ?1 IS NOT NULL THEN unixepoch()
-            WHEN price IS NOT ?7 OR kilometres IS NOT ?8 THEN NULL ELSE details_at END,
+            WHEN kilometres IS NOT ?8 THEN NULL ELSE details_at END,
         photo=coalesce(?2,photo),location=coalesce(?3,location),fuel=coalesce(?4,fuel),engine=coalesce(?5,engine),
         relisted_as=NULL,title=?6,price=?7,kilometres=?8,year=?9,make=?10,model=?11,url=?12,listed_as=coalesce(?13,listed_as),
         region_id=coalesce(?14,region_id),is_new=(is_new AND last_seen IS ?15),last_seen=?15,expired_at=NULL WHERE listing_id=?16")?;
@@ -963,58 +962,61 @@ fn upsert(tx: &Connection, cars: &[(&String, &V)], now: &str, hold: bool) -> Res
     }
     Ok(added)
 }
-// Vehicles stored before descriptions were collected are read once more.
-// Retry missing galleries daily. A confirmed single photo follows the weekly
-// detail cadence. Keep cached specifications available if a gallery refresh fails.
-const DETAIL_CACHE: &str = "SELECT specs,
-    description IS NOT NULL AND photo IS coalesce(?4,photo) AND coalesce(photos_due_at,details_at+86400)>unixepoch()
-    FROM listings WHERE listing_id=?1 AND details_at>unixepoch()-604800 AND price IS ?2 AND kilometres IS ?3";
-// Apply cached specifications to new sightings and return the listings whose
+// When a vehicle's own page was last read, or zero if it changed since. NULL
+// when the stored details are good enough. Missing galleries are read again
+// after a day.
+const DETAILS_DUE: &str = "SELECT specs,
+    CASE WHEN details_at IS NULL OR kilometres IS NOT ?2 OR photo IS NOT coalesce(?3,photo) OR photos_due_at=0 THEN 0
+    WHEN details_at<=unixepoch()-2592000
+        OR coalesce(photos_due_at,details_at+86400)<=min(unixepoch(),details_at+86400) THEN details_at END
+    FROM listings WHERE listing_id=?1 AND (details_at IS NOT NULL OR photos_due_at IS NOT NULL)";
+
+// The vehicle pages to read. Only new vehicles can hold back messages.
+#[derive(Default)]
+struct Pending {
+    new: Vec<String>,
+    // With the time of the last reading.
+    known: Vec<(i64, String)>,
+}
+impl Pending {
+    // The vehicles that changed and then the oldest details. Vehicles found
+    // together also grow old together, so spread them over several checks.
+    fn refresh(mut self, seen: usize) -> Vec<String> {
+        self.known.sort_unstable();
+        let most = (seen / 20).max(20);
+        self.known.into_iter().take(most).map(|v| v.1).collect()
+    }
+}
+
+// Apply stored specifications to new sightings and note the vehicles whose
 // details are missing or stale. Run this before saving, while the previous
-// price, mileage and photo are still stored.
+// mileage and photo are still stored.
 fn restore_details(
     c: &Connection,
     cars: &mut HashMap<String, V>,
     ids: &[String],
-) -> Result<Vec<String>> {
-    let mut lookup = c.prepare(DETAIL_CACHE)?;
-    let mut known_model = c.prepare(
-        "SELECT model FROM listings WHERE listing_id=? AND vehicle_type='motorcycle'
-        AND CASE WHEN json_valid(specs) THEN json_extract(specs,'$.Model') END IS NOT NULL",
-    )?;
-    let mut pending = Vec::new();
+    pending: &mut Pending,
+) -> Result<()> {
+    let mut lookup = c.prepare_cached(DETAILS_DUE)?;
     for id in ids {
         let card = cars.get_mut(id).context("Unknown listing")?;
-        let cached: Option<(String, bool)> = lookup
+        let stored: Option<(String, Option<i64>)> = lookup
             .query_row(
-                params![
-                    id,
-                    card["price"].as_i64(),
-                    card["km"].as_i64(),
-                    card["photo"].as_str()
-                ],
+                params![id, card["km"].as_i64(), card["photo"].as_str()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let mut current = false;
-        if let Some((data, gallery_current)) = cached {
-            card["specs"] = serde_json::from_str(&data)?;
-            current = gallery_current;
-        }
-        if !current {
-            pending.push(id.clone());
-            // The title alone could briefly move a motorcycle into another
-            // market while its details refresh.
-            if let Some(model) = known_model
-                .query_row([id], |r| r.get::<_, String>(0))
-                .optional()?
-            {
-                card["model"] = json!(model);
-            }
+        if let Some((specs, due)) = stored {
+            // Keep these until the page is read again. A title alone could
+            // move a motorcycle into another market.
+            card["specs"] = serde_json::from_str(&specs)?;
+            pending.known.extend(due.map(|at| (at, id.clone())));
+        } else {
+            pending.new.push(id.clone());
         }
         complete(card);
     }
-    Ok(pending)
+    Ok(())
 }
 
 // Fill in what the results page and the vehicle's own page say together.
@@ -1036,15 +1038,27 @@ fn complete(card: &mut V) {
     }
 }
 
+#[derive(Default)]
+struct Enriched {
+    fresh: usize,
+    missing: usize,
+    // Pages that failed in a row.
+    failed: usize,
+}
+impl Enriched {
+    fn stopped(&self) -> bool {
+        self.failed >= 4
+    }
+}
+
 fn enrich(
     browser: &Browser,
     cars: &mut HashMap<String, V>,
     pending: &[String],
+    label: &str,
     mut save: impl FnMut(&[(&String, &V)]) -> Result<()>,
-) -> Result<(usize, usize)> {
-    let mut missing = 0;
-    let mut fresh = 0;
-    let mut failed = 0;
+) -> Result<Enriched> {
+    let mut read = Enriched::default();
     let mut handles = Vec::new();
     if pending.len() > 1 {
         // The original search tab can be reused after coverage is recorded.
@@ -1071,17 +1085,17 @@ fn enrich(
         }
     }
     for batch in pending.chunks(handles.len().max(1)) {
-        if failed >= 4 {
-            missing += batch.len();
+        if read.stopped() {
+            read.missing += batch.len();
             continue;
         }
         activity::report(
             format!(
-                "Vehicle details · {} of {}",
-                fresh + missing + 1,
+                "{label} · {} of {}",
+                read.fresh + read.missing + 1,
                 pending.len()
             ),
-            fresh + missing,
+            read.fresh + read.missing,
             pending.len(),
         );
         let url = |id: &String| cars[id]["url"].as_str().unwrap_or("");
@@ -1123,13 +1137,13 @@ fn enrich(
                     card["fresh"] = json!(true);
                     complete(card);
                     ready.push(id);
-                    fresh += 1;
-                    failed = 0;
+                    read.fresh += 1;
+                    read.failed = 0;
                 }
                 Err(e) => {
                     eprintln!("Listing {id}: {e}");
-                    failed += 1;
-                    missing += 1;
+                    read.failed += 1;
+                    read.missing += 1;
                 }
             }
         }
@@ -1138,7 +1152,7 @@ fn enrich(
             save(&rows)?;
         }
     }
-    Ok((fresh, missing))
+    Ok(read)
 }
 #[derive(Default)]
 struct Found {
@@ -1159,6 +1173,7 @@ fn read_search(
     limit: u64,
     found: &mut Found,
     report: impl Fn(u64, usize),
+    mut save: impl FnMut(HashMap<String, V>) -> Result<()>,
 ) -> Result<()> {
     let mut total = None;
     let mut consistent = true;
@@ -1173,6 +1188,7 @@ fn read_search(
         }
         consistent &= total == v["total"].as_u64();
         let before = found.cards.len();
+        let mut cards = HashMap::new();
         for mut card in v["cards"]
             .as_array_mut()
             .context("Invalid cards")?
@@ -1183,8 +1199,10 @@ fn read_search(
                 card["kind"] = json!(f.kind())
             }
             let id = card["id"].as_str().context("Missing ID")?.to_owned();
-            found.cards.insert(id, card);
+            cards.insert(id, card);
         }
+        found.cards.extend(cards.clone());
+        save(cards)?;
         terminal = v["next"] != true;
         if terminal || (page > 1 && before == found.cards.len()) {
             break;
@@ -1235,7 +1253,14 @@ fn merge(cars: &mut HashMap<String, V>, cards: HashMap<String, V>) -> (Vec<Strin
     (new, completed)
 }
 
-pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<String> {
+// Calls `ready` when new vehicles can be reported. What follows only keeps
+// stored details and estimates fresh.
+pub fn collect(
+    c: &mut Connection,
+    filters: Vec<Filter>,
+    limit: u64,
+    ready: impl FnOnce(),
+) -> Result<String> {
     // Two failures in a row suggest a problem with the site or browser.
     // Stop there instead of sending it every remaining search.
     const MAX_CONSECUTIVE_FAILURES: usize = 2;
@@ -1252,7 +1277,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     let mut cars = HashMap::new();
     let mut scopes = vec![];
     let mut sources: Vec<Source> = Vec::new();
-    let mut pending = Vec::new();
+    let mut pending = Pending::default();
     let mut added = 0;
     let mut failures = Vec::new();
     // A failed search cannot tell whether a new listing replaced an old one.
@@ -1277,7 +1302,7 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
         let started = std::time::Instant::now();
         let mut found = Found::default();
         let known = cars.len();
-        let outcome = read_search(&browser, f, model, limit, &mut found, |page, n| {
+        let report = |page, n| {
             activity::report(
                 format!(
                     "{label} · page {page} of up to {limit} · {} vehicles found",
@@ -1286,7 +1311,29 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
                 i,
                 plan.len(),
             )
+        };
+        let mut store = |cards| {
+            let (mut changed, completed) = merge(&mut cars, cards);
+            restore_details(c, &mut cars, &changed, &mut pending)?;
+            changed.extend(completed);
+            if !changed.is_empty() {
+                let rows: Vec<_> = changed.iter().map(|id| (id, &cars[id])).collect();
+                added += save_sightings(c, &rows, &now)?;
+                pace.update(c);
+            }
+            Ok(())
+        };
+        // A page that cannot be stored ends the check. It says nothing about Trade Me.
+        let mut unsaved = None;
+        let outcome = read_search(&browser, f, model, limit, &mut found, report, |cards| {
+            store(cards).map_err(|e| {
+                unsaved = Some(e);
+                anyhow::anyhow!("Could not save the results")
+            })
         });
+        if let Some(e) = unsaved {
+            return Err(e);
+        }
         let problem = match &outcome {
             Err(e) => Some(format!("{e:#}")),
             Ok(()) if found.cut_short => Some(format!(
@@ -1306,17 +1353,9 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
         }
         sources.push((
             (*f).clone(),
-            found.cards.keys().cloned().collect(),
+            found.cards.into_keys().collect(),
             (*model).to_owned(),
         ));
-        let (mut changed, completed) = merge(&mut cars, found.cards);
-        pending.extend(restore_details(c, &mut cars, &changed)?);
-        changed.extend(completed);
-        if !changed.is_empty() {
-            let rows: Vec<_> = changed.iter().map(|id| (id, &cars[id])).collect();
-            added += save_sightings(c, &rows, &now)?;
-            pace.update(c);
-        }
         match outcome {
             Ok(()) => {
                 consecutive = 0;
@@ -1341,13 +1380,17 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     // whatever is still missing.
     let halted = consecutive == MAX_CONSECUTIVE_FAILURES;
     if halted {
-        pending.clear();
+        pending = Pending::default();
     }
     activity::stage("details");
-    let (fresh, missing) = enrich(&browser, &mut cars, &pending, |rows| {
+    let mut save = |c: &mut Connection, rows: &[(&String, &V)]| {
         save_sightings(c, rows, &now)?;
         pace.update(c);
         Ok(())
+    };
+    let new = std::mem::take(&mut pending.new);
+    let mut read = enrich(&browser, &mut cars, &new, "Vehicle details", |rows| {
+        save(c, rows)
     })?;
     activity::stage("closures");
     activity::report("Checking for closed listings".into(), 0, 0);
@@ -1361,7 +1404,18 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     activity::stage("matching");
     let closed = finish(c, &cars, &scopes, &sources, &checks, &now, &matched)?;
     let matches = matched_count(&cars, &sources);
+    activity::stage("values");
+    valuation::update(c);
+    ready();
     if !halted {
+        if !read.stopped() {
+            activity::stage("details");
+            let known = pending.refresh(cars.len());
+            let label = "Refreshing details";
+            let more = enrich(&browser, &mut cars, &known, label, |rows| save(c, rows))?;
+            read.fresh += more.fresh;
+            read.missing += more.missing;
+        }
         activity::stage("market");
         survey(c, &browser, &plan, limit);
     }
@@ -1371,10 +1425,12 @@ pub fn collect(c: &mut Connection, filters: Vec<Filter>, limit: u64) -> Result<S
     drop(browser);
     eprintln!("scraper timings {}", activity::timings());
     let summary = format!(
-        "{} listings seen, {added} new, {closed} closed · {} searches verified out of {} · {matches} matches · {fresh} details updated, {missing} unavailable",
+        "{} listings seen, {added} new, {closed} closed · {} searches verified out of {} · {matches} matches · {} details updated, {} unavailable",
         cars.len(),
         scopes.len(),
-        plan.len()
+        plan.len(),
+        read.fresh,
+        read.missing
     );
     Ok(if failures.is_empty() {
         summary
@@ -1417,6 +1473,7 @@ fn survey(c: &Connection, browser: &Browser, plan: &[(&Filter, &str)], limit: u6
                     0,
                 )
             },
+            |_| Ok(()),
         );
         let saved = witness(c, &found.cards).and_then(|_| {
             // Mark a failure as well, so it waits a day instead of repeating.
@@ -1695,11 +1752,12 @@ mod tests {
         let bike = json!({"id":"1","make":"yamaha","model":"R3","title":"Yamaha R3 2018",
             "year":2018,"price":4900,"engine":"321cc","url":format!("{BIKE_ROOT}sports/yamaha/listing/1"),
             "photo":"7.jpg"});
-        c.execute_batch("CREATE TABLE bike_results(search TEXT, listing_id TEXT, PRIMARY KEY(search, listing_id)) WITHOUT ROWID;")?;
+        history::init(&mut c)?;
         c.execute(
-            "INSERT INTO bike_results VALUES(?,'1')",
+            "INSERT INTO search_definitions VALUES(1,?)",
             [search(&f, "R3", 1)?],
         )?;
+        c.execute("INSERT INTO search_memberships VALUES(1,'1')", [])?;
         c.execute("INSERT INTO sent VALUES('bike','1',4900)", [])?;
         save(&mut c, HashMap::from([("1".to_owned(), bike)]), &[])?;
         c.execute("UPDATE listings SET last_seen='2019-01-01T00:00:00'", [])?;
@@ -1769,16 +1827,10 @@ mod tests {
                 r.get::<_, i64>(0)
             })
         };
-        c.execute_batch("INSERT INTO alert_results VALUES ('test',x'00',x'00')")?;
         save(&mut c, cars.clone(), &[])?;
         assert_eq!(revision(&c)?, browse::LOG_SIZE + 1);
         assert_eq!(
             c.query_row("SELECT count(*) FROM listings", [], |r| r.get::<_, i64>(0))?,
-            total
-        );
-        assert_eq!(
-            c.query_row("SELECT version FROM alert_markets", [], |r| r
-                .get::<_, i64>(0))?,
             total
         );
         save(&mut c, cars.clone(), &[])?;
@@ -1826,11 +1878,9 @@ mod tests {
         let submit =
             |c: &mut Connection, v: &V| save(c, HashMap::from([("1".into(), v.clone())]), &[]);
         let current = |c: &Connection, cover: &str| {
-            c.query_row(
-                DETAIL_CACHE,
-                params!["1", v["price"].as_i64(), v["km"].as_i64(), cover],
-                |r| r.get::<_, bool>(1),
-            )
+            c.query_row(DETAILS_DUE, params!["1", v["km"].as_i64(), cover], |r| {
+                Ok(r.get::<_, Option<i64>>(1)?.is_none())
+            })
         };
         submit(&mut c, &v)?;
         assert!(current(&c, "1.jpg")?);
@@ -1853,14 +1903,8 @@ mod tests {
         next["photos"] = json!(["3.jpg"]);
         submit(&mut c, &next)?;
         assert!(current(&c, "3.jpg")?);
-        c.pragma_update(None, "user_version", 0)?;
-        init(&c)?;
-        assert!(!current(&c, "3.jpg")?);
-        submit(&mut c, &next)?;
-        init(&c)?;
-        assert!(current(&c, "3.jpg")?);
         assert!(c.query_row(
-            "SELECT json_array_length(photos)=1 AND photos_due_at-details_at=604800 FROM listings",
+            "SELECT json_array_length(photos)=1 AND photos_due_at-details_at=2592000 FROM listings",
             [],
             |r| r.get::<_, bool>(0)
         )?);
@@ -1893,14 +1937,20 @@ mod tests {
         v["price"] = json!(80000);
         submit(&mut c, &v)?;
         assert_eq!(version(&c)?, 2);
-        assert!(
-            c.query_row("SELECT details_at IS NULL FROM listings", [], |r| r
-                .get::<_, bool>(0))?
-        );
+        let read_again = |c: &Connection| {
+            c.query_row("SELECT details_at IS NULL FROM listings", [], |r| {
+                r.get::<_, bool>(0)
+            })
+        };
+        assert!(!read_again(&c)?);
+        v["km"] = json!(20000);
+        submit(&mut c, &v)?;
+        assert_eq!(version(&c)?, 3);
+        assert!(read_again(&c)?);
         v["fresh"] = json!(true);
         v["specs"] = json!({"Seats":"5"});
         submit(&mut c, &v)?;
-        assert_eq!(version(&c)?, 3);
+        assert_eq!(version(&c)?, 4);
         assert!(c.query_row("SELECT json_extract(specs,'$.Seats')='5' AND json_extract(specs,'$.Transmission')='Manual' FROM listings",[],|r|r.get::<_,bool>(0))?);
         Ok(())
     }
@@ -2313,7 +2363,8 @@ mod live_results {
         card["fresh"] = V::Null;
         card["facts"] = json!({"condition":"new"});
         // Its details are recent, so its own page is not read again.
-        restore_details(&c, &mut all, &["1".to_owned()])?;
+        let mut pending = Pending::default();
+        restore_details(&c, &mut all, &["1".to_owned()], &mut pending)?;
         save_sightings(&mut c, &rows(&all), "run 2")?;
         let specs: String = c.query_row("SELECT specs FROM listings", [], |r| r.get(0))?;
         assert_eq!(
@@ -2333,13 +2384,16 @@ mod live_results {
         let mut all = cars([("1", bike)]);
         complete(all.get_mut("1").unwrap());
         save_sightings(&mut c, &rows(&all), "run 1")?;
-        let mut cheaper = all["1"].clone();
-        cheaper["model"] = json!("R3 ABS");
-        cheaper["price"] = json!(4500);
-        cheaper["specs"] = V::Null;
-        cheaper["fresh"] = V::Null;
-        let mut next = cars([("1", cheaper)]);
-        assert_eq!(restore_details(&c, &mut next, &["1".to_owned()])?, ["1"]);
+        let mut ridden = all["1"].clone();
+        ridden["model"] = json!("R3 ABS");
+        ridden["km"] = json!(500);
+        ridden["specs"] = V::Null;
+        ridden["fresh"] = V::Null;
+        let mut next = cars([("1", ridden)]);
+        let mut pending = Pending::default();
+        restore_details(&c, &mut next, &["1".to_owned()], &mut pending)?;
+        assert!(pending.new.is_empty());
+        assert_eq!(pending.refresh(1), ["1"]);
         assert_eq!(next["1"]["model"], "YZF-R3");
         Ok(())
     }

@@ -42,9 +42,7 @@ pub fn init_changes(c: &Connection) -> Result<()> {
     ] {
         let event = listing_event(action);
         tx.execute_batch(&format!(
-            "DROP TRIGGER IF EXISTS revision_listings_{action};
-        DROP TRIGGER IF EXISTS projection_{action};
-        CREATE TRIGGER IF NOT EXISTS log_listing_{action} AFTER {event} ON listings
+            "CREATE TRIGGER IF NOT EXISTS log_listing_{action} AFTER {event} ON listings
         WHEN ({condition}) AND NOT EXISTS(SELECT 1 FROM projection_paused) BEGIN
           INSERT INTO listing_changes(old_id,new_id) VALUES({old},{new});
         END;"
@@ -622,7 +620,7 @@ impl Preview {
             (item.id(), item.channels()).hash(&mut hash);
         }
         Ok(Self {
-            created: deals::materialized::now(),
+            created: deals::now(),
             expires: items.iter().map(|i| i.expires).min().unwrap_or(i64::MAX),
             items,
             positions,
@@ -641,7 +639,7 @@ impl Preview {
         // Deal windows are local wall-clock seconds. Send the remaining
         // lifetime against a Unix clock so browsers can expire badge caches.
         let expires = (self.expires != i64::MAX)
-            .then(|| chrono::Utc::now().timestamp() + (self.expires - deals::materialized::now()));
+            .then(|| chrono::Utc::now().timestamp() + (self.expires - deals::now()));
         if let Some(mut ids) = args.visible {
             ids.retain(|id| self.positions.contains_key(id));
             return Ok(serde_json::to_string(&ReviewBadges {
@@ -725,7 +723,7 @@ impl Cache {
             if self
                 .preview
                 .as_ref()
-                .is_none_or(|p| !(p.created..p.expires).contains(&deals::materialized::now()))
+                .is_none_or(|p| !(p.created..p.expires).contains(&deals::now()))
             {
                 self.preview = Some(Preview::load(c)?);
                 // The preview owns its own WAL transaction. A write between
@@ -2628,27 +2626,6 @@ fn mixed_json_preserves_alert_attributes_and_search_text() -> Result<()> {
             assert!(index.strings[row.text..row.end].contains(&format!("nz{}", id + 1)));
         }
     }
-    Ok(())
-}
-
-#[test]
-fn upgrading_the_journal_does_not_double_log_changes() -> Result<()> {
-    let c = Connection::open_in_memory()?;
-    init(&c)?;
-    c.execute_batch(
-        "INSERT INTO listings(listing_id,price) VALUES ('old',1);
-        DROP TRIGGER log_listing_UPDATE;
-        CREATE TRIGGER projection_UPDATE AFTER UPDATE ON listings BEGIN
-        INSERT INTO listing_changes(old_id,new_id) VALUES(OLD.listing_id,NEW.listing_id); END;",
-    )?;
-    init(&c)?;
-    init(&c)?;
-    c.execute_batch("UPDATE listings SET last_seen='today'; UPDATE listings SET price=2;")?;
-    assert_eq!(
-        c.query_row("SELECT listings FROM read_revisions", [], |r| r
-            .get::<_, i64>(0))?,
-        2
-    );
     Ok(())
 }
 

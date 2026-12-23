@@ -34,27 +34,34 @@ fn stamp(path: &std::path::Path) -> Result<Stamp> {
         Err(e) => Err(e.into()),
     }
 }
+type Documents = std::collections::BTreeMap<PathBuf, (Stamp, V)>;
+static DOCUMENTS: Mutex<Documents> = Mutex::new(Documents::new());
 // Reading a bind mount costs several times more than checking a timestamp.
 // Take the stamp before the content, so a replacement between them is reread.
 fn config(name: &str) -> Result<V> {
-    type Documents = std::collections::BTreeMap<PathBuf, (Stamp, V)>;
-    static DOCUMENTS: Mutex<Documents> = Mutex::new(Documents::new());
     let path = path(name);
+    let mut documents = DOCUMENTS.lock().unwrap_or_else(|e| e.into_inner());
     let current = stamp(&path)?;
     if current.is_none() {
         return Ok(V::Null);
     }
-    if let Some((known, value)) = DOCUMENTS.lock().unwrap().get(&path)
+    if let Some((known, value)) = documents.get(&path)
         && *known == current
     {
         return Ok(value.clone());
     }
     let value: V = serde_json::from_slice(&fs::read(&path)?).with_context(|| name.to_owned())?;
-    DOCUMENTS
-        .lock()
-        .unwrap()
-        .insert(path, (current, value.clone()));
+    documents.insert(path, (current, value.clone()));
     Ok(value)
+}
+// Two quick saves of the same length share a stamp, so forget the old content.
+fn replace_config(name: &str, content: &[u8]) -> Result<()> {
+    let (tmp, path) = (path(&format!("{name}.tmp")), path(name));
+    fs::write(&tmp, content)?;
+    let mut documents = DOCUMENTS.lock().unwrap_or_else(|e| e.into_inner());
+    fs::rename(tmp, &path)?;
+    documents.remove(&path);
+    Ok(())
 }
 #[derive(Clone, Copy, Default, Deserialize, serde::Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -198,53 +205,26 @@ fn listing_changes() -> String {
         .join(" OR ")
 }
 
+// Kept as it is, so that the older version can still open it.
+const OUTDATED: &str = "This data is from an older version of Motorwatch. Follow \"Upgrade from an older version\" in the README first";
+
 fn init(c: &Connection) -> Result<()> {
+    // The newest column. Every database that has it is up to date.
+    if c.table_exists(None, "listings")? && !c.column_exists(None, "listings", "facts")? {
+        anyhow::bail!(OUTDATED);
+    }
     c.execute_batch("PRAGMA journal_mode=WAL;
- CREATE TABLE IF NOT EXISTS listings(listing_id TEXT PRIMARY KEY,title TEXT,price INTEGER,kilometres INTEGER,year INTEGER,make TEXT,model TEXT,url TEXT,date_scraped TEXT,is_new INTEGER DEFAULT 1);
+ CREATE TABLE IF NOT EXISTS listings(listing_id TEXT PRIMARY KEY,title TEXT,price INTEGER,kilometres INTEGER,year INTEGER,make TEXT,model TEXT,url TEXT,
+ date_scraped TEXT,listed_as TEXT,region_id INTEGER,is_new INTEGER DEFAULT 1,expired_at TEXT,last_seen TEXT,photo TEXT,location TEXT,fuel TEXT,engine TEXT,
+ relisted_as TEXT,specs TEXT,details_at INTEGER,photos TEXT,photos_due_at INTEGER,description TEXT,facts TEXT);
  CREATE INDEX IF NOT EXISTS by_date ON listings(date_scraped DESC,listing_id);
  CREATE TABLE IF NOT EXISTS sent(filter TEXT,id TEXT,price INTEGER,PRIMARY KEY(filter,id,price));
  CREATE INDEX IF NOT EXISTS sent_by_id ON sent(id);
- CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,job TEXT,started TEXT,result TEXT,slot TEXT UNIQUE);")?;
-    for (table, col, ty) in [
-        ("runs", "finished", "TEXT"),
-        ("runs", "timings", "TEXT"),
-        ("listings", "listed_as", "TEXT"),
-        ("listings", "region_id", "INTEGER"),
-        ("listings", "expired_at", "TEXT"),
-        ("listings", "last_seen", "TEXT"),
-        ("listings", "photo", "TEXT"),
-        ("listings", "photos", "TEXT"),
-        ("listings", "photos_due_at", "INTEGER"),
-        ("listings", "location", "TEXT"),
-        ("listings", "fuel", "TEXT"),
-        ("listings", "engine", "TEXT"),
-        ("listings", "specs", "TEXT"),
-        ("listings", "description", "TEXT"),
-        ("listings", "details_at", "INTEGER"),
-        ("listings", "relisted_as", "TEXT"),
-        ("listings", "facts", "TEXT"),
-    ] {
-        if c.query_row(
-            "SELECT count(*) FROM pragma_table_info(?) WHERE name=?",
-            [table, col],
-            |r| r.get::<_, i64>(0),
-        )? == 0
-        {
-            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"))?;
-        }
-    }
-    // Earlier Motors extraction mistook the JSON-LD cover for a full gallery.
-    // Expire those caches once, keeping their photos visible until refreshed.
-    if c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 0 {
-        let tx = c.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE listings SET photos_due_at=0
-             WHERE photos IS NOT NULL AND CASE WHEN json_valid(photos) THEN json_array_length(photos)=1 END",
-            [],
-        )?;
-        tx.pragma_update(None, "user_version", 1)?;
-        tx.commit()?;
-    }
+ CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,job TEXT,started TEXT,result TEXT,slot TEXT UNIQUE,finished TEXT,timings TEXT);
+ -- An earlier version stored its alerts.
+ DROP TRIGGER IF EXISTS alert_INSERT_NEW; DROP TRIGGER IF EXISTS alert_DELETE_OLD; DROP TRIGGER IF EXISTS alert_UPDATE_NEW;
+ DROP TRIGGER IF EXISTS alert_UPDATE_OLD; DROP TRIGGER IF EXISTS alert_replace;
+ DROP TABLE IF EXISTS alert_results; DROP TABLE IF EXISTS alert_markets;")?;
     c.execute_batch("CREATE INDEX IF NOT EXISTS listing_history ON listings(relisted_as) WHERE relisted_as IS NOT NULL")?;
     // Transactional change counters also cover writes from other SQLite connections.
     // Job history never invalidates listings. Delivery receipts only affect previews.
@@ -260,7 +240,7 @@ fn init(c: &Connection) -> Result<()> {
     // broaden expiry to a nearby model or trim.
     c.execute_batch("CREATE INDEX IF NOT EXISTS active_search_scope ON listings(make COLLATE NOCASE,model COLLATE NOCASE,vehicle_type) WHERE expired_at IS NULL")?;
     prices::init(c)?;
-    deals::materialized::init(c)?;
+    deals::init_matches(c)?;
     valuation::init(c)?;
     browse::init_changes(c)?;
     for action in ["INSERT", "UPDATE", "DELETE"] {
@@ -313,7 +293,8 @@ impl JobKind {
 }
 
 // An empty list means every watch.
-fn run(job: JobKind, ids: &[String]) -> Result<String> {
+// A check calls `ready` once its results can be reported.
+fn run(job: JobKind, ids: &[String], ready: impl FnOnce()) -> Result<String> {
     match job {
         JobKind::Scraper => {
             let book = {
@@ -323,7 +304,7 @@ fn run(job: JobKind, ids: &[String]) -> Result<String> {
             let mut filters: Vec<Filter> = book.watches.iter().map(|w| w.search()).collect();
             filters.retain(|f| ids.is_empty() || ids.contains(&f.id));
             ensure!(!filters.is_empty(), "No watches to check");
-            let result = scrape::collect(&mut db()?, filters, book.max_pages);
+            let result = scrape::collect(&mut db()?, filters, book.max_pages, ready);
             // Which watch found a vehicle also decides its alerts.
             browse::EPOCH.fetch_add(1, Ordering::Release);
             result
@@ -350,39 +331,81 @@ struct StartedRun {
     id: i64,
 }
 
-fn start(job: JobKind, names: Vec<String>, slot: Option<String>) -> Result<Option<StartedRun>> {
-    let mut busy = BUSY.lock().unwrap();
-    ensure!(!*busy, "Another job is running");
-    let c = db()?;
-    if c.execute(
+// A scheduled check, and the watches whose matches to send as part of it.
+#[derive(Clone)]
+struct Slot {
+    stamp: String,
+    send: Vec<String>,
+}
+
+// None when this slot has run before.
+fn open_run(c: &Connection, job: JobKind, slot: Option<&Slot>) -> Result<Option<i64>> {
+    let slot = slot.map(|s| format!("{}-{}", s.stamp, job.label()));
+    let added = c.execute(
         "INSERT OR IGNORE INTO runs(job,started,result,slot) VALUES(?,?,'running',?)",
         params![job.label(), Local::now().to_rfc3339(), slot],
-    )? == 0
-    {
+    )?;
+    if added == 0 {
         return Ok(None);
     }
     let id = c.last_insert_rowid();
-    activity::begin(job.progress());
     LAST_RUN.store(id, Ordering::Relaxed);
+    Ok(Some(id))
+}
+
+fn record(c: &Connection, id: i64, job: JobKind, work: impl FnOnce() -> Result<String>) {
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(Ok(msg)) => msg,
+        Ok(Err(e)) => format!("Error: {e:#}"),
+        Err(_) => "Worker failed".into(),
+    };
+    eprintln!("{}: {result}", job.label());
+    // Messages sent during a check share its timings, which the check records.
+    let timings = (!matches!(job, JobKind::Mailer)).then(|| activity::timings().to_string());
+    if let Err(e) = c.execute(
+        "UPDATE runs SET result=?,finished=?,timings=? WHERE id=?",
+        params![result, Local::now().to_rfc3339(), timings, id],
+    ) {
+        eprintln!("{e}")
+    }
+}
+
+fn send_matches(slot: &Slot) -> Result<()> {
+    let c = db()?;
+    if let Some(id) = open_run(&c, JobKind::Mailer, Some(slot))? {
+        // Which watch found a vehicle also decides its alerts.
+        browse::EPOCH.fetch_add(1, Ordering::Release);
+        record(&c, id, JobKind::Mailer, || {
+            run(JobKind::Mailer, &slot.send, || {})
+        });
+    }
+    Ok(())
+}
+
+fn start(job: JobKind, names: Vec<String>, slot: Option<Slot>) -> Result<Option<StartedRun>> {
+    let mut busy = BUSY.lock().unwrap();
+    ensure!(!*busy, "Another job is running");
+    let c = db()?;
+    let Some(id) = open_run(&c, job, slot.as_ref())? else {
+        return Ok(None);
+    };
+    activity::begin(job.progress());
     *busy = true;
     thread::spawn(move || {
-        let result = match std::panic::catch_unwind(|| run(job, &names)) {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => format!("Error: {e:#}"),
-            Err(_) => "Worker failed".into(),
+        let mut unsent = slot.filter(|s| !s.send.is_empty());
+        let mut send = || {
+            if let Some(slot) = unsent.take()
+                && let Err(e) = send_matches(&slot)
+            {
+                eprintln!("Messages: {e:#}");
+            }
         };
-        eprintln!("{}: {result}", job.label());
-        if let Err(e) = c.execute(
-            "UPDATE runs SET result=?,finished=?,timings=? WHERE id=?",
-            params![
-                result,
-                Local::now().to_rfc3339(),
-                activity::timings().to_string(),
-                id
-            ],
-        ) {
-            eprintln!("{e}")
-        }
+        record(&c, id, job, || {
+            let result = run(job, &names, &mut send);
+            // A failed check still retries what an earlier one could not deliver.
+            send();
+            result
+        });
         *BUSY.lock().unwrap() = false;
     });
     Ok(Some(StartedRun { id }))
@@ -678,8 +701,7 @@ fn api(req: &mut tiny_http::Request, reader: &mut Reader) -> Result<String> {
             reader.get()?;
             let db = reader.0.as_ref().unwrap();
             if query.is_review() {
-                // The isolated review worker can publish derived matches after its read snapshot.
-                db.pragma_update(None, "query_only", false)?;
+                // This opens its own snapshot.
                 return reader.1.read_query(db, query);
             }
             let tx = db.unchecked_transaction()?;
@@ -748,6 +770,7 @@ fn main() -> Result<()> {
         return scrape::smoke();
     }
     fs::create_dir_all(path(""))?;
+    watch::refuse_old_files()?;
     let listener =
         std::net::TcpListener::bind(env::var("BIND").unwrap_or("127.0.0.1:5000".into()))?;
     // Linux inherits this setting on accepted sockets. Avoid waiting for an ACK
@@ -759,7 +782,6 @@ fn main() -> Result<()> {
     let c = db()?;
     init(&c)?;
     notify::init_store()?;
-    watch::convert()?;
     watch::adopt(&c)?;
     settings::init_mcp()?;
     mcp_access::init()?;

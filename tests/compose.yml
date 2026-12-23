@@ -55,6 +55,18 @@ services:
       dockerfile: tests/Dockerfile
       target: e2e-image
       additional_contexts:
+        runtime: service:runtime
+        shipped: service:shipped
+
+  # The shipped image with a shell, for deployment.mjs.
+  shipped-tools:
+    image: motorwatch-tests-shipped-tools
+    build:
+      context: ..
+      dockerfile: tests/Dockerfile
+      target: shipped-tools
+      additional_contexts:
+        runtime: service:runtime
         shipped: service:shipped
 
   # The dashboard scenarios in Firefox.
@@ -75,6 +87,7 @@ services:
 
   # Build inputs only. Older Compose versions reject the file if these have a profile.
   runtime:
+    image: motorwatch-tests-runtime
     build: {context: .., target: runtime}
   shipped:
     build: {context: ..}

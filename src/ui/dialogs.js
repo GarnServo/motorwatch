@@ -117,6 +117,15 @@ async function reach(list,target){
  }
  return here()
 }
+function largePhoto(file,priority){
+ const img=new Image()
+ img.referrerPolicy='no-referrer'
+ img.decoding='async'
+ img.fetchPriority=priority
+ img.src=photoURL(file,true)
+ return img
+}
+const hasPhoto=row=>/^\d+\.jpg$/.test(row?.photo)
 // The first photos of the vehicles on both sides. Holding the images keeps
 // them in memory, so a step shows its photo at once.
 let ahead=[]
@@ -128,14 +137,7 @@ async function loadAhead(id,active){
  const at=position(id)
  const rows=await Promise.all([at+1,at-1].filter(n=>n>=0&&n<list.total).map(n=>reach(list,n)))
  if(!active())return
- ahead=rows.filter(row=>/^\d+\.jpg$/.test(row?.photo)).map(row=>{
-  const img=new Image()
-  img.referrerPolicy='no-referrer'
-  img.decoding='async'
-  img.fetchPriority='low'
-  img.src=photoURL(row.photo,true)
-  return img
- })
+ ahead=rows.filter(hasPhoto).map(row=>largePhoto(row.photo,'low'))
 }
 export async function stepVehicle(delta){
  const id=openVehicleId(),list=around
@@ -214,7 +216,7 @@ function market(c){
 }
 const asking=c=>`<b class="price">${money(c.price)}</b>${drop(c)}`
 function overview(c,partial,withAlert){
- const id=c.listing_id,thumb=/^\d+\.jpg$/.test(c.photo)?` style="--thumb:url(${photoURL(c.photo)})"`:''
+ const id=c.listing_id,thumb=hasPhoto(c)?` style="--thumb:url(${photoURL(c.photo)})"`:''
  const evidence=partial?'<b>Similar vehicles</b>'+comparison(c):market(c)
  return `<div class="vehicle-view"><div class="overview"><div class="gallery"${thumb}></div><div class="line"><div class="asking">${asking(c)}</div>${mark(id)}</div>
  ${withAlert?'<div class="alert-evidence"><b>Your watch</b><div role="status">Loading the comparison…</div></div>':''}
@@ -246,6 +248,13 @@ async function vehicle(id,withAlert=false,stepped=0){
  // A dashboard refresh can advance detailToken while this sheet remains open.
  const active=()=>dialog.open&&!signal.aborted&&detailRequest===request
  dialog.addEventListener('close',()=>{if(!dialog.open)request.abort()},{signal})
+ // The list already names the first photo, so load it beside the details.
+ const mounting=import('./gallery.js')
+ mounting.catch(()=>{})
+ if(hasPhoto(row)){
+  const early=largePhoto(row.photo,'high')
+  signal.addEventListener('abort',()=>early.removeAttribute('src'))
+ }
  const preview=withAlert?api('deals',{listing_id:id},signal).catch(()=>null):null
  let c
  try{
@@ -276,7 +285,7 @@ async function vehicle(id,withAlert=false,stepped=0){
   root.style.removeProperty('--thumb')
   loadAhead(id,active).catch(()=>{})
  },{capture:true,once:true})
- import('./gallery.js').then(({mountGallery})=>{
+ mounting.then(({mountGallery})=>{
   if(!active())return
   disposeGallery=mountGallery(root,c)
   // Without photos nothing loads first.

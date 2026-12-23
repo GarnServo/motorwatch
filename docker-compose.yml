@@ -7,7 +7,6 @@ services:
     volumes:
       - ./data:/data
       - motorwatch-key:/keys
-    # The browser reads web pages without its own sandbox. Images cannot set these.
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 

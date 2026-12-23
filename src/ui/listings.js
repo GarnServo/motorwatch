@@ -152,6 +152,23 @@ function row(c,first){
  <td role="cell" class="bookmark">${mark(c.listing_id)}</td></tr>`
 }
 
+// An update in the background must not slide another vehicle under the pointer.
+// Scroll by as much as the row moved. The browser's own correction would add to it.
+function steady(){
+ const row=$('#results tbody tr:hover'),root=document.documentElement
+ if(!row)return ()=>{}
+ const before=row.getBoundingClientRect().top
+ root.style.overflowAnchor='none'
+ return ()=>{
+  // A changed vehicle has a new row.
+  const now=$('#results tr[data-id="'+CSS.escape(row.dataset.id)+'"]')
+  const moved=now?now.getBoundingClientRect().top-before:0
+  // Do not follow a vehicle that went far away in the list.
+  if(moved&&Math.abs(moved)<innerHeight)scrollBy({top:moved,behavior:'instant'})
+  requestAnimationFrame(()=>root.style.removeProperty('overflow-anchor'))
+ }
+}
+
 async function results(){
  cancelBrowse()
  const controller=listingState.request=new AbortController()
@@ -179,6 +196,8 @@ async function results(){
  }
  await held()
  if(controller.signal.aborted||!$('#results'))return
+ const asked=JSON.stringify(query),settle=$('#results').asked===asked?steady():()=>{}
+ $('#results').asked=asked
  // Publish the completed scrape marker in the same DOM update as its rows.
  appState.displayedSearch=appState.runs.find(r=>r.job==='scraper')
  const subtitle=$('#subtitle'),label=listingSubtitle(appState.displayedSearch)
@@ -224,6 +243,7 @@ async function results(){
  if(!rows.length){
   const fresh=data.empty,unmarked=listingState.section==='saved'&&!saved.size
   output.innerHTML='<div class="empty">'+(unmarked?'<h2>No saved vehicles</h2><p>Use the bookmark beside a vehicle to save it here.</p><a class="btn" href="/">Browse vehicles</a>':fresh?'<h2>No vehicles yet</h2><p>Tell Motorwatch what to look for, and it will collect matching vehicles from Trade Me.</p><a class="btn primary" href="/watches/new">Create your first watch</a>':'<h2>No matching vehicles</h2><p>Remove a filter or try another listing status.</p>'+btn('reset','Show all vehicles'))+'</div>'
+  settle()
   return applyBadges()
  }
  function heading(cls,key,label,secondary,caption){
@@ -245,6 +265,7 @@ async function results(){
  updateRows(body,rows)
  if(focused&&!body.contains(document.activeElement))body.querySelector('[data-act="'+focused+'"]')?.focus({preventScroll:true})
  updatePager(output.querySelector('.pager'),start,total,count,numbers)
+ settle()
  // The market names arrive with the rows, after an opened link names a model.
  if(markets&&listingState.selectedModel)chips()
  await applyBadges()
@@ -349,7 +370,7 @@ async function listingFilters(){
  </div><div class="scale"><small>$0</small><small>Unlimited</small></div></fieldset>
  <details class="preferences filter-section" ${Object.keys(listingState.specFilter).length||listingState.includeOutside?'open':''}><summary>Vehicle details</summary>
  <p>Vehicles that do not list a chosen detail are left out.</p>
- <fieldset class="grid spec-form car-specs">${vehicleFields(listingState.specFilter,true)}</fieldset>
+ <fieldset class="grid spec-form car-specs">${vehicleFields(options,listingState.specFilter,true)}</fieldset>
  ${outside?`<label class="line scope"><input type="checkbox" name="outside" ${listingState.includeOutside?'checked':''}> Include vehicles without the details my watches ask for</label>`:''}</details>`,
  btn('clear','Reset filters')+submit('Apply filters'),fd=>{
  changeQuery({

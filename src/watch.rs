@@ -124,6 +124,18 @@ impl Watch {
                 n => minute.is_multiple_of(n),
             }
     }
+    // The latest time before `now` that a daily check should have started.
+    pub fn last_due(&self, now: chrono::NaiveDateTime) -> Option<chrono::NaiveDateTime> {
+        if self.paused || self.interval != 1440 {
+            return None;
+        }
+        let today = now.date().and_hms_opt(self.hour, self.minute, 0)?;
+        Some(if today < now {
+            today
+        } else {
+            today - chrono::Duration::days(1)
+        })
+    }
     pub fn sends(&self) -> bool {
         self.alert.mode != Mode::Off && !self.alert.channels.is_empty()
     }
@@ -239,9 +251,7 @@ fn stored(w: &Watch) -> Result<V> {
 }
 
 fn write(document: &V) -> Result<()> {
-    let tmp = path("watches.json.tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(document)?)?;
-    fs::rename(tmp, path(FILE))?;
+    replace_config(FILE, &serde_json::to_vec_pretty(document)?)?;
     browse::SEARCH_EPOCH.fetch_add(1, Ordering::Release);
     browse::EPOCH.fetch_add(1, Ordering::Release);
     Ok(())
@@ -357,8 +367,7 @@ pub fn remove_with_vehicles(previous: &V) -> Result<()> {
     Ok(())
 }
 
-// Forget what deleted watches found. The first start with this record also
-// fills it for vehicles that are already stored.
+// Forget what deleted watches found.
 pub fn adopt(c: &Connection) -> Result<()> {
     // Damaged settings are reported on the page and must not stop the start.
     let Ok(book) = book() else {
@@ -370,16 +379,6 @@ pub fn adopt(c: &Connection) -> Result<()> {
         "DELETE FROM watch_vehicles WHERE watch NOT IN (SELECT value FROM json_each(?))",
         [json!(ids).to_string()],
     )?;
-    if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < 2 {
-        let mut add = tx.prepare("INSERT OR IGNORE INTO watch_vehicles VALUES(?,?)")?;
-        for w in &book.watches {
-            for vehicle in scrape::earlier(&tx, &w.search())? {
-                add.execute([&w.id, &vehicle])?;
-            }
-        }
-        drop(add);
-        tx.pragma_update(None, "user_version", 2)?;
-    }
     tx.commit()?;
     Ok(())
 }
@@ -551,10 +550,22 @@ pub fn init(c: &Connection) -> Result<()> {
 }
 #[derive(Serialize)]
 pub struct Check {
-    watch: String,
-    checked: String,
+    pub watch: String,
+    // In local time, without an offset.
+    pub checked: String,
     vehicles: i64,
     problem: Option<String>,
+}
+#[cfg(test)]
+impl Check {
+    pub fn at(watch: &str, checked: &str) -> Self {
+        Self {
+            watch: watch.into(),
+            checked: checked.into(),
+            vehicles: 0,
+            problem: None,
+        }
+    }
 }
 pub fn checks(c: &Connection) -> Result<Vec<Check>> {
     let mut st = c.prepare_cached("SELECT watch,checked,vehicles,problem FROM watch_checks")?;
@@ -570,266 +581,14 @@ pub fn checks(c: &Connection) -> Result<Vec<Check>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-const OLD: [&str; 3] = ["searches.json", "alerts.json", "schedule.json"];
-
-// Turn the separate searches, alert rules and schedules into watches, once.
-// The old files stay beside the new one under another name.
-pub fn convert() -> Result<()> {
-    if path(FILE).try_exists()? {
-        return Ok(());
-    }
-    // An interrupted save by the previous version left its originals here.
-    let journal = config("watch-rollback.json")?;
-    let read = |name: &str| match journal.get(name) {
-        Some(value) => Ok(value.clone()),
-        None => config(name),
-    };
-    let [searches, alerts, schedule] = [read(OLD[0])?, read(OLD[1])?, read(OLD[2])?];
-    if searches.is_null() && alerts.is_null() {
-        return Ok(());
-    }
-    let document = converted(&searches, &alerts, &schedule)?;
-    write(&document)?;
-    for name in OLD.iter().chain(&["watch-rollback.json"]) {
-        if path(name).try_exists()? {
-            fs::rename(path(name), path(&format!("{name}.before-watches")))?;
-        }
-    }
-    eprintln!(
-        "Converted searches and alert rules into {} watches",
-        document["watches"].as_array().map_or(0, Vec::len)
+// Versions before watches used these files. Starting without their contents
+// would look like losing them.
+pub fn refuse_old_files() -> Result<()> {
+    let old = ["searches.json", "alerts.json"];
+    ensure!(
+        path(FILE).exists() || !old.iter().any(|name| path(name).exists()),
+        OUTDATED
     );
-    Ok(())
-}
-
-#[derive(Clone)]
-struct Cadence {
-    interval: u32,
-    paused: bool,
-    hour: u32,
-    minute: u32,
-    channels: Vec<String>,
-}
-fn cadence(job: &V, name: &str) -> Cadence {
-    let number = |v: &V, or: u32| v.as_u64().map_or(or, |n| n as u32);
-    let every = notify::CHANNELS.map(String::from).to_vec();
-    if let Some(rows) = job["rows"].as_array() {
-        if let Some(r) = rows.iter().find(|r| r["name"] == name) {
-            let resume = number(&r["resume_interval"], 0);
-            let interval = number(&r["interval"], 0);
-            return Cadence {
-                interval: if interval == 0 { resume } else { interval },
-                paused: interval == 0 && resume > 0,
-                hour: number(&r["hour"], 18),
-                minute: number(&r["minute"], 0),
-                channels: serde_json::from_value(r["channels"].clone()).unwrap_or(every),
-            };
-        }
-    } else if job["enabled"] == true
-        && job["filter_names"]
-            .as_array()
-            .is_none_or(|a| a.is_empty() || a.contains(&json!(name)))
-    {
-        return Cadence {
-            interval: 1440,
-            paused: false,
-            hour: number(&job["hour"], 18),
-            minute: number(&job["minute"], 0),
-            channels: every,
-        };
-    }
-    Cadence {
-        interval: 0,
-        paused: false,
-        hour: 18,
-        minute: 0,
-        channels: every,
-    }
-}
-
-// Everything about the vehicle that both kinds of record could describe.
-fn vehicle_key(f: &Filter) -> Result<V> {
-    let compact = |s: &str| vehicle::compact(s).to_lowercase();
-    let mut models: Vec<_> = f.models()?.into_iter().map(compact).collect();
-    models.sort();
-    let attributes: std::collections::BTreeMap<_, _> = f
-        .attributes
-        .iter()
-        .map(|(k, v)| (k, v.to_lowercase()))
-        .collect();
-    Ok(json!([
-        f.vehicle_type,
-        compact(f.make.as_deref().unwrap_or("")),
-        models,
-        attributes,
-        f.year_min,
-        f.year_max,
-        f.max_kms,
-        f.region_id,
-        f.classifieds,
-        f.engine_size_min,
-        f.engine_size_max
-    ]))
-}
-
-fn converted(searches: &V, alerts: &V, schedule: &V) -> Result<V> {
-    let list = |v: &V| -> Result<Vec<Filter>> {
-        Ok(if v.is_null() {
-            vec![]
-        } else {
-            serde_json::from_value(v.clone())?
-        })
-    };
-    let searches_list = list(&searches["filter_sets"]).context("Check searches.json")?;
-    let mut rules = list(alerts).context("Check alerts.json")?;
-    let mut pairs: Vec<(Option<Filter>, Option<Filter>)> = Vec::new();
-    for s in &searches_list {
-        let key = vehicle_key(s)?;
-        let mut same = Vec::new();
-        for (i, r) in rules.iter().enumerate() {
-            if vehicle_key(r)? == key {
-                same.push(i);
-            }
-        }
-        let pick = same
-            .iter()
-            .find(|&&i| rules[i].name == s.name)
-            .or(same.first())
-            .copied();
-        pairs.push((Some(s.clone()), pick.map(|i| rules.remove(i))));
-    }
-    pairs.extend(rules.into_iter().map(|r| (None, Some(r))));
-
-    let mut watches: Vec<V> = Vec::new();
-    for (search, rule) in pairs {
-        let source = search.as_ref().or(rule.as_ref()).unwrap();
-        let checks = search
-            .as_ref()
-            .map(|s| cadence(&schedule["scraper"], &s.name));
-        let sends = rule.as_ref().map(|r| cadence(&schedule["mailer"], &r.name));
-        let when = match (checks, &sends) {
-            (Some(c), _) if c.interval > 0 => c,
-            // The rule relied on another search. Check once a day, never at
-            // the pace of the digest.
-            (_, Some(s)) if s.interval > 0 => Cadence {
-                interval: 1440,
-                ..s.clone()
-            },
-            (Some(c), _) => c,
-            _ => cadence(&V::Null, ""),
-        };
-        // The search ceiling also limited what the rule could report.
-        let limits = [search.as_ref(), rule.as_ref()];
-        let mut alert = Alert {
-            min_price: limits.iter().flatten().filter_map(|f| f.min_price).max(),
-            max_price: limits.iter().flatten().filter_map(|f| f.max_price).min(),
-            ..Alert::default()
-        };
-        if let (Some(r), Some(s)) = (&rule, &sends) {
-            alert.mode = if r.all_matches {
-                Mode::All
-            } else {
-                Mode::Deals
-            };
-            alert.days_back = r.days_back;
-            alert.min_discount = r.min_discount;
-            alert.min_comps = r.min_comps.map(|n| n.max(2));
-            // Never start sending something that was only sent by hand.
-            if s.interval > 0 && !s.paused {
-                alert.channels = s.channels.clone();
-            }
-        }
-        let free = |field: &str, wanted: &str| {
-            let mut name = wanted.to_owned();
-            let mut n = 2;
-            while watches.iter().any(|w| {
-                w[field]
-                    .as_str()
-                    .is_some_and(|v| v.eq_ignore_ascii_case(&name))
-            }) {
-                name = format!("{wanted} {n}");
-                n += 1;
-            }
-            name
-        };
-        let mut filter = source.clone();
-        (filter.min_price, filter.max_price) = (None, None);
-        (filter.days_back, filter.min_discount, filter.min_comps) = (None, None, None);
-        filter.all_matches = false;
-        let watch = Watch {
-            // The rule's name is what its sent history is filed under.
-            id: free("id", &rule.as_ref().unwrap_or(source).name),
-            name: free("name", source.name.trim()),
-            filter,
-            alert,
-            interval: when.interval,
-            hour: when.hour,
-            minute: when.minute,
-            paused: when.paused,
-        };
-        watches.push(stored(&watch)?);
-    }
-    let document =
-        json!({"watches":watches,"max_pages":searches["max_pages"].as_u64().unwrap_or(10)});
-    serde_json::from_value::<Book>(document.clone())?.validate()?;
-    Ok(document)
-}
-
-#[test]
-fn converts_searches_rules_and_schedules() -> Result<()> {
-    let searches = json!({"max_pages":7,"filter_sets":[
-        {"name":"BMW i8","make":"bmw","model":"i8","max_kms":140000,"max_price":100000,"year_min":2014,"classifieds":null},
-        {"name":"Miata","make":"mazda","model":"mx-5","max_price":25000},
-        {"name":"Maserati","make":"maserati","max_price":20000},
-        {"name":"Bikes","make":"cf-moto","vehicle_type":"motorcycle","category":"sports"}
-    ]});
-    let alerts = json!([
-        {"name":"BMW i8","make":"BMW","model":"I8","max_kms":140000,"max_price":90000,"year_min":2014,"km_window":50000,"min_comps":2},
-        {"name":"Mazda MX-5","make":"mazda","model":"MX5","all_matches":true},
-        {"name":"Porsche","make":"porsche","model":"911"},
-        {"name":"By hand","make":"audi"}
-    ]);
-    let schedule = json!({
-        "scraper":{"rows":[
-            {"name":"BMW i8","interval":1440,"hour":18,"minute":5},
-            {"name":"Miata","interval":0,"resume_interval":60,"hour":18,"minute":0},
-            {"name":"Maserati","interval":240,"hour":18,"minute":0}]},
-        "mailer":{"rows":[
-            {"name":"BMW i8","interval":15,"hour":19,"minute":6,"channels":["email"]},
-            {"name":"Mazda MX-5","interval":1440,"hour":19,"minute":0,"channels":["email","discord"]},
-            {"name":"Porsche","interval":15,"hour":7,"minute":30,"channels":["discord"]}]}
-    });
-    let v = converted(&searches, &alerts, &schedule)?;
-    assert_eq!(v["max_pages"], 7);
-    let w = &v["watches"];
-    assert_eq!(w.as_array().unwrap().len(), 6);
-    // One record, checked at the pace of its search, with the lower limit.
-    assert_eq!(
-        w[0],
-        json!({"id":"BMW i8","name":"BMW i8","interval":1440,"hour":18,"minute":5,
-        "filter":{"make":"bmw","model":"i8","max_kms":140000,"year_min":2014,"vehicle_type":"car"},
-        "alert":{"mode":"deals","max_price":90000,"min_comps":2,"channels":["email"]}})
-    );
-    // Different names for one vehicle. The id keeps the sent history.
-    assert_eq!(w[1]["id"], "Mazda MX-5");
-    assert_eq!(w[1]["name"], "Miata");
-    assert_eq!(w[1]["alert"]["mode"], "all");
-    assert_eq!(w[1]["alert"]["max_price"], 25000);
-    assert_eq!(w[1]["interval"], 60);
-    assert_eq!(w[1]["paused"], true);
-    // A search without a rule never starts sending.
-    assert_eq!(w[2]["alert"], json!({"mode":"off","max_price":20000}));
-    assert_eq!(w[3]["interval"], 0);
-    // A rule without a search gets one, but not every 15 minutes.
-    assert_eq!(w[4]["interval"], 1440);
-    assert_eq!(w[4]["hour"], 7);
-    assert_eq!(w[5]["alert"]["mode"], "deals");
-    assert!(w[5]["alert"].get("channels").is_none());
-    let legacy = json!({"scraper":{"enabled":true,"hour":8,"minute":30,"filter_names":["Miata"]}});
-    let v = converted(&searches, &V::Null, &legacy)?;
-    assert_eq!(v["watches"][1]["interval"], 1440);
-    assert_eq!(v["watches"][1]["hour"], 8);
-    assert_eq!(v["watches"][2]["interval"], 0);
     Ok(())
 }
 

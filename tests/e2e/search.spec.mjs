@@ -1,6 +1,8 @@
 // Real server and Chromium against the fake Trade Me.
 import {suite,test} from 'node:test'
 import assert from 'node:assert/strict'
+import {join} from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {startApp} from '../world/app.mjs'
 import {car,fakeTradeMe,market} from '../world/trademe.mjs'
@@ -54,17 +56,42 @@ suite('searches',{concurrency:2},()=>{
   assert.equal(health.busy,true)
  })
 
- test('S-04 changed price and mileage update the vehicle and refetch its details',async t=>{
+ test('S-24 each results page appears before the next one has loaded',async t=>{
+  const site=await fakeTradeMe(t,market()),app=await startApp(t,{site})
+  await app.addWatch(mx5)
+  site.answer=url=>url.searchParams.get('page')==='2'
+  await app.post('scraper')
+  await app.until('the first page',10,async()=>(await app.listings()).size===3)
+  assert.equal((await app.get('health')).busy,true)
+ })
+
+ test('S-25 old details are read again a few at a time',async t=>{
+  const {app,site}=await start(t,{cars:Array.from({length:25},(_,i)=>car(101+i,{km:60000+i*1000}))})
+  await app.stop()
+  const db=new DatabaseSync(join(app.data,'motorwatch.db'))
+  db.exec('UPDATE listings SET details_at=unixepoch()-40*86400')
+  db.close()
+  await app.launch()
+  const read=[]
+  for(let i=0;i<3;i++){
+   site.requests.length=0
+   await app.run('scraper')
+   read.push(site.details())
+  }
+  assert.deepEqual(read.map(ids=>ids.length),[20,5,0])
+  assert.equal(new Set(read.flat()).size,25)
+ })
+
+ test('S-04 a changed mileage reads the details again, and a changed price does not',async t=>{
   const {app,site}=await start(t)
-  site.cars=site.cars.map(c=>c.id==='101'?{...c,price:19000,specs:{Transmission:'Automatic'}}:c.id==='102'?{...c,km:61500}:c)
+  site.cars=site.cars.map(c=>c.id==='101'?{...c,price:19000}:c.id==='102'?{...c,km:61500}:c)
   site.requests.length=0
   assert.match(await app.run('scraper'),/^4 listings seen, 0 new, 0 closed/)
   const listings=await app.listings()
   assert.equal(listings.get('101').price,19000)
-  assert.equal(listings.get('101').transmission,'Automatic')
+  assert.equal(listings.get('101').transmission,'Manual')
   assert.equal(listings.get('102').kilometres,61500)
-  // Unchanged vehicles keep their stored details.
-  assert.deepEqual(site.details().sort(),['101','102'])
+  assert.deepEqual(site.details(),['102'])
  })
 
  test('S-21 every price change is kept, and a drop counts from the last rise',async t=>{

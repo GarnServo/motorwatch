@@ -99,9 +99,7 @@ pub fn manage(req: &mut tiny_http::Request) -> Result<String> {
         _ => anyhow::bail!("Unknown access action"),
     }
     if args["action"] != "status" {
-        let tmp = path("mcp-access.json.tmp");
-        fs::write(&tmp, serde_json::to_vec(&next)?)?;
-        fs::rename(tmp, path(FILE))?;
+        replace_config(FILE, &serde_json::to_vec(&next)?)?;
         *policy = next;
     }
     let clients = policy
