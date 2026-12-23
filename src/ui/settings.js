@@ -7,6 +7,13 @@ import { openSheet } from './dialogs.js'
 
 const depths=[[1,'First page only'],[3,'Up to 3 pages'],[5,'Up to 5 pages'],[10,'Up to 10 pages'],[25,'Up to 25 pages'],[50,'Up to 50 pages'],[100,'Up to 100 pages']]
 
+// Drawing the same thing again would close an open choice and lose the focus.
+function draw(box,markup){
+ if(box.markup===markup)return
+ box.markup=markup
+ box.innerHTML=markup
+}
+
 export function createSettings({render}){
  function settings(){
   if(!$('#settings')){
@@ -28,6 +35,7 @@ export function createSettings({render}){
     try{appState.config=await api('settings',{key:'pages',previous:appState.config.max_pages,value:+e.target.value})}
     catch(e){error(e)}
     settings()
+    e.target.value=appState.config.max_pages
    }
    import('./ai.js').then(({integration})=>{
     const root=$('#ai')
@@ -36,11 +44,11 @@ export function createSettings({render}){
   }
   const pages=appState.config.max_pages
   const choices=depths.some(([n])=>n===pages)?depths:[...depths,[pages,'Up to '+pages+' pages']].sort((a,b)=>a[0]-b[0])
-  $('#pages').innerHTML=choices.map(([n,label])=>`<option value="${n}" ${n===pages?'selected':''}>${label}</option>`).join('')
-  $('#channels').innerHTML=Object.entries(channelNames).map(([k,label])=>{
+  draw($('#pages'),choices.map(([n,label])=>`<option value="${n}" ${n===pages?'selected':''}>${label}</option>`).join(''))
+  draw($('#channels'),Object.entries(channelNames).map(([k,label])=>{
    const v=appState.channels[k]
    return `<div class="line block"><div><h3>${label} <span class="tag ${v.enabled?'good':''}">${v.enabled?'On':v.configured?'Off':'Not set up'}</span></h3><p>${k==='email'?esc(v.email_to||'Send through your email provider'):k==='discord'?'Post to a Discord channel':'Send JSON to an address over HTTPS'}</p></div><div class="line">${v.configured?btn('test:'+k,'Send test'):''}${btn('channel:'+k,(v.configured?'Edit':'Set up')+'<span class="sr"> '+label+'</span>','',v.configured?'':'primary')}</div></div>`
-  }).join('')
+  }).join(''))
  }
 
  const providers={

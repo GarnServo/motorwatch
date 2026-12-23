@@ -41,7 +41,7 @@ suite('dashboard',{concurrency:2},()=>{
   assert.deepEqual(new URL(page.url()).pathname,'/watches')
   const [watch]=await app.watches()
   assert.deepEqual([watch.name,watch.interval,watch.alert.mode,watch.alert.channels],['Mazda MX-5',1440,'deals',['generic']])
-  await page.getByRole('link',{name:'Vehicles'}).click()
+  await page.getByRole('link',{name:'Vehicles',exact:true}).click()
   await shows(app,page,['104','101','102','103'])
  })
 
@@ -87,7 +87,7 @@ suite('dashboard',{concurrency:2},()=>{
   await button(page,'Delete').click()
   await page.getByRole('button',{name:'Delete watch',exact:true}).click()
   await see(page,'Nothing to watch yet')
-  await page.getByRole('link',{name:'Vehicles'}).click()
+  await page.getByRole('link',{name:'Vehicles',exact:true}).click()
   await shows(app,page,['104','101','102','103'])
  })
 
@@ -322,6 +322,18 @@ suite('dashboard',{concurrency:2},()=>{
   assert.equal(await page.getByLabel('Pages to read').inputValue(),'3')
  })
 
+ test('P-19 a check that ends leaves the focus and an open choice in Settings alone',async t=>{
+  const {app}=await collected(t,{channels:['generic']}),page=await openPage(t,app,'/settings')
+  for(const control of [button(page,'Send test'),page.locator('#pages')]){
+   await control.focus()
+   const same=await control.evaluateHandle(node=>[node,node.firstElementChild])
+   await app.run('scraper')
+   await page.waitForTimeout(500)
+   assert.deepEqual(await same.evaluate(([node,child])=>({focus:document.activeElement===node,shown:node.isConnected,choices:!child||child.isConnected})),
+    {focus:true,shown:true,choices:true})
+  }
+ })
+
  test('L-01 L-10 the buttons that narrow, reset, check and reload the list',async t=>{
   const cars=[...market(),car(301,{make:'toyota',model:'prius'}),car(302,{make:'toyota',model:'prius',price:21000})]
   const {app}=await collected(t,{cars,watch:{name:'Cars',filter:{}}})
@@ -414,7 +426,7 @@ suite('dashboard',{concurrency:2},()=>{
   assert.equal(await page.locator('#health').textContent(),'Disconnected')
   await page.unroute('**/api/events')
   await page.locator('#health',{hasText:'Server online'}).waitFor()
-  await page.getByRole('link',{name:'Vehicles'}).click()
+  await page.getByRole('link',{name:'Vehicles',exact:true}).click()
   await app.run('scraper')
   await shows(app,page,['104','101','102','103'])
  })
@@ -498,7 +510,7 @@ suite('dashboard',{concurrency:2},()=>{
   await page.getByRole('heading',{name:'Watches',level:1}).waitFor()
   assert.deepEqual((await app.watches()).map(w=>w.id),[kept.id])
   assert.deepEqual([...(await app.listings()).keys()],['101'])
-  await page.getByRole('link',{name:'Vehicles'}).click()
+  await page.getByRole('link',{name:'Vehicles',exact:true}).click()
   await shows(app,page,['101'])
  })
 
@@ -678,6 +690,23 @@ suite('dashboard',{concurrency:2},()=>{
   assert.equal(await button(box,'Show more').count(),0)
  })
 
+ test('L-16 the description keeps its formatting in a browser without setHTML',async t=>{
+  const {app}=await collected(t,{cars:[car(101,{about:'<p>One <strong>careful</strong> owner</p><ul><li>Tow bar</li></ul>'})]}),page=await openPage(t,app)
+  await page.addInitScript(()=>{delete Element.prototype.setHTML})
+  // What an altered database could hold.
+  const db=new DatabaseSync(join(app.data,'motorwatch.db'))
+  db.prepare("UPDATE listings SET description=description||?").run('<p onclick="hacked=1" class="x">End<img src=x onerror="hacked=1"><script>hacked=1</script><a href="javascript:1">link</a></p><style>*{display:none}</style>')
+  db.close()
+  await page.goto(app.base+'/?vehicle=101')
+  const box=page.getByRole('region',{name:'Description'})
+  await see(box,'careful')
+  assert.equal(await box.locator('strong').innerText(),'careful')
+  assert.deepEqual(await box.getByRole('listitem').allInnerTexts(),['Tow bar'])
+  await see(box,'End')
+  assert.equal(await box.locator('img,script,a,style,[onclick],.x').count(),0)
+  assert.equal(await page.evaluate(()=>window.hacked),undefined)
+ })
+
  test('L-17 the next and previous vehicles open from the vehicle itself',async t=>{
   const cars=Array.from({length:12},(_,i)=>car(101+i,{price:15000+i*500,km:60000+i}))
   const {app}=await collected(t,{cars}),page=await openPage(t,app,'/?sort=price.up'),dialog=page.getByRole('dialog')
@@ -806,6 +835,48 @@ suite('dashboard',{concurrency:2},()=>{
   await loaded(['1101','1091','1111'])
   await page.keyboard.press('ArrowRight')
   await see(dialog,'11 of 12')
+ })
+
+ test('L-29 the large photo starts to load before the details arrive',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app),dialog=page.getByRole('dialog'),large=[]
+  page.on('request',request=>{if(request.url().includes('/1024sq/'))large.push(request.url().split('/').at(-1))})
+  let answer
+  const held=new Promise(done=>{answer=done})
+  await page.route('**/api/vehicle',async route=>{await held;await route.continue()})
+  await page.getByRole('link',{name:/listing 104$/}).first().click()
+  await app.until('the large photo',5,async()=>large.includes('1041.jpg'))
+  answer()
+  await see(dialog,'Listing history')
+  await dialog.locator('img.hero').waitFor()
+  // The gallery shows the photo that was already there.
+  assert.equal(large.filter(file=>file==='1041.jpg').length,1)
+ })
+
+ test('L-30 a vehicle under the pointer stays there when new ones arrive above it',async t=>{
+  const cars=Array.from({length:24},(_,i)=>car(101+i,{price:15000+i*500,km:60000+i}))
+  const {app,site}=await collected(t,{cars}),page=await openPage(t,app,'/?sort=price.up')
+  const top=id=>page.locator(`#results tr[data-id="${id}"]`).evaluate(row=>Math.round(row.getBoundingClientRect().top))
+  let next=201
+  const arrive=async price=>{
+   const id=next++
+   site.cars=[...site.cars,car(id,{price,km:50000})]
+   await app.run('scraper')
+   await page.locator(`#results tr[data-id="${id}"]`).waitFor()
+   await page.waitForTimeout(300)
+  }
+  // From the top of the page, and from further down.
+  for(const [id,scroll] of [['102',0],['105',400]]){
+   await page.evaluate(y=>scrollTo(0,y),scroll)
+   await page.locator(`#results tr[data-id="${id}"] .place`).hover()
+   const before=await top(id)
+   await arrive(9000+next)
+   assert.ok(Math.abs(await top(id)-before)<=1,`${id} moved from ${before} to ${await top(id)}`)
+  }
+  // Without a pointer on the list, new vehicles appear at the top as usual.
+  await page.evaluate(()=>scrollTo(0,0))
+  await page.mouse.move(5,5)
+  await arrive(8000)
+  assert.equal(await page.evaluate(()=>scrollY),0)
  })
 
  test('P-15 a dialog opened right after closing a vehicle stays open',async t=>{
@@ -1163,7 +1234,7 @@ suite('dashboard',{concurrency:2},()=>{
   // Saving starts the first check. One motorcycle does not say that it is new.
   await page.locator('.watch dd b',{hasText:'2'}).waitFor()
   await app.idle()
-  await page.getByRole('link',{name:'Vehicles'}).click()
+  await page.getByRole('link',{name:'Vehicles',exact:true}).click()
   await shows(app,page,['951'])
   await page.getByRole('link',{name:'Watches'}).click()
   await page.getByRole('link',{name:/^Edit/}).click()

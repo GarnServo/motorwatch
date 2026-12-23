@@ -2,13 +2,21 @@ import { appState } from './state.js'
 import { $, icon } from './view.js'
 import { api } from './api.js'
 
+// A disabled button loses the focus. Give it back when the job ends, unless it went elsewhere.
+let waiting
 function status(){
  appState.busy=appState.runs.some(r=>r.result==='running')
  $('#health').className=appState.online?'':'off'
  $('#health').textContent=!appState.online?'Disconnected':appState.busy?'Job running':'Server online'
  const active=appState.config.watches.filter(w=>w.interval&&!w.paused).length
  $('#next').textContent=active?active+(active===1?' watch':' watches')+' on schedule':'Nothing scheduled'
- document.querySelectorAll('[data-act="scraper"],[data-act^="check:"],[data-act="mailer"],[data-act^="test:"]').forEach(b=>b.disabled=appState.busy)
+ document.querySelectorAll('[data-act="scraper"],[data-act^="check:"],[data-act="mailer"],[data-act^="test:"]').forEach(b=>{
+  if(appState.busy&&b===document.activeElement)waiting=b
+  b.disabled=appState.busy
+ })
+ if(appState.busy)return
+ if(waiting?.isConnected&&document.activeElement===document.body)waiting.focus({preventScroll:true})
+ waiting=null
 }
 
 let toastTimer,hiddenRun
