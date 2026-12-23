@@ -358,7 +358,9 @@ suite('dashboard',{concurrency:2},()=>{
  test('L-12 a page keeps getting updates when many others are open',async t=>{
   const site=await fakeTradeMe(t,market()),app=await startApp(t,{site}),stop=new AbortController()
   await app.addWatch(mx5)
-  const others=await Promise.all(Array.from({length:16},()=>fetch(app.base+'/api/events',{signal:stop.signal})))
+  // One at a time, so that the first is the oldest.
+  const others=[]
+  for(let i=0;i<16;i++)others.push(await fetch(app.base+'/api/events',{signal:stop.signal}))
   assert.ok(others.every(res=>res.ok))
   const page=await openPage(t,app,'/',{allow:/503/})
   await app.run('scraper')
@@ -933,6 +935,160 @@ suite('dashboard',{concurrency:2},()=>{
   assert.ok(await readOnly.isChecked())
   await mcp.uncheck()
   await readOnly.waitFor({state:'hidden'})
+ })
+
+ test('L-24 each vehicle is compared with others of a similar age',async t=>{
+  const old=(id,price,year=1992)=>car(id,{price,year,km:200000})
+  const {app}=await collected(t,{cars:[...market(),old(201,9000),old(202,10000),old(203,11600,1993),car(301,{price:4000,year:1970})]})
+  const page=await openPage(t,app),cost=id=>page.locator(`#results tr[data-id="${id}"] .cost`)
+  // Cheap for the model, but dearer than the others of its age.
+  await see(cost(203),'$2,100 above')
+  await see(cost(203),'Median $9,500 of 2 similar')
+  await see(cost(104),'$6,000 below')
+  await see(cost(104),'Median $21,000 of 3 similar')
+  await see(cost(301),'Too few similar to compare')
+  // The largest saving comes first. A vehicle without a comparison comes last.
+  await shows(app,page,['104','201','101','202','102','103','203','301'])
+  await page.locator('#results tr[data-id="203"] .title').click()
+  const dialog=page.getByRole('dialog')
+  await see(dialog,'Compared with 2 other active listings')
+  await see(dialog,'$2,100 above')
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({state:'hidden'})
+  // The chart gives the same answer as the list.
+  await page.getByRole('slider').first().focus()
+  await page.keyboard.press('Home')
+  await see(page.locator('#market-peek'),'Too few similar to compare')
+  await page.keyboard.press('ArrowRight')
+  await see(page.locator('#market-peek'),'$1,800 below similar')
+ })
+
+ test('L-25 the page stays still behind an open dialog',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app),dialog=page.getByRole('dialog')
+  await page.setViewportSize({width:1280,height:500})
+  for(const open of [page.locator('#results .title').first(),button(page,'Filters')]){
+   await open.click()
+   await dialog.waitFor()
+   const before=await page.evaluate(()=>scrollY),box=await dialog.boundingBox()
+   // Over the backdrop, then past the end of the dialog itself.
+   for(const [x,y] of [[20,250],[box.x+box.width/2,box.y+box.height/2]]){
+    await page.mouse.move(x,y)
+    for(let i=0;i<4;i++){await page.mouse.wheel(0,900);await page.waitForTimeout(100)}
+   }
+   assert.equal(await page.evaluate(()=>scrollY),before)
+   await page.keyboard.press('Escape')
+   await dialog.waitFor({state:'hidden'})
+  }
+ })
+
+ test('P-16 pages change at once and keep their heading in one place',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app)
+  for(const [width,height] of [[1280,900],[390,844]]){
+   await page.setViewportSize({width,height})
+   const tops={}
+   for(const path of ['/','/watches','/watches/new','/activity','/settings']){
+    await page.goto(app.base+path)
+    await page.locator('#content :is(table,.watch,#watch-form,.run,#integration)').first().waitFor({state:'attached'})
+    tops[path]=await page.locator('h1').evaluate(h=>{const r=document.createRange();r.selectNodeContents(h);const b=r.getBoundingClientRect();return Math.round(b.top+b.height/2)})
+   }
+   assert.ok(Object.values(tops).every(top=>Math.abs(top-tops['/'])<=2),width+' '+JSON.stringify(tops))
+  }
+  await page.setViewportSize({width:1280,height:900})
+  const moving=await page.evaluate(async()=>{
+   document.querySelector('nav a[href="/watches"]').click()
+   while(!document.querySelector('.watch'))await new Promise(done=>setTimeout(done))
+   return !!document.activeViewTransition||document.getAnimations().some(a=>a.effect.pseudoElement?.startsWith('::view-transition'))
+  })
+  assert.equal(moving,false)
+ })
+
+ test('P-17 hyphens in names keep their natural width and prices stay aligned',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app)
+  await page.locator('#results .title').first().waitFor()
+  const [title,narrow,wide]=await page.evaluate(async()=>{
+   await document.fonts.ready
+   const width=(host,text,numerals)=>{
+    const span=document.createElement('span')
+    span.textContent=text
+    if(numerals)span.style.fontVariantNumeric=numerals
+    host.append(span)
+    const {width}=span.getBoundingClientRect()
+    span.remove()
+    return width
+   }
+   const name=document.querySelector('#results .title'),price=document.querySelector('#results .cost b')
+   return [Math.abs(width(name,'-----')-width(name,'-----','normal')),width(price,'11111'),width(price,'88888')]
+  })
+  assert.ok(title<.1,'hyphens differ by '+title)
+  assert.ok(Math.abs(narrow-wide)<.1,narrow+' '+wide)
+ })
+
+ test('L-26 a chart reached with the keyboard keeps its preview when the page scrolls to it',async t=>{
+  const {app}=await collected(t),page=await openPage(t,app),peek=page.locator('#market-peek'),chart=page.getByRole('slider').first()
+  await page.setViewportSize({width:1280,height:500})
+  await chart.focus()
+  await page.keyboard.press('Home')
+  await peek.waitFor()
+  await page.keyboard.press('Escape')
+  await peek.waitFor({state:'hidden'})
+  const frames=()=>page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))))
+  await page.locator('#results .bookmark button').last().focus()
+  await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight))
+  await frames()
+  const before=await page.evaluate(()=>scrollY)
+  await chart.focus()
+  await frames()
+  assert.ok(await page.evaluate(()=>scrollY)<before,'the page scrolled to the chart')
+  assert.equal(await peek.isVisible(),true)
+  const [near,at]=[await peek.boundingBox(),await chart.boundingBox()]
+  assert.ok(near.y>=0&&near.y+near.height<=500&&Math.min(Math.abs(near.y-at.y-at.height),Math.abs(at.y-near.y-near.height))<30,JSON.stringify([near,at]))
+  // Scrolling the chart out of sight closes the preview.
+  await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight))
+  await peek.waitFor({state:'hidden'})
+ })
+
+ test('C-20 L-27 P-18 an update that arrives while the mouse is down does not lose the click',async t=>{
+  const {app,site}=await collected(t),page=await openPage(t,app)
+  // Press, let a check change what is under the pointer, then let go.
+  const press=async(target,change)=>{
+   await target.scrollIntoViewIfNeeded()
+   const box=await target.boundingBox()
+   await page.mouse.move(box.x+box.width/2,box.y+box.height/2)
+   await page.mouse.down()
+   await change()
+   await page.waitForTimeout(1500)
+   await page.mouse.up()
+  }
+  const reprice=price=>async()=>{
+   site.cars=site.cars.map(c=>({...c,price:c.price+price}))
+   await app.run('scraper')
+  }
+  await press(page.locator('#results tr[data-id="103"] .title'),reprice(100))
+  await page.waitForURL('**/?vehicle=103')
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog').waitFor({state:'hidden'})
+  // The list catches up afterwards.
+  await see(page.locator('#results tr[data-id="103"]'),'$22,100')
+
+  await page.goto(app.base+'/activity')
+  await press(page.locator('.run a[href]').first(),reprice(100))
+  await page.waitForURL(url=>url.pathname!=='/activity')
+
+  await page.goto(app.base+'/watches')
+  // A press on plain text still shows the new state.
+  await press(page.locator('.watch dt').first(),async()=>{
+   const [watch]=await app.watches()
+   await app.saveWatch(watch,{...watch,name:'Renamed'})
+   await app.run('scraper')
+  })
+  await page.getByRole('heading',{name:'Renamed'}).waitFor()
+  await press(page.getByRole('link',{name:/^Edit/}),async()=>{
+   const [watch]=await app.watches()
+   await app.saveWatch(watch,{...watch,name:'Again'})
+   await app.run('scraper')
+  })
+  await page.waitForURL('**/watches/*')
+  await page.locator('#watch-form').waitFor()
  })
 
  const axe=readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'),'utf8')

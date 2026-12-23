@@ -133,7 +133,7 @@ A watch holds everything about one kind of vehicle: what to look for, how often 
 4. Choose when to be told, how often to check and which channels to use. Select **Create watch**. Motorwatch checks new names with Trade Me, saves the watch and starts its first check.
 5. Open **Vehicles** to see the results. The name of a watch and its vehicle count open only what that watch found. They appear while the check is running, and their details fill in afterwards. **Activity** shows the new vehicles of each day, what each watch found and how long the check took. Checks that found nothing new are folded together.
 
-Each eligible vehicle shows its asking price, the model median, the gap and the number of priced listings. Use **Filters** to narrow the list. Active filters appear above the results and can be removed one by one. The page address holds the filters, the sort order and the open vehicle, so you can bookmark a view, share it between tabs or use the Back button.
+Each eligible vehicle shows its asking price, the median of similar vehicles, the gap and how many there are. Use **Filters** to narrow the list. Active filters appear above the results and can be removed one by one. The page address holds the filters, the sort order and the open vehicle, so you can bookmark a view, share it between tabs or use the Back button.
 
 A vehicle whose seller has lowered the price shows how far it has come down since the price last went up. Motorwatch records price changes from the first check after this feature was installed, except on auctions, where the price is the current bid.
 
@@ -203,11 +203,11 @@ Each channel receives a listing once at a given price, even when several watches
 
 ## How price comparisons work
 
-**Vehicles** groups active, priced vehicles by make and model and excludes known auctions. Specification filters change the comparison group. Price and location filters narrow the rows you see.
+**Vehicles** compares each vehicle with the other active, priced vehicles of the same make and model, up to two years older or newer. Known auctions are excluded and at least two others are needed. Specification filters change the comparison group. Price and location filters narrow the rows you see. The price cards above the list show the median of the whole model.
 
-**Deals** exclude the vehicle under review. The watch compares other active listings of the same make, model, and sale type within the selected year and mileage limits. At least two comparisons must qualify. A vehicle missing a required specification cannot match that filter.
+**Deals** use the rules of each watch. The watch compares other active listings of the same make, model, and sale type within the selected year and mileage limits. At least two comparisons must qualify. A vehicle missing a required specification cannot match that filter.
 
-For example, a $10,000 listing alongside $12,000 and $16,000 listings has an active model median of $12,000. If both other cars qualify for the watch, the deal median is $14,000. When several watches match, the deal names the one supplying the displayed comparison. A channel can receive a different comparison if its first eligible watch differs. Sending rechecks eligibility and previous deliveries.
+For example, a $10,000 listing alongside $12,000 and $16,000 listings of a similar year is compared with a median of $14,000. The price card of that model shows $12,000, because it includes all three. When several watches match, the deal names the one supplying the displayed comparison. A channel can receive a different comparison if its first eligible watch differs. Sending rechecks eligibility and previous deliveries.
 
 Motorwatch can reuse vehicle details for seven days when price, mileage and cover photo stay unchanged. Details include the description that the seller wrote. Vehicles collected before descriptions were supported get theirs at the next check that finds them. A changed cover triggers a refresh. If a detail page supplies specifications without photos, Motorwatch retries on the next scrape after 24 hours and keeps any known gallery for the same cover.
 

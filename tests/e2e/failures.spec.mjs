@@ -66,6 +66,8 @@ suite('failures',{concurrency:2},()=>{
    return !readlinkSync(`/proc/${pid}/exe`).endsWith('/motors')&&readFileSync(`/proc/${pid}/environ`,'utf8').includes(dir+'/tmp')
   }catch{return false}
  })
+ // Without coverage, the server's own profile lands in the same folder.
+ const leftBehind=app=>readdirSync(join(app.dir,'tmp')).filter(name=>!name.endsWith('.profraw'))
  test('S-13 a browser that does not start is reported, and the next run works',async t=>{
   const {app}=await start(t,[mx5])
   app.driver('exit 1\n')
@@ -73,7 +75,17 @@ suite('failures',{concurrency:2},()=>{
   app.workingDriver()
   assert.match(await app.run('scraper'),/^4 listings seen/)
   await app.until('the browser to close',10,()=>running(app.dir).length===0)
-  assert.deepEqual(readdirSync(join(app.dir,'tmp')),[])
+  assert.deepEqual(leftBehind(app),[])
+ })
+
+ test('S-23 a browser process that closes late leaves no files behind',async t=>{
+  const {app}=await start(t,[mx5])
+  // This one outlives the driver, then writes to the browser's temporary folder.
+  app.driver(`(while kill -0 $$ 2>/dev/null; do /bin/sleep .05; done; /bin/sleep .5; /bin/mkdir -p "$TMPDIR/late") &
+exec ${process.execPath} ${join(import.meta.dirname,'../world/driver.mjs')} "$@"\n`)
+  assert.match(await app.run('scraper'),/^4 listings seen/)
+  await app.until('the browser to close',10,()=>running(app.dir).length===0)
+  assert.deepEqual(leftBehind(app),[])
  })
 
  test('S-13 without a browser the search fails with a reason',async t=>{

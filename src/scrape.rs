@@ -4,7 +4,7 @@ pub use history::earlier;
 use std::collections::HashMap;
 use std::process::{Child, Command};
 const DRIVER: &str = "http://127.0.0.1:9515/session";
-// ChromeDriver's own profile teardown can lag behind session deletion.
+// The browser's temporary folder. Its processes can outlive ChromeDriver.
 struct Profile(PathBuf);
 impl Profile {
     fn new() -> Result<Self> {
@@ -22,9 +22,27 @@ impl Profile {
         builder.create(&dir)?;
         Ok(Self(dir))
     }
+    // Every browser process inherits this folder's path from ChromeDriver.
+    fn in_use(&self) -> bool {
+        let dir = self.0.to_string_lossy();
+        let dir = dir.as_bytes();
+        fs::read_dir("/proc").is_ok_and(|all| {
+            all.flatten().any(|process| {
+                fs::read(process.path().join("environ"))
+                    .is_ok_and(|env| env.windows(dir.len()).any(|part| part == dir))
+            })
+        })
+    }
 }
 impl Drop for Profile {
     fn drop(&mut self) {
+        // A process that is still closing would create the folder again.
+        for _ in 0..100 {
+            if !self.in_use() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
         for _ in 0..3 {
             if fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
                 return;

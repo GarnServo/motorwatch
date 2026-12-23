@@ -73,7 +73,7 @@ struct ListingSummary<'a> {
     kilometres: Option<i64>,
     delta: Option<f64>,
     median: Option<f64>,
-    priced: usize,
+    similar: usize,
     #[serde(rename = "inScope")]
     in_scope: bool,
     revision: String,
@@ -498,7 +498,7 @@ struct VehicleDetail<'a> {
     #[serde(rename = "inScope")]
     in_scope: bool,
     median: Option<f64>,
-    priced: usize,
+    similar: usize,
     inventory: String,
     related: Vec<RelatedListing>,
 }
@@ -811,6 +811,9 @@ struct Car {
     price: Option<i64>,
     km: Option<i64>,
     year: Option<i64>,
+    // The other vehicles of the same model and a similar year.
+    similar: usize,
+    median: Option<f64>,
     delta: Option<f64>,
     expired: bool,
     relisted: bool,
@@ -827,7 +830,6 @@ struct Market {
     vehicle_type: VehicleType,
     count: usize,
     by_price: Vec<usize>,
-    median: Option<f64>,
     statistics: MarketStatistics,
     signature: u64,
     revision: String,
@@ -875,6 +877,25 @@ struct Index {
     groups: GroupCounts,
     markets: Vec<usize>,
     revision: String,
+}
+// Deals use the same range of years unless a watch sets another.
+fn similar_years(year: i64) -> std::ops::RangeInclusive<i64> {
+    year.saturating_sub(2)..=year.saturating_add(2)
+}
+// How many other vehicles there are, and their median price. `prices` ascend
+// and hold the vehicle's `own` price once, unless it is not for comparison.
+fn compare(prices: &[i64], own: Option<i64>) -> (usize, Option<f64>) {
+    let n = prices.len() - usize::from(own.is_some());
+    // Leaving out any one of several equal prices gives the same median.
+    let at = |rank: usize| {
+        let price = prices[rank];
+        if own.is_some_and(|own| price >= own) {
+            prices[rank + 1] as f64
+        } else {
+            price as f64
+        }
+    };
+    (n, (n >= 2).then(|| (at(n / 2) + at((n - 1) / 2)) / 2.))
 }
 fn price_bin(price: i64, min: i64, max: i64) -> usize {
     if min == max {
@@ -1125,6 +1146,8 @@ impl Index {
                 auction: s(13) == "auctions",
                 tracked,
                 included: false,
+                similar: 0,
+                median: None,
                 delta: None,
             });
         }
@@ -1458,7 +1481,7 @@ impl Index {
             let price = |i: usize| self.rows[ids[i]].price.unwrap();
             let min = (n > 0).then(|| price(0));
             let max = (n > 0).then(|| price(n - 1));
-            m.median = (n >= 2).then(|| (price(n / 2) as f64 + price((n - 1) / 2) as f64) / 2.);
+            let median = (n >= 2).then(|| (price(n / 2) as f64 + price((n - 1) / 2) as f64) / 2.);
             let mut bins = Vec::new();
             for i in 0..n {
                 let bin = price_bin(price(i), price(0), price(n - 1));
@@ -1480,7 +1503,7 @@ impl Index {
                 PriceDistribution::Bins { bins }
             };
             m.statistics = MarketStatistics {
-                median: m.median,
+                median,
                 min,
                 max,
                 count: m.count,
@@ -1491,14 +1514,35 @@ impl Index {
             m.signature = fingerprint(json!(m.summary(false)));
             m.revision = m.signature.to_string();
         }
+        // The prices around each year, in ascending order like `by_price`.
+        let mut nearby: HashMap<(usize, i64), Vec<i64>> = HashMap::new();
+        for (i, m) in self.models.iter().enumerate() {
+            if !changed(i) {
+                continue;
+            }
+            for v in m.by_price.iter().map(|&i| &self.rows[i]) {
+                let (Some(year), Some(price)) = (v.year, v.price) else {
+                    continue;
+                };
+                for near in similar_years(year) {
+                    nearby.entry((i, near)).or_default().push(price);
+                }
+            }
+        }
         for v in &mut self.rows {
             if !changed(v.model) {
                 continue;
             }
-            v.delta = v
+            let price = v
                 .price
-                .filter(|&p| p > 0 && v.included && !v.expired && !v.auction)
-                .and_then(|p| self.models[v.model].median.map(|m| p as f64 - m))
+                .filter(|&p| p > 0 && v.included && !v.expired && !v.auction);
+            (v.similar, v.median) = v
+                .year
+                .and_then(|year| nearby.get(&(v.model, year)))
+                .map_or((0, None), |prices| {
+                    compare(prices, price.filter(|_| !v.relisted))
+                });
+            v.delta = price.zip(v.median).map(|(p, m)| p as f64 - m);
         }
         self.scope = Some(scope);
         self.sorted_by = None;
@@ -1841,8 +1885,8 @@ impl Index {
                 kilometres: car.km,
                 delta: car.delta,
                 in_scope: car.included,
-                median: self.models[car.model].median,
-                priced: self.models[car.model].by_price.len(),
+                median: car.median,
+                similar: car.similar,
                 revision: String::new(),
             };
             row.revision = fingerprint((
@@ -1865,7 +1909,7 @@ impl Index {
                     row.kilometres,
                     row.delta.map(f64::to_bits),
                     row.median.map(f64::to_bits),
-                    row.priced,
+                    row.similar,
                     row.in_scope,
                 ),
             ))
@@ -1886,8 +1930,8 @@ impl Index {
                 && self
                     .selected_type
                     .is_none_or(|t| self.models[car.model].vehicle_type == t),
-            median: self.models[car.model].median,
-            priced: self.models[car.model].by_price.len(),
+            median: car.median,
+            similar: car.similar,
             inventory: inventory.to_string(),
             related,
         })
@@ -1970,32 +2014,26 @@ fn stored_vehicle<'a>(
 pub(super) fn vehicle_record(c: &Connection, id: &str) -> Result<V> {
     let tx = c.unchecked_transaction()?;
     let (listing, related) = stored_vehicle(&tx, id)?;
-    // Match the outside=true dashboard market using only this make/model.
+    // Match the outside=true dashboard comparison using only this make/model.
     let inventory: i64 = tx.query_row("SELECT listings FROM read_revisions", [], |r| r.get(0))?;
     let make = listing.make.as_deref().map(vehicle::compact);
     let kind = listing.vehicle_type.as_str();
-    let market = " FROM listings WHERE canonical_make IS ?1 COLLATE NOCASE AND canonical_model IS ?2 COLLATE NOCASE AND vehicle_type=?3 AND expired_at IS NULL AND relisted_as IS NULL AND price>0 AND coalesce(listed_as,'')<>'auctions'";
-    let values = params![make, listing.canonical_model, kind];
-    let priced: usize = tx
-        .prepare_cached(&format!("SELECT count(*){market}"))?
-        .query_row(values, |r| r.get(0))?;
-    let median = if priced >= 2 {
-        let mut stmt = tx.prepare_cached(&format!(
-            "SELECT avg(price) FROM (SELECT price{market} ORDER BY price LIMIT ?4 OFFSET ?5)"
-        ))?;
-        stmt.query_row(
+    let years = listing.year.map(similar_years);
+    let prices = tx
+        .prepare_cached("SELECT price FROM listings WHERE canonical_make IS ?1 COLLATE NOCASE AND canonical_model IS ?2 COLLATE NOCASE AND vehicle_type=?3 AND expired_at IS NULL AND relisted_as IS NULL AND price>0 AND coalesce(listed_as,'')<>'auctions' AND year BETWEEN ?4 AND ?5 AND listing_id<>?6 ORDER BY price")?
+        .query_map(
             params![
                 make,
                 listing.canonical_model,
                 kind,
-                2 - priced % 2,
-                (priced - 1) / 2
+                years.as_ref().map(|y| *y.start()),
+                years.as_ref().map(|y| *y.end()),
+                id
             ],
-            |r| r.get::<_, Option<f64>>(0),
+            |r| r.get(0),
         )?
-    } else {
-        None
-    };
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    let (similar, median) = compare(&prices, None);
     let delta = listing
         .price
         .filter(|&p| {
@@ -2009,7 +2047,7 @@ pub(super) fn vehicle_record(c: &Connection, id: &str) -> Result<V> {
         related,
         median,
         delta,
-        priced,
+        similar,
         in_scope: true,
         inventory: inventory.to_string(),
     })?)
@@ -2103,7 +2141,7 @@ fn only_market_changes_rebuild_listings() -> Result<()> {
     let c = Connection::open_in_memory()?;
     super::init(&c)?;
     c.execute_batch(
-        "INSERT INTO listings(listing_id,make,model,price) VALUES('x','a','b',10),('y','a','b',20)",
+        "INSERT INTO listings(listing_id,make,model,price,year) VALUES('x','a','b',10,2016),('y','a','b',20,2016),('w','a','b',40,2017)",
     )?;
     let mut cache = Cache::default();
     let mut args = json!({"scope":{},"tab":"All"});
@@ -2125,11 +2163,11 @@ fn only_market_changes_rebuild_listings() -> Result<()> {
     assert!(get(&mut cache, &args)?.get("markets").is_none());
     assert_eq!(cache.version, version);
     c.execute_batch("BEGIN; DELETE FROM listings; ROLLBACK;")?;
-    assert_eq!(get(&mut cache, &args)?["total"], 2);
+    assert_eq!(get(&mut cache, &args)?["total"], 3);
     assert_eq!(cache.version, version);
     c.execute_batch("UPDATE listings SET price=30 WHERE listing_id='x'")?;
     let repriced = get(&mut cache, &args)?;
-    assert_eq!(repriced["markets"][0]["median"], 25.0);
+    assert_eq!(repriced["markets"][0]["median"], 30.0);
     let revision = |v: &V| {
         v["rows"]
             .as_array()
@@ -2141,7 +2179,7 @@ fn only_market_changes_rebuild_listings() -> Result<()> {
     };
     assert_ne!(revision(&first), revision(&repriced));
     c.execute_batch("DELETE FROM listings WHERE listing_id='x'")?;
-    assert_eq!(get(&mut cache, &args)?["total"], 1);
+    assert_eq!(get(&mut cache, &args)?["total"], 2);
     c.execute_batch("INSERT INTO listings(listing_id,title) VALUES('z','中文')")?;
     args["q"] = json!("中文");
     assert_eq!(get(&mut cache, &args)?["rows"][0]["listing_id"], "z");
@@ -2287,7 +2325,7 @@ fn motorcycle_scope_and_aliases_survive_repricing() -> Result<()> {
         )?)?)
     };
     let all = query(json!({}))?;
-    assert_eq!(all["rows"][0]["median"], 150.);
+    assert_eq!(all["markets"][0]["median"], 150.);
     assert_eq!(all["vehicle_counts"], json!({"car":0,"motorcycle":3}));
     assert_eq!(all["markets"].as_array().unwrap().len(), 2);
     let filtered = query(
@@ -2296,7 +2334,7 @@ fn motorcycle_scope_and_aliases_survive_repricing() -> Result<()> {
     assert_eq!(filtered["total"], 1);
     assert_eq!(filtered["rows"][0]["engine_hours"], 0);
     assert_eq!(filtered["rows"][0]["engine_cc"], 321);
-    assert!(filtered["rows"][0]["median"].is_null());
+    assert!(filtered["markets"][0]["median"].is_null());
     assert_eq!(
         query(json!({"lams":"unknown"}))?["rows"][0]["listing_id"],
         "2"
@@ -2355,7 +2393,9 @@ fn scope_counts_order_and_history() -> Result<()> {
  ('1','BMW','i8',100,'2026','classifieds',NULL,NULL,'{\"Transmission\":\"Manual\"}'),
  ('2','bmw','I8',201,'2026','classifieds',NULL,NULL,NULL),
  ('3','BMW','i8',500,'2025','auctions',NULL,NULL,NULL),
- ('4','BMW','i8',200,'2024','classifieds','2025','1',NULL);")?;
+ ('4','BMW','i8',200,'2024','classifieds','2025','1',NULL),
+ ('5','BMW','i8',150,'2023','classifieds',NULL,NULL,NULL);
+ UPDATE listings SET year=2016;")?;
     let mut cache = Cache::default();
     let mut args = json!({"scope":{},"tab":"All","sort":"delta","dir":-1,"saved":["4"],"size":2});
     let mut query = |a: &V| -> Result<V> {
@@ -2368,14 +2408,17 @@ fn scope_counts_order_and_history() -> Result<()> {
     let data = query(&args)?;
     assert_eq!(
         data["groups"],
-        json!({"Active":3,"Expired":1,"All":4,"Saved":1})
+        json!({"Active":4,"Expired":1,"All":5,"Saved":1})
     );
-    assert_eq!(data["markets"][0]["median"], 150.5);
+    assert_eq!(data["markets"][0]["median"], 150.);
     assert_eq!(data["rows"][0]["listing_id"], "2");
+    // The vehicle itself does not count.
+    assert_eq!(data["rows"][0]["median"], 125.);
+    assert_eq!(data["rows"][0]["similar"], 2);
     args["page"] = json!(1);
     let next = query(&args)?;
-    assert_eq!(next["rows"][0]["listing_id"], "3");
-    assert!(next["rows"][0]["delta"].is_null());
+    assert_eq!(next["rows"][1]["listing_id"], "3");
+    assert!(next["rows"][1]["delta"].is_null());
     args["tab"] = json!("Saved");
     assert_eq!(query(&args)?["rows"][0]["listing_id"], "4");
     args["tab"] = json!("All");
@@ -2647,16 +2690,27 @@ fn direct_vehicle_matches_dashboard() -> Result<()> {
     let c = Connection::open_in_memory()?;
     super::init(&c)?;
     let mut cache = Cache::default();
-    for (i, kind, price) in [
-        ("1", "classifieds", 2500),
-        ("2", "classifieds", 7500),
-        ("3", "auctions", 50),
-        ("4", "classifieds", 4000),
+    for (i, kind, price, year) in [
+        ("1", "classifieds", 2500, Some(2016)),
+        ("2", "classifieds", 7500, Some(2017)),
+        ("3", "auctions", 50, Some(2016)),
+        ("4", "classifieds", 4000, Some(2018)),
+        ("5", "classifieds", 2500, Some(2016)),
+        ("6", "classifieds", 9000, Some(2020)),
+        ("7", "classifieds", 9000, None),
     ] {
-        c.execute("INSERT INTO listings(listing_id,make,model,listed_as,price) VALUES(?,'Nissan','350Z',?,?)",params![i,kind,price])?;
+        c.execute("INSERT INTO listings(listing_id,make,model,listed_as,price,year) VALUES(?,'Nissan','350Z',?,?,?)",params![i,kind,price,year])?;
         let raw = cache.read(&c, "/api/vehicle", json!({"scope":{"outside":true},"id":i}))?;
         assert_eq!(vehicle_record(&c, i)?, serde_json::from_str::<V>(&raw)?);
     }
+    let compared = |id| -> Result<[V; 3]> {
+        let mut v = vehicle_record(&c, id)?;
+        Ok(["similar", "median", "delta"].map(|key| v[key].take()))
+    };
+    // Others within two years, without the auction.
+    assert_eq!(compared("1")?, [json!(3), json!(4000.), json!(-1500.)]);
+    assert_eq!(compared("6")?, [json!(1), V::Null, V::Null]);
+    assert_eq!(compared("7")?, [json!(0), V::Null, V::Null]);
     Ok(())
 }
 
@@ -2677,7 +2731,7 @@ fn motorcycle_markets_keep_trims_separate() -> Result<()> {
     .enumerate()
     {
         c.execute(
-            "INSERT INTO listings(listing_id,make,model,price,url) VALUES(?1,?2,?3,?4,?5)",
+            "INSERT INTO listings(listing_id,make,model,price,url,year) VALUES(?1,?2,?3,?4,?5,2024)",
             params![
                 id,
                 make,
@@ -2692,15 +2746,16 @@ fn motorcycle_markets_keep_trims_separate() -> Result<()> {
         "/api/browse",
         json!({"scope":{"vehicle_type":"motorcycle"},"tab":"All","sort":"price","size":10}),
     )?)?;
-    assert_eq!(vehicle_record(&c, "0")?["median"], 150.);
+    assert_eq!(vehicle_record(&c, "2")?["median"], 450.);
     assert!(data["markets"].as_array().unwrap().iter().any(|m| {
         m["label"]
             .as_str()
             .is_some_and(|label| label.contains("LIMITED EDITION"))
     }));
     assert_eq!(data["markets"].as_array().unwrap().len(), 4);
-    assert_eq!(data["rows"][0]["median"], 150.);
-    assert_eq!(data["rows"][2]["median"], 400.);
+    assert_eq!(data["markets"][0]["median"], 150.);
+    assert_eq!(data["markets"][1]["median"], 400.);
+    assert_eq!(data["rows"][2]["median"], 450.);
     assert!(data["rows"][5]["median"].is_null());
     Ok(())
 }
@@ -2726,7 +2781,7 @@ fn car_markets_match_variants_and_keep_original_details() -> Result<()> {
             "car".to_owned()
         };
         c.execute(
-            "INSERT INTO listings(listing_id,make,model,price,url) VALUES(?,?,?,?,?)",
+            "INSERT INTO listings(listing_id,make,model,price,url,year) VALUES(?,?,?,?,?,2016)",
             params![i, brand, model, 100 * (i + 1), url],
         )?;
     }
@@ -2740,12 +2795,13 @@ fn car_markets_match_variants_and_keep_original_details() -> Result<()> {
     };
     let all = get("")?;
     assert_eq!(all["markets"].as_array().unwrap().len(), 3);
-    assert_eq!(all["rows"][0]["median"], 200.);
+    assert_eq!(all["markets"][0]["median"], 200.);
+    assert_eq!(all["rows"][0]["median"], 250.);
     assert_eq!(get("mx")?["total"], 5);
     assert_eq!(get("mx-5")?["total"], 4);
     assert_eq!(get("mx-5 rf")?["total"], 1);
     let detail = vehicle_record(&c, "0")?;
     assert_eq!(detail["model"], "MX-5");
-    assert_eq!(detail["median"], 200.);
+    assert_eq!(detail["median"], 250.);
     Ok(())
 }

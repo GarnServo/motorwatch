@@ -57,7 +57,7 @@ const marketPeek=(()=>{
   point=c
   open.dataset.act='car:'+c.listing_id
   const details=[c.kilometres!=null?num(c.kilometres)+' km':'',c.transmission,c.location].filter(Boolean).join(' · ')
-  const delta=c.delta===0?'At median':money(Math.abs(c.delta))+(c.delta<0?' below':' above')+' median'
+  const delta=!Number.isFinite(c.delta)?'Too few similar to compare':c.delta===0?'At median of similar':money(Math.abs(c.delta))+(c.delta<0?' below':' above')+' similar'
   name.textContent=c.title||'Listing #'+c.listing_id
   specs.textContent=details
   price.textContent=money(c.price)
@@ -217,13 +217,15 @@ const marketPeek=(()=>{
  document.addEventListener('pointerdown',outside,true)
  document.addEventListener('focusin',outside)
  document.addEventListener('keydown',e=>{if(active&&e.key==='Escape')hide()})
- window.addEventListener('scroll',hide,{passive:true})
- // The market list scrolls sideways on its own. Follow a focused chart, because moving
- // to one with the keyboard can scroll the list.
+ // The page and the market list both scroll by themselves to show a chart that the
+ // keyboard moves to. Follow it while it stays in sight.
  document.addEventListener('scroll',e=>{
-  if(!active||e.target.id!=='summary')return
-  const list=e.target.getBoundingClientRect(),next=active.getBoundingClientRect()
-  if(document.activeElement!==active||next.right>list.right+1||next.left<list.left-1)return hide()
+  const page=e.target===document
+  if(!active||!page&&e.target.id!=='summary')return
+  const list=active.closest('#summary').getBoundingClientRect(),next=active.getBoundingClientRect()
+  // Keys choose a rank and the pointer a place on the chart.
+  const focused=document.activeElement===active&&(!page||target?.rank!=null)
+  if(!focused||next.right>list.right+1||next.left<list.left-1||next.bottom<0||next.top>innerHeight)return hide()
   rect=next
   if(!pop.hidden)dock()
  },{passive:true,capture:true})

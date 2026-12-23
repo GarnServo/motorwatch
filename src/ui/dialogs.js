@@ -184,13 +184,13 @@ export function foldDescription(){
 }
 
 // `stepped` is the direction when another vehicle was already open.
-const market=c=>`<b>Active ${esc(modelLabel(c))} market</b>${comparison(c)}
- ${Number.isFinite(c.delta)&&c.priced?`<p>${num(c.priced)} priced listings, including this vehicle. Watches exclude it and may use a different group.</p>`:''}`
+const market=c=>`<b>Similar vehicles</b>${comparison(c)}
+ ${Number.isFinite(c.delta)?`<p>Compared with ${num(c.similar)} other active listings of the ${esc(modelLabel(c))}, up to two years older or newer. A watch may use a different group.</p>`:''}`
 const asking=c=>`<b class="price">${money(c.price)}</b>${drop(c)}`
 function overview(c,partial,withAlert){
  const id=c.listing_id,thumb=/^\d+\.jpg$/.test(c.photo)?` style="--thumb:url(${photoURL(c.photo)})"`:''
  // A deal's median is that of its watch, so it waits for the market's own.
- const evidence=partial&&!('delta' in c)?'<b>…</b><small>…</small>':partial?'<b>Active market</b>'+comparison(c):market(c)
+ const evidence=partial&&!('delta' in c)?'<b>…</b><small>…</small>':partial?'<b>Similar vehicles</b>'+comparison(c):market(c)
  return `<div class="vehicle-view"><div class="overview"><div class="gallery"${thumb}></div><div class="line"><div class="asking">${asking(c)}</div>${mark(id)}</div>
  ${withAlert?'<div class="alert-evidence"><b>Your watch</b><div role="status">Loading the comparison…</div></div>':''}
  <div class="detail-evidence">${evidence}</div><section class="description" aria-label="Description" hidden></section><div class="history">${partial?'':historyLinks(c)}</div></div>

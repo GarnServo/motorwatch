@@ -97,6 +97,23 @@ const modelKey=c=>c.marketKey??=([c.make,c.model].map(s=>(s||'').toUpperCase()).
 const shortNames=new Set(['KIA','RAM','FIT','KEI','ACE','VAN','BEE','AIR','ONE'])
 const readable=part=>/\d/.test(part)||part==='CFMOTO'||(part.length<4&&!shortNames.has(part))?part:part.charAt(0)+part.slice(1).toLowerCase()
 const modelLabel=c=>modelKey(c).replace(/^BMW I(\d)/,'BMW i$1').split(' ').map(word=>/[a-z]/.test(word)?word:word.split('-').map(readable).join('-')).join(' ')
+// A browser drops a click when its target is replaced between press and release.
+// Updates wait for this promise, which is missing while nothing is pressed.
+let press
+export const held=()=>press?.promise
+document.addEventListener('pointerdown',e=>{if(e.button===0)press??=Promise.withResolvers()},true)
+// The click follows the release directly, so let it go first.
+function release(){
+ const ended=press
+ setTimeout(()=>{
+  ended?.resolve()
+  if(press===ended)press=null
+ })
+}
+document.addEventListener('pointerup',release,true)
+document.addEventListener('pointercancel',release,true)
+// Elements lose focus too, but those events do not reach the window.
+window.addEventListener('blur',release)
 export const photoURL=(file,large)=>`https://trademe.tmcdn.co.nz/photoserver/${large?'1024sq':'352x264c'}/${file}`
 function photo(c,large=false,first=false){
  return /^\d+\.jpg$/.test(c.photo)?`<img class="${large?'hero':'thumb'}" alt="${large?esc(c.title):''}" loading="${large||first?'eager':'lazy'}" decoding="async" ${large?'':'width="352" height="264"'} referrerpolicy="no-referrer" src="${photoURL(c.photo,large)}">`:''
@@ -117,9 +134,9 @@ function comparison(c){
  if(!inMarket(c))return '<small>Outside current market</small>'
  if(c.listed_as==='auctions')return '<small>Auction</small>'
  if(!c.price)return '<small>Unpriced</small>'
- if(!Number.isFinite(delta)||!Number.isFinite(c.median))return '<small>Too few prices for a median</small>'
+ if(!Number.isFinite(delta)||!Number.isFinite(c.median))return '<small>Too few similar to compare</small>'
  const gap=delta===0?'At median':money(Math.abs(delta))+(delta<0?' below':' above')
- return `<small class="${delta<0?'saving':''}">${gap}</small><small>Median ${money(c.median)}</small>`
+ return `<small class="${delta<0?'saving':''}">${gap}</small><small>Median ${money(c.median)} of ${num(c.similar)} similar</small>`
 }
 
 const drop=c=>c.dropped&&!c.expired_at&&c.listed_as!=='auctions'?`<span class="dropped">Down ${money(c.dropped)}</span>`:''

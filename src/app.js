@@ -215,7 +215,6 @@ function renderHeader(){
  if(document.title!==heading+' · Motorwatch')document.title=heading+' · Motorwatch'
  renderNav(view)
  syncAlertCount()
- setText($('#eyebrow'),view==='listings'?'Trade Me Motors':view==='editor'?'Watches':'Motorwatch')
  appState.busy=appState.runs.some(r=>r.result==='running')
  setText($('h1'),heading)
  const actions=$('#actions'),{waiting}=alertState.deals

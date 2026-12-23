@@ -11,7 +11,7 @@ function setup(){
  const listings=Array.from({length:121},(_,i)=>({
   revision:String(i+1),listing_id:String(i+1),title:'Car '+(i+1),price:10000+i,
   make:'Test',model:'Model',date_scraped:'2025-01-01',expired_at:i===120?'yes':null,
-  inScope:true,median:10059.5,priced:120,delta:i===120?null:i-59.5
+  inScope:true,median:10059.5,similar:119,delta:i===120?null:i-59.5
  }))
  const fixtures={listings,settings:{mcp:false,max_pages:10,attribute_fields:[],watches:[
    {id:"a",name:"Test alert",filter:{vehicle_type:"car",make:"mazda",model:"mx-5"},alert:{mode:"deals",max_price:20000,min_discount:10,days_back:3,year_window:2,min_comps:2,channels:[]},interval:1440,hour:18,minute:0,paused:false},
@@ -357,13 +357,12 @@ async function verify(dark,measure,reduced,fallback){
  const visit=async(go,test,label)=>{
   go()
   for(let i=0;i<120&&!test();i++)await settle()
-  await document.activeViewTransition?.finished
   await settled()
   check(test(),label)
  }
  check(dialog.closedBy==='any'&&typeof dialog.requestClose==='function','native dialog dismissal')
  check(size===10&&!saved.size&&ids().length===10,'invalid preferences')
- check($('.cost b').textContent==='$10,000'&&$('tbody .cost').textContent.includes('Median $10,060')&&$('tbody .name').textContent.includes('120 priced'),'inline price evidence')
+ check($('.cost b').textContent==='$10,000'&&$('tbody .cost').textContent.includes('Median $10,060 of 119 similar'),'inline price evidence')
  check(!comparison({inScope:true,price:10,delta:null}).includes('below'),'missing reference')
  const evidence=review({title:'Car',price:50,median:100,discount:50,comparisons:4,filter:'A, B',comparisonRule:'A',channels:['email']})
  check(evidence.includes('4 other vehicles')&&evidence.includes('$50 below')&&evidence.includes('A, B'),'rule evidence')
@@ -666,7 +665,7 @@ async function verify(dark,measure,reduced,fallback){
  check(peek.querySelector('strong').textContent==='Car 41','rapid next actions')
  check(window.pointFetches===requests,'cached chart scrubbing')
  check(dock()===docked,'fixed market navigation controls')
- document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))
+ for(const type of ['pointerdown','pointerup'])document.body.dispatchEvent(new PointerEvent(type,{bubbles:true}))
  check(peek.hidden,'dismiss market outside')
  const first=$('tbody tr'),head=$('thead tr'),pager=$('#size')
  const menu=$("nav a")
@@ -738,7 +737,8 @@ async function verify(dark,measure,reduced,fallback){
  opener.click()
  await settle()
  check(document.activeElement===$('#dialog-title')&&$('dialog time'),'vehicle focus and time')
- check($('.detail-evidence').textContent.includes('including this vehicle'),'model and rule distinction')
+ const compared=$('.detail-evidence').textContent
+ check(compared.includes('Compared with 119 other active listings')&&compared.includes('A watch may use a different group'),'model and rule distinction')
  $('dialog [data-act^="save:"]').click()
  await settle()
  await close()
@@ -922,16 +922,8 @@ async function verify(dark,measure,reduced,fallback){
  // Every page has its own address, and moving between them keeps one document.
  await resize(390)
  $('#menu').click()
- const nativeTransition=document.startViewTransition?.bind(document)
- let transition
- if(nativeTransition)document.startViewTransition=update=>transition=nativeTransition(update)
  await visit(()=>$('nav a[href="/watches"]').click(),()=>view==='watches','watches page')
- if(nativeTransition&&matchMedia('(prefers-reduced-motion:no-preference)').matches){
-  check(transition,'route transition started')
-  await transition.finished
- }else check(!transition,'instant navigation')
  check(location.pathname==='/watches'&&!shown('nav')&&document.activeElement===$('h1'),'route dismissal')
- document.startViewTransition=undefined
  for(const width of [390,1280]){
   await resize(width)
   check(document.documentElement.scrollWidth<=width,'watches overflow '+width)
@@ -1052,7 +1044,7 @@ async function verify(dark,measure,reduced,fallback){
  await saveWatch(()=>$('.error').textContent)
  check(writes.length===before&&form()&&$('.error').textContent.includes('Try “mx-5”')&&!$('.save .primary').disabled,'unknown names are not saved')
  const errorBox=$('.error').getBoundingClientRect()
- check(errorBox.top>=0&&errorBox.bottom<=innerHeight,'name errors are visible')
+ check(errorBox.top>=0&&errorBox.bottom<=$('.save').getBoundingClientRect().top,'name errors are visible above the save bar')
  problems=[]
  input('model','mx-5, Axela')
  $('#try').click()
