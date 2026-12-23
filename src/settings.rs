@@ -125,12 +125,13 @@ fn preview_urls(f: &Filter) -> Result<Vec<String>> {
 }
 
 // Load the first page for each model without saving or collecting anything.
+// Only one job can use the browser, so say when another one has it.
 pub fn check(req: &mut tiny_http::Request) -> Result<String> {
     ensure!(local_run(req.headers()), "Missing local header");
     let buf = bounded_body(req.as_reader(), 65536, "Search too large")?;
     let f: Filter = serde_json::from_slice(&buf)?;
     let Some(_slot) = BrowserSlot::claim() else {
-        return Ok(json!({"problems":[]}).to_string());
+        return Ok(json!({"busy":true}).to_string());
     };
     Ok(serde_json::to_string(&scrape::try_search(&f)?)?)
 }

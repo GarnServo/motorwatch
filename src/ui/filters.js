@@ -26,11 +26,11 @@ function describe(attrs={}){
  return Object.entries(attrs).map(([k,v])=>specText(k,v)).join(' · ')
 }
 const specExamples={'Body style':'sedan','Fuel type':'petrol','Exterior colour':'blue',Seats:5,Doors:4,Cylinders:4,'Engine size':1998,'Number of owners':2}
-function vehicleFields(attrs={},local=false){
+function vehicleFields(known,attrs={},local=false){
  // A watch asks Trade Me for a condition instead, unless an assistant set this one.
  return appState.config.attribute_fields.filter(key=>local||key!=='Condition'||attrs[key]).map((key,i)=>{
   const current=attrs[key]||''
-  const choices=new Set([...(listingState.filterChoices.attributes[key]||[]),...(suggestions[key]||[]),current].filter(Boolean))
+  const choices=new Set([...(known.attributes[key]||[]),...(suggestions[key]||[]),current].filter(Boolean))
   const options=[...choices].sort(numericOrder.compare).map(v=>`<option value="${esc(v)}" ${v===current?'selected':''}>${esc(pretty(v))}</option>`).join('')
   const name='spec-'+key
   const control=local||key==='Condition'||key==='Transmission'||key==='Import history'?
