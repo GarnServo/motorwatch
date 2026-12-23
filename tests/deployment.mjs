@@ -37,6 +37,12 @@ const revision = execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).t
 if (process.env.GITHUB_SHA) assert.equal(revision, process.env.GITHUB_SHA)
 const image = docker(['build', '--quiet', '--label', `org.opencontainers.image.revision=${revision}`, '.'])
 assert.match(image, /^sha256:[a-f0-9]{64}$/)
+// The image has no shell, so the checks below run in a copy that adds one. The
+// copy must start with every layer of the image that will be published.
+docker(['compose', '-f', 'tests/compose.yml', 'build', '--quiet', 'runtime', 'shipped-tools'])
+const layers = name => JSON.parse(docker(['image', 'inspect', '--format', '{{json .RootFS.Layers}}', name]))
+const tools = 'motorwatch-tests-shipped-tools', shipped = layers(image)
+assert.deepEqual(layers(tools).slice(0, shipped.length), shipped)
 const script = readFileSync('tests/runtime.sh', 'utf8').replaceAll('\r\n', '\n')
 const isolated = ['run', '--rm', '--network', 'none',
   '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true']
@@ -49,10 +55,11 @@ for (const mode of ['standard', 'restricted']) {
     }
   }
   console.log(mode, docker([...args, image, '--smoke']))
-  console.log(docker([...args, '-i', '--entrypoint', 'bash', image, '-es', '--', mode], script))
+  console.log(docker([...args, '-i', '--entrypoint', 'bash', tools, '-es', '--', mode], script))
 }
 
-const packages = docker([...isolated, '--entrypoint', 'dpkg-query', image, '-W'])
+// The image takes its Debian files from this stage.
+const packages = docker([...isolated, '--entrypoint', 'dpkg-query', 'motorwatch-tests-runtime', '-W'])
 const lock = readFileSync('Cargo.lock')
 const report = {
   revision,
