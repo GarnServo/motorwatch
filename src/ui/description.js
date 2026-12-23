@@ -1,13 +1,26 @@
 // A seller's description, as the small set of tags that details.js keeps.
-const sanitizer={elements:['p','ul','ol','li','h4','strong','em'],attributes:[]}
+const allowed=new Set(['p','ul','ol','li','h4','strong','em'])
 // Sellers also type their own bullets, one to a line.
 const bullet=/^\s*(?:[•·●▪■◦‣✓✔➤►]|[-–—*](?=\s))\s*/
 const label=text=>text.length<=60&&(/:$/.test(text)||(/[A-Z]{4}/.test(text)&&text===text.toUpperCase()))
 
+// Not every browser has setHTML. Nothing runs or loads in a parsed document, and
+// only new elements without attributes leave it.
+function copy(from,to){
+ for(const node of from.childNodes){
+  if(node.nodeType===Node.TEXT_NODE)to.append(node.data)
+  else if(allowed.has(node.localName)){
+   const element=document.createElement(node.localName)
+   copy(node,element)
+   to.append(element)
+  }
+ }
+}
+
 export function prose(html){
  const box=document.createElement('div')
  box.className='prose'
- box.setHTML(html,{sanitizer})
+ copy(new DOMParser().parseFromString(html,'text/html').body,box)
  for(const p of [...box.querySelectorAll('p')])arrange(p)
  return box
 }
