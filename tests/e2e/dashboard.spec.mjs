@@ -1024,8 +1024,8 @@ suite('dashboard',{concurrency:2},()=>{
  })
 
  test('L-26 a chart reached with the keyboard keeps its preview when the page scrolls to it',async t=>{
-  const {app}=await collected(t),page=await openPage(t,app),peek=page.locator('#market-peek'),chart=page.getByRole('slider').first()
-  await page.setViewportSize({width:1280,height:500})
+  // Start at this size. A resize closes the preview, and its event can arrive late.
+  const {app}=await collected(t),page=await openPage(t,app,'/',{viewport:{width:1280,height:500}}),peek=page.locator('#market-peek'),chart=page.getByRole('slider').first()
   await chart.focus()
   await page.keyboard.press('Home')
   await peek.waitFor()
