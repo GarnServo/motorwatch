@@ -45,7 +45,10 @@ fn store(v: &V) -> Result<()> {
     let bytes = encrypt(v, &key()?)?;
     let tmp = path("notifications.enc.tmp");
     fs::write(&tmp, bytes)?;
+    // Two quick saves of the same length share a stamp, so forget the old view.
+    let mut view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
     fs::rename(tmp, path(FILE))?;
+    *view = None;
     Ok(())
 }
 
@@ -150,17 +153,18 @@ pub struct PublicChannels {
     generic: PublicChannel,
 }
 
+static VIEW: Mutex<Option<(Stamp, PublicChannels)>> = Mutex::new(None);
 pub fn public() -> Result<PublicChannels> {
-    static VIEW: Mutex<Option<(Stamp, PublicChannels)>> = Mutex::new(None);
+    let mut known_view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
     let current = stamp(&path(FILE))?;
-    if let Some((known, view)) = VIEW.lock().unwrap().as_ref()
+    if let Some((known, view)) = known_view.as_ref()
         && *known == current
     {
         return Ok(view.clone());
     }
     // Keep only the view without credentials in memory.
     let view = public_settings(&load()?);
-    *VIEW.lock().unwrap() = Some((current, view.clone()));
+    *known_view = Some((current, view.clone()));
     Ok(view)
 }
 

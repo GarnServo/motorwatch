@@ -33,12 +33,6 @@ pub(super) fn init(c: &mut Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS closure_checks(
         listing_id TEXT PRIMARY KEY, checked_at INTEGER NOT NULL) WITHOUT ROWID;",
     )?;
-    if tx.table_exists(None, "bike_results")? {
-        tx.execute_batch("INSERT OR IGNORE INTO search_definitions(url) SELECT DISTINCT search FROM bike_results;
-            INSERT OR IGNORE INTO search_memberships
-            SELECT d.id,b.listing_id FROM bike_results b JOIN search_definitions d ON b.search=d.url;
-            DROP TABLE bike_results;")?;
-    }
     tx.commit()?;
     Ok(())
 }
@@ -77,25 +71,6 @@ pub(super) fn members(c: &Connection, f: &Filter) -> Result<HashSet<String>> {
             for id in st.query_map([search(f, model, 1)?], |r| r.get(0))? {
                 ids.insert(id?);
             }
-        }
-    }
-    Ok(ids)
-}
-
-// The vehicles this watch must have found before they were noted per watch.
-pub fn earlier(c: &Connection, f: &Filter) -> Result<HashSet<String>> {
-    if f.models()?.iter().any(|model| filtered(f, model)) {
-        return members(c, f);
-    }
-    let mut st = c.prepare(
-        "SELECT listing_id,canonical_make,canonical_model FROM listings
-         WHERE vehicle_type=? AND canonical_make IS NOT NULL AND canonical_model IS NOT NULL",
-    )?;
-    let mut rows = st.query([f.vehicle_type.as_str()])?;
-    let mut ids = HashSet::new();
-    while let Some(row) = rows.next()? {
-        if f.covers(row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_str()?) {
-            ids.insert(row.get(0)?);
         }
     }
     Ok(ids)

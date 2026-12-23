@@ -1,6 +1,5 @@
 mod history;
 use super::*;
-pub use history::earlier;
 use rusqlite::OptionalExtension;
 use std::collections::HashMap;
 use std::process::{Child, Command};
@@ -796,7 +795,7 @@ fn save_checked(
     let now = timestamp();
     let added = upsert(&tx, &cars.iter().collect::<Vec<_>>(), &now, false)?;
     let closed = settle(&tx, &cars, scopes, sources, checks, &now)?;
-    deals::materialized::release(&tx, cars.keys(), &now)?;
+    deals::release(&tx, cars.keys(), &now)?;
     tx.commit()?;
     Ok(format!(
         "{} listings seen, {added} new, {closed} closed · {} searches verified",
@@ -837,7 +836,7 @@ fn finish(
     let started = std::time::Instant::now();
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let closed = settle(&tx, cars, scopes, sources, checks, now)?;
-    deals::materialized::release(&tx, matched, now)?;
+    deals::release(&tx, matched, now)?;
     publish(tx)?;
     activity::saved(started.elapsed());
     Ok(closed)
@@ -964,11 +963,11 @@ fn upsert(tx: &Connection, cars: &[(&String, &V)], now: &str, hold: bool) -> Res
     Ok(added)
 }
 // When a vehicle's own page was last read, or zero if it changed since. NULL
-// when the stored details are good enough. Vehicles stored before descriptions
-// were collected are read once more, and missing galleries again after a day.
+// when the stored details are good enough. Missing galleries are read again
+// after a day.
 const DETAILS_DUE: &str = "SELECT specs,
     CASE WHEN details_at IS NULL OR kilometres IS NOT ?2 OR photo IS NOT coalesce(?3,photo) OR photos_due_at=0 THEN 0
-    WHEN description IS NULL OR details_at<=unixepoch()-2592000
+    WHEN details_at<=unixepoch()-2592000
         OR coalesce(photos_due_at,details_at+86400)<=min(unixepoch(),details_at+86400) THEN details_at END
     FROM listings WHERE listing_id=?1 AND (details_at IS NOT NULL OR photos_due_at IS NOT NULL)";
 
@@ -1753,11 +1752,12 @@ mod tests {
         let bike = json!({"id":"1","make":"yamaha","model":"R3","title":"Yamaha R3 2018",
             "year":2018,"price":4900,"engine":"321cc","url":format!("{BIKE_ROOT}sports/yamaha/listing/1"),
             "photo":"7.jpg"});
-        c.execute_batch("CREATE TABLE bike_results(search TEXT, listing_id TEXT, PRIMARY KEY(search, listing_id)) WITHOUT ROWID;")?;
+        history::init(&mut c)?;
         c.execute(
-            "INSERT INTO bike_results VALUES(?,'1')",
+            "INSERT INTO search_definitions VALUES(1,?)",
             [search(&f, "R3", 1)?],
         )?;
+        c.execute("INSERT INTO search_memberships VALUES(1,'1')", [])?;
         c.execute("INSERT INTO sent VALUES('bike','1',4900)", [])?;
         save(&mut c, HashMap::from([("1".to_owned(), bike)]), &[])?;
         c.execute("UPDATE listings SET last_seen='2019-01-01T00:00:00'", [])?;
@@ -1827,16 +1827,10 @@ mod tests {
                 r.get::<_, i64>(0)
             })
         };
-        c.execute_batch("INSERT INTO alert_results VALUES ('test',x'00',x'00')")?;
         save(&mut c, cars.clone(), &[])?;
         assert_eq!(revision(&c)?, browse::LOG_SIZE + 1);
         assert_eq!(
             c.query_row("SELECT count(*) FROM listings", [], |r| r.get::<_, i64>(0))?,
-            total
-        );
-        assert_eq!(
-            c.query_row("SELECT version FROM alert_markets", [], |r| r
-                .get::<_, i64>(0))?,
             total
         );
         save(&mut c, cars.clone(), &[])?;
@@ -1908,12 +1902,6 @@ mod tests {
         next["fresh"] = json!(true);
         next["photos"] = json!(["3.jpg"]);
         submit(&mut c, &next)?;
-        assert!(current(&c, "3.jpg")?);
-        c.pragma_update(None, "user_version", 0)?;
-        init(&c)?;
-        assert!(!current(&c, "3.jpg")?);
-        submit(&mut c, &next)?;
-        init(&c)?;
         assert!(current(&c, "3.jpg")?);
         assert!(c.query_row(
             "SELECT json_array_length(photos)=1 AND photos_due_at-details_at=2592000 FROM listings",
